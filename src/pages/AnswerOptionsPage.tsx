@@ -1,0 +1,252 @@
+import React, { useCallback, useState } from 'react';
+import { Database, Edit2, Plus, Trash2 } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { useToast } from '../context/ToastContext';
+import { newUuid } from '../utils/uuid';
+import type { AnswerOption } from '../types';
+import { Card, EmptyState, Modal, PageHeader } from '../components/UIPrimitives';
+import {
+  EmptyTableRow,
+  TablePaginationFooter,
+  TableToolbar,
+  useTableState,
+} from '../components/TableControls';
+
+export const AnswerOptionsPage: React.FC = () => {
+  const { db, mutateDb } = useApp();
+  const { showToast } = useToast();
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [description, setDescription] = useState('');
+  const [notes, setNotes] = useState('');
+  const [score, setScore] = useState<number>(1);
+
+  const filterFn = useCallback((opt: AnswerOption, searchLower: string) => {
+    if (!searchLower) return true;
+    return (
+      opt.description.toLowerCase().includes(searchLower) ||
+      (opt.notes || '').toLowerCase().includes(searchLower) ||
+      String(opt.score).includes(searchLower)
+    );
+  }, []);
+
+  const table = useTableState(db.answer_options, { filterFn });
+
+  const openCreate = () => {
+    setEditingId(null);
+    setDescription('');
+    setNotes('');
+    setScore(1);
+    setFormOpen(true);
+  };
+
+  const openEdit = (opt: AnswerOption) => {
+    setEditingId(opt.id);
+    setDescription(opt.description);
+    setNotes(opt.notes || '');
+    setScore(opt.score);
+    setFormOpen(true);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!description.trim() || Number.isNaN(score)) {
+      showToast('Validasi', 'Deskripsi dan Nilai wajib diisi.', 'error');
+      return;
+    }
+
+    mutateDb((prev) => {
+      if (editingId) {
+        return {
+          ...prev,
+          answer_options: prev.answer_options.map((o) =>
+            o.id === editingId
+              ? {
+                  ...o,
+                  description: description.trim(),
+                  notes: notes.trim(),
+                  score: Number(score),
+                }
+              : o
+          ),
+        };
+      }
+      return {
+        ...prev,
+        answer_options: [
+          ...prev.answer_options,
+          {
+            id: newUuid(),
+            description: description.trim(),
+            notes: notes.trim(),
+            score: Number(score),
+          },
+        ],
+      };
+    });
+
+    setFormOpen(false);
+    showToast('Pilihan Jawaban Disimpan', 'Opsi jawaban berhasil disimpan.');
+  };
+
+  const handleDelete = (id: string) => {
+    mutateDb((prev) => ({
+      ...prev,
+      answer_options: prev.answer_options.filter((o) => o.id !== id),
+    }));
+    showToast('Dihapus', 'Pilihan jawaban telah dihapus.', 'info');
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Pilihan Jawaban"
+        subtitle="Master opsi jawaban dan bobot skor numerik yang ditautkan ke pertanyaan Pilihan Ganda maupun Kuesioner."
+        actions={
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Tambah Pilihan Jawaban
+          </button>
+        }
+      />
+
+      {db.answer_options.length === 0 ? (
+        <EmptyState
+          icon={<Database className="h-6 w-6" />}
+          title="Belum Ada Pilihan Jawaban"
+          description="Tambahkan opsi jawaban beserta nilai skornya."
+          actionLabel="Tambah Pilihan Jawaban"
+          onAction={openCreate}
+        />
+      ) : (
+        <Card className="overflow-hidden">
+          <TableToolbar
+            search={table.search}
+            onSearchChange={table.setSearch}
+            searchPlaceholder="Cari deskripsi opsi, catatan, nilai..."
+          />
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Deskripsi Opsi</th>
+                  <th className="px-4 py-3 font-semibold">Catatan</th>
+                  <th className="px-4 py-3 font-semibold text-right">Nilai</th>
+                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {table.paginatedItems.length === 0 ? (
+                  <EmptyTableRow colSpan={4} onReset={table.resetAll} />
+                ) : (
+                  table.paginatedItems.map((opt) => (
+                    <tr key={opt.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-medium text-slate-900">
+                        {opt.description}
+                      </td>
+                      <td className="px-4 py-3 text-slate-500">{opt.notes || '-'}</td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-orange-600 tabular-nums">
+                        {opt.score}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(opt)}
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(opt.id)}
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+          <TablePaginationFooter
+            page={table.page}
+            pageSize={table.pageSize}
+            totalItems={table.totalItems}
+            onPageChange={table.setPage}
+            onPageSizeChange={table.setPageSize}
+          />
+        </Card>
+      )}
+
+      <Modal
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editingId ? 'Ubah Pilihan Jawaban' : 'Tambah Pilihan Jawaban'}
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleSave} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Deskripsi *
+            </label>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Catatan (Opsional)
+            </label>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Nilai *
+            </label>
+            <input
+              type="number"
+              step="0.1"
+              value={score}
+              onChange={(e) => setScore(Number(e.target.value))}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setFormOpen(false)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+            >
+              Simpan
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+};

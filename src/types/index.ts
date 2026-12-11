@@ -1,0 +1,417 @@
+export type UserRole = 'SuperAdmin' | 'Admin' | 'SuperUser' | 'User';
+
+export type EmploymentStatus = string;
+
+export type InternshipType = 'Training' | 'Magang' | '';
+
+export type QuestionType =
+  | 'Pilihan Ganda'
+  | 'Essay'
+  | 'Kuesioner (4)'
+  | 'Kuesioner (5)';
+
+export type QuestionLevel = 'Mudah' | 'Sedang' | 'Susah';
+
+export type AssessmentSchedulingMode =
+  | 'Penilai Spesifik'
+  | 'Penilai Random sesuai Komposisi'
+  | 'Penilai Massal per Penempatan';
+
+export type GroupFrequency = 'Bulan' | 'Triwulan' | 'Tahun';
+
+export type CycleYearOutput = 'Evaluasi' | 'Keputusan Rotasi' | 'Keputusan Akhir / Rotasi';
+
+export type SanctionType = 'Refresh' | 'Demosi' | 'Terminate';
+
+export type MonthlyMonitoringResult =
+  | 'Tercapai / On Track'
+  | 'Perlu Perhatian'
+  | 'Tidak Tercapai';
+
+export type MenuId =
+  | 'dashboard'
+  | 'employees'
+  | 'scheduled-assessments'
+  | 'group-assessments'
+  | 'assessments'
+  | 'assessment-standards'
+  | 'assessment-groups'
+  | 'questions'
+  | 'question-groups'
+  | 'answer-options'
+  | 'activity-logs'
+  | 'configuration';
+
+export interface Area {
+  id: string;
+  code?: string;
+  name: string;
+  description: string;
+}
+
+export interface Store {
+  id: string;
+  code?: string;
+  name: string;
+  area_id: string;
+  description: string;
+}
+
+export interface Position {
+  id: string;
+  code?: string;
+  name: string;
+  description: string;
+}
+
+export interface EmploymentStatusConfig {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface Employee {
+  nip: string;
+  name: string;
+  nickname?: string;
+  position_id: string;
+  employment_status: EmploymentStatus;
+  internship_type: InternshipType;
+  join_date: string; // YYYY-MM-DD
+  birth_date: string; // YYYY-MM-DD (default password yyyymmdd)
+  store_id: string;
+  area_id: string;
+  phone: string;
+  email: string;
+  role: UserRole;
+  is_active: boolean;
+  custom_password?: string; // for demo mode password update
+}
+
+export interface EmployeeHandlingStore {
+  id: string;
+  employee_nip: string;
+  store_id: string;
+}
+
+export type PresenceScoreScale = '0-100' | '1-4';
+
+export interface PresenceRubric {
+  id: string;
+  name: string;
+  max_late_count: number;
+  max_unexcused_absence: number;
+  month_range_label: string;
+  score: number; // 0-100 or 1-4 depending on score_scale
+  score_scale?: PresenceScoreScale;
+  notes: string;
+}
+
+export interface AssessorVisibilityConfig {
+  id: string;
+  superuser_can_view_manual_assessors: boolean;
+  admin_allowed_assessment_group_ids: string[];
+  superuser_allowed_assessor_group_ids: string[];
+  admin_allowed_assessor_group_ids: string[];
+}
+
+export interface AnswerOption {
+  id: string;
+  description: string;
+  notes?: string;
+  score: number;
+}
+
+export interface QuestionGroup {
+  id: string;
+  name: string;
+  notes: string;
+  is_leveled: boolean;
+}
+
+export interface Question {
+  id: string;
+  question_group_id: string;
+  title: string;
+  description: string;
+  type: QuestionType;
+  is_leveled: boolean;
+  level?: QuestionLevel;
+  notes?: string;
+  answer_option_ids: string[];
+  position_ids: string[];
+}
+
+export interface AssessmentGroup {
+  id: string;
+  name: string;
+  notes: string;
+}
+
+export type StandardMode = 'Batas Aman' | 'Matriks Interval';
+
+export interface StandardInterval {
+  id: string;
+  min_score: number;
+  max_score: number;
+  label: string;
+  is_passing: boolean;
+}
+
+export interface AssessmentStandard {
+  id: string;
+  assessment_group_id: string;
+  position_id: string;
+  year: number;
+  mode: StandardMode;
+  passing_score?: number;
+  intervals: StandardInterval[];
+}
+
+export interface AssessmentQuestionBlock {
+  id: string;
+  question_group_id: string;
+  position_id: string;
+  question_count: number;
+  is_random: boolean;
+  selected_question_ids: string[];
+  easy_count: number;
+  medium_count: number;
+  hard_count: number;
+}
+
+export interface AssessorCompositionRule {
+  id: string;
+  assessor_employment_status: EmploymentStatus;
+  assessor_store_id: string; // 'ALL' or specific store_id
+  assessor_position_id: string; // 'ALL' or specific position_id
+  target_position_ids: string[];
+}
+
+export interface Assessment {
+  id: string;
+  assessment_group_id: string;
+  initial: string;
+  name: string;
+  description: string;
+  scheduling_mode: AssessmentSchedulingMode;
+  assessor_quota: number;
+  is_active: boolean;
+  allow_manual_add: boolean;
+  allow_cross_placement_assessor: boolean;
+  question_blocks: AssessmentQuestionBlock[];
+  assessor_rules: AssessorCompositionRule[];
+  stage_options?: string[];
+}
+
+export interface GroupAssessmentComponent {
+  id: string;
+  assessment_group_id: string;
+  base_weight: number; // total must be 100
+  is_trigger: boolean;
+  enable_adhoc: boolean;
+  adhoc_detail: string;
+}
+
+export interface GroupCycleYearConfig {
+  year_index: number; // 1, 2, 3...
+  output: CycleYearOutput;
+}
+
+export interface GroupEligibilityInterval {
+  id: string;
+  min_score: number;
+  max_score: number;
+  label: string;
+  is_eligible: boolean;
+  triggers_sanction: boolean;
+}
+
+export interface GroupSanctionRule {
+  trigger_count: number; // 2, 3, 4
+  sanction: SanctionType;
+}
+
+export interface RefreshRoadmapMonth {
+  month_number: number;
+  activity_focus: string;
+  monthly_target: string;
+  question_group_id?: string;
+  simple_prompt?: string;
+}
+
+export interface GroupAssessment {
+  id: string;
+  name: string;
+  position_ids: string[];
+  reading_frequency: GroupFrequency;
+  description: string;
+  is_active: boolean;
+  components: GroupAssessmentComponent[];
+  max_reset_years: number;
+  start_year: number;
+  year_outputs: GroupCycleYearConfig[];
+  eligibility_matrix: GroupEligibilityInterval[];
+  sanction_rules: GroupSanctionRule[];
+  program_duration_months: number;
+  roadmap: RefreshRoadmapMonth[];
+  recovery_consecutive_periods: number;
+  recovery_min_score: number;
+}
+
+export interface ScheduledAssessment {
+  id: string;
+  assessment_id: string;
+  period_label: string; // e.g., "TW1 2026", "Jan 2026"
+  year: number;
+  quarter?: 1 | 2 | 3 | 4;
+  month?: number; // 1-12
+  scheduling_mode: AssessmentSchedulingMode;
+  target_employee_nip?: string;
+  assessor_nips?: string[]; // Penilai Spesifik
+  target_employment_status?: EmploymentStatus;
+  target_store_id?: string;
+  target_position_id?: string;
+  include_presence: boolean;
+  mass_assessor_store_id?: string;
+  start_date: string;
+  end_date: string;
+  detail: string;
+  stage_label?: string;
+  created_by_nip: string;
+  created_at: string;
+}
+
+export interface AssessmentQuestionAnswer {
+  question_id: string;
+  selected_option_id?: string;
+  essay_text?: string;
+  numeric_score?: number; // auto for objective, manual for essay
+  is_essay_graded?: boolean;
+  grader_note?: string;
+}
+
+export interface AssessmentAssignment {
+  id: string;
+  scheduled_assessment_id: string;
+  assessment_id: string;
+  target_employee_nip: string;
+  assessor_nip: string;
+  assigned_question_ids: string[];
+  status: 'pending' | 'completed';
+  submitted_at?: string;
+  answers: AssessmentQuestionAnswer[];
+  target_position_id_snapshot?: string;
+  target_store_id_snapshot?: string;
+}
+
+export interface StorePresenceEntry {
+  id: string;
+  scheduled_assessment_id: string;
+  store_id: string;
+  target_employee_nip: string;
+  late_count: number;
+  unexcused_absence: number;
+  rubric_id?: string;
+  presence_score: number; // 0-100
+  filled_by_nip: string;
+  filled_at: string;
+}
+
+export interface AssessmentShareLog {
+  id: string;
+  store_id: string;
+  period_label: string;
+  shared_by_nip: string;
+  shared_at: string;
+  target_employee_nips: string[];
+}
+
+export interface RefreshMonthlyLog {
+  id: string;
+  refresh_program_id: string;
+  month_number: number;
+  actual_achievement: string;
+  monitoring_notes: string;
+  monthly_result: MonthlyMonitoringResult;
+  filled_by_nip: string;
+  filled_at: string;
+}
+
+export interface EmployeeRefreshProgram {
+  id: string;
+  employee_nip: string;
+  store_id: string;
+  group_assessment_id: string;
+  trigger_count: number;
+  sanction_level: SanctionType;
+  status: 'Aktif' | 'Pulih Permanen' | 'Eskalasi';
+  start_period: string;
+  duration_months: number;
+  consecutive_pass_count: number;
+  logs: RefreshMonthlyLog[];
+}
+
+export type ActivityActionType =
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'SUBMIT'
+  | 'GANTI_PENILAI'
+  | 'MUTASI_TOKO'
+  | 'BAGIKAN_HASIL'
+  | 'PRESENSI'
+  | 'MONITORING';
+
+export interface ActivityLogEntry {
+  id: string;
+  occurred_at: string;
+  actor_nip: string;
+  actor_name: string;
+  actor_role: UserRole | string;
+  module_name: string;
+  action_type: ActivityActionType | string;
+  summary: string;
+  before_data?: Record<string, unknown> | null;
+  after_data?: Record<string, unknown> | null;
+  target_ref?: string;
+  store_id?: string;
+  store_label?: string;
+  area_id?: string;
+  area_label?: string;
+}
+
+export interface AuditMutationMeta {
+  module_name?: string;
+  action_type?: ActivityActionType | string;
+  summary?: string;
+  before_data?: Record<string, unknown> | null;
+  after_data?: Record<string, unknown> | null;
+  target_ref?: string;
+  store_id?: string;
+  area_id?: string;
+}
+
+export interface AppDatabaseState {
+  areas: Area[];
+  stores: Store[];
+  positions: Position[];
+  employment_statuses: EmploymentStatusConfig[];
+  employees: Employee[];
+  employee_handling_stores: EmployeeHandlingStore[];
+  presence_rubrics: PresenceRubric[];
+  assessor_visibility_configs: AssessorVisibilityConfig;
+  answer_options: AnswerOption[];
+  question_groups: QuestionGroup[];
+  questions: Question[];
+  assessment_groups: AssessmentGroup[];
+  assessment_standards: AssessmentStandard[];
+  assessments: Assessment[];
+  group_assessments: GroupAssessment[];
+  scheduled_assessments: ScheduledAssessment[];
+  assessment_assignments: AssessmentAssignment[];
+  store_presence_entries: StorePresenceEntry[];
+  assessment_share_logs: AssessmentShareLog[];
+  employee_refresh_programs: EmployeeRefreshProgram[];
+  activity_logs: ActivityLogEntry[];
+}

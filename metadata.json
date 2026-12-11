@@ -1,0 +1,6 @@
+{
+  "name": "Penilaian HOD",
+  "description": "Aplikasi PWA evaluasi kinerja Head of Department, penjadwalan penilai otomatis, grup asesment lintas periode, dan monitoring program pembinaan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
