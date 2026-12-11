@@ -15,6 +15,7 @@ import type {
 } from '../types';
 import {
   Card,
+  ConfirmDeleteModal,
   EmptyState,
   Modal,
   PageHeader,
@@ -36,6 +37,13 @@ export const AssessmentsPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<Assessment | null>(null);
   const [stageDraft, setStageDraft] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'assessment'; item: Assessment }
+    | { kind: 'stage'; index: number; label: string }
+    | { kind: 'block'; id: string; label: string }
+    | { kind: 'rule'; id: string; label: string }
+    | null
+  >(null);
 
   const filterFields = useMemo<TableFilterField[]>(
     () => [
@@ -57,6 +65,7 @@ export const AssessmentsPage: React.FC = () => {
             label: 'Penilai Massal per Penempatan',
           },
           { value: 'Penilai Spesifik', label: 'Penilai Spesifik' },
+          { value: 'Self Asesment', label: 'Self Asesment' },
         ],
       },
       {
@@ -208,26 +217,76 @@ export const AssessmentsPage: React.FC = () => {
       return;
     }
 
+    const normalizedFormState: Assessment =
+      formState.scheduling_mode === 'Self Asesment'
+        ? {
+            ...formState,
+            assessor_quota: 1,
+            allow_cross_placement_assessor: false,
+            assessor_rules: [],
+          }
+        : formState;
+
     mutateDb((prev) => {
       if (editingId) {
         return {
           ...prev,
           assessments: prev.assessments.map((a) =>
-            a.id === editingId ? formState : a
+            a.id === editingId ? normalizedFormState : a
           ),
         };
       }
       return {
         ...prev,
-        assessments: [formState, ...prev.assessments],
+        assessments: [normalizedFormState, ...prev.assessments],
       };
     });
 
     setFormOpen(false);
     showToast(
       editingId ? 'Penilaian Diperbarui' : 'Penilaian Dibuat',
-      `Instrumen "${formState.name}" berhasil disimpan.`
+      `Instrumen "${normalizedFormState.name}" berhasil disimpan.`
     );
+  };
+
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+
+    if (deleteTarget.kind === 'assessment') {
+      const targetId = deleteTarget.item.id;
+      mutateDb((prev) => ({
+        ...prev,
+        assessments: prev.assessments.filter((a) => a.id !== targetId),
+      }));
+      showToast(
+        'Penilaian Dihapus',
+        `Instrumen "${deleteTarget.item.name}" telah dihapus.`,
+        'info'
+      );
+    } else if (deleteTarget.kind === 'stage' && formState) {
+      setFormState({
+        ...formState,
+        stage_options: (formState.stage_options || []).filter(
+          (_, i) => i !== deleteTarget.index
+        ),
+      });
+    } else if (deleteTarget.kind === 'block' && formState) {
+      setFormState({
+        ...formState,
+        question_blocks: formState.question_blocks.filter(
+          (b) => b.id !== deleteTarget.id
+        ),
+      });
+    } else if (deleteTarget.kind === 'rule' && formState) {
+      setFormState({
+        ...formState,
+        assessor_rules: formState.assessor_rules.filter(
+          (r) => r.id !== deleteTarget.id
+        ),
+      });
+    }
+
+    setDeleteTarget(null);
   };
 
   return (
@@ -313,9 +372,11 @@ export const AssessmentsPage: React.FC = () => {
                           />
                           <p className="mt-0.5 text-[11px] text-slate-500">
                             {asm.allow_manual_add ? 'Tambah Manual Ya' : 'Admin Only'} ·{' '}
-                            {asm.allow_cross_placement_assessor
-                              ? 'Lintas Toko Ya'
-                              : 'Satu Toko'}
+                            {asm.scheduling_mode === 'Self Asesment'
+                              ? 'Menilai Diri Sendiri'
+                              : asm.allow_cross_placement_assessor
+                                ? 'Lintas Toko Ya'
+                                : 'Satu Toko'}
                           </p>
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -335,6 +396,17 @@ export const AssessmentsPage: React.FC = () => {
                             >
                               <Edit2 className="h-3.5 w-3.5 text-orange-600" />
                               Ubah
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({ kind: 'assessment', item: asm })
+                              }
+                              title="Hapus instrumen penilaian"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Hapus
                             </button>
                           </div>
                         </td>
@@ -425,12 +497,21 @@ export const AssessmentsPage: React.FC = () => {
                   </label>
                   <select
                     value={formState.scheduling_mode}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextMode = e.target.value as AssessmentSchedulingMode;
                       setFormState({
                         ...formState,
-                        scheduling_mode: e.target.value as AssessmentSchedulingMode,
-                      })
-                    }
+                        scheduling_mode: nextMode,
+                        assessor_quota:
+                          nextMode === 'Self Asesment' ? 1 : formState.assessor_quota,
+                        allow_cross_placement_assessor:
+                          nextMode === 'Self Asesment'
+                            ? false
+                            : formState.allow_cross_placement_assessor,
+                        assessor_rules:
+                          nextMode === 'Self Asesment' ? [] : formState.assessor_rules,
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                   >
                     <option value="Penilai Random sesuai Komposisi">Penilai Random</option>
@@ -438,24 +519,42 @@ export const AssessmentsPage: React.FC = () => {
                       Penilai Massal per Penempatan
                     </option>
                     <option value="Penilai Spesifik">Penilai Spesifik</option>
+                    <option value="Self Asesment">
+                      Self Asesment (Menilai Diri Sendiri)
+                    </option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Jumlah Penilai (Kuota)
+                    {formState.scheduling_mode === 'Self Asesment' && (
+                      <span className="ml-1.5 text-[11px] font-normal text-orange-700">
+                        (Otomatis 1 untuk Self Asesment)
+                      </span>
+                    )}
                   </label>
                   <input
                     type="number"
                     min={1}
                     max={50}
-                    value={formState.assessor_quota}
+                    value={
+                      formState.scheduling_mode === 'Self Asesment'
+                        ? 1
+                        : formState.assessor_quota
+                    }
+                    readOnly={formState.scheduling_mode === 'Self Asesment'}
+                    disabled={formState.scheduling_mode === 'Self Asesment'}
                     onChange={(e) =>
                       setFormState({
                         ...formState,
                         assessor_quota: Number(e.target.value),
                       })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                    className={`w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono ${
+                      formState.scheduling_mode === 'Self Asesment'
+                        ? 'bg-slate-100 text-slate-500 cursor-not-allowed'
+                        : ''
+                    }`}
                     required
                   />
                 </div>
@@ -500,20 +599,22 @@ export const AssessmentsPage: React.FC = () => {
                   />
                   Tambah Manual (Tampil di SuperUser)
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formState.allow_cross_placement_assessor}
-                    onChange={(e) =>
-                      setFormState({
-                        ...formState,
-                        allow_cross_placement_assessor: e.target.checked,
-                      })
-                    }
-                    className="accent-orange-600 h-4 w-4"
-                  />
-                  Penilai Lintas Jenis Penempatan
-                </label>
+                {formState.scheduling_mode !== 'Self Asesment' && (
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formState.allow_cross_placement_assessor}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          allow_cross_placement_assessor: e.target.checked,
+                        })
+                      }
+                      className="accent-orange-600 h-4 w-4"
+                    />
+                    Penilai Lintas Jenis Penempatan
+                  </label>
+                )}
               </div>
 
               {/* Urutan / Tahap Penilaian (Opsional, misal Magang ke-1, ke-2) */}
@@ -627,11 +728,10 @@ export const AssessmentsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() =>
-                              setFormState({
-                                ...formState,
-                                stage_options: (formState.stage_options || []).filter(
-                                  (_, i) => i !== idx
-                                ),
+                              setDeleteTarget({
+                                kind: 'stage',
+                                index: idx,
+                                label: stage,
                               })
                             }
                             className="rounded p-1 text-red-500 hover:bg-red-50 cursor-pointer"
@@ -766,14 +866,14 @@ export const AssessmentsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            setFormState({
-                              ...formState,
-                              question_blocks: formState.question_blocks.filter(
-                                (b) => b.id !== block.id
-                              ),
+                            setDeleteTarget({
+                              kind: 'block',
+                              id: block.id,
+                              label: `Blok Soal: ${qg?.name || block.question_group_id}`,
                             })
                           }
                           className="sm:col-span-1 text-red-500 hover:text-red-700 justify-self-end cursor-pointer"
+                          title="Hapus blok soal"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -994,14 +1094,14 @@ export const AssessmentsPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        setFormState({
-                          ...formState,
-                          assessor_rules: formState.assessor_rules.filter(
-                            (r) => r.id !== rule.id
-                          ),
+                        setDeleteTarget({
+                          kind: 'rule',
+                          id: rule.id,
+                          label: `Aturan Penilai (${rule.assessor_employment_status || 'Baru'})`,
                         })
                       }
                       className="sm:col-span-1 text-red-500 hover:text-red-700 justify-self-end cursor-pointer"
+                      title="Hapus aturan penilai"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -1028,6 +1128,33 @@ export const AssessmentsPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title={
+          deleteTarget?.kind === 'assessment'
+            ? 'Hapus Master Penilaian?'
+            : deleteTarget?.kind === 'stage'
+              ? 'Hapus Tahap Penilaian?'
+              : deleteTarget?.kind === 'block'
+                ? 'Hapus Blok Soal?'
+                : 'Hapus Aturan Penilai?'
+        }
+        itemName={
+          deleteTarget
+            ? deleteTarget.kind === 'assessment'
+              ? `${deleteTarget.item.name} (${deleteTarget.item.initial})`
+              : deleteTarget.label
+            : undefined
+        }
+        description={
+          deleteTarget?.kind === 'assessment'
+            ? 'Instrumen penilaian yang dihapus tidak dapat dipulihkan lagi dari Master Penilaian.'
+            : 'Item ini akan dihapus dari draf formulir instrumen penilaian.'
+        }
+      />
     </div>
   );
 };

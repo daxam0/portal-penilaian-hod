@@ -27,7 +27,13 @@ import type {
 } from '../types';
 import { getRubricScale, normalizePresenceScore } from '../utils/scoringEngine';
 import { SUPABASE_SQL_SCHEMA } from '../data/supabaseSchema';
-import { Card, Modal, PageHeader, SemanticStatusText } from '../components/UIPrimitives';
+import {
+  Card,
+  ConfirmDeleteModal,
+  Modal,
+  PageHeader,
+  SemanticStatusText,
+} from '../components/UIPrimitives';
 import {
   EmptyTableRow,
   TablePaginationFooter,
@@ -52,6 +58,11 @@ export const ConfigurationPage: React.FC = () => {
   const { showToast } = useToast();
 
   const [copiedSql, setCopiedSql] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    type: 'area' | 'store' | 'position' | 'employment_status' | 'presence_rubric';
+    id: string;
+    label: string;
+  } | null>(null);
 
   // Simple CRUD Modal State for Area / Store / Position / Rubric
   const [simpleModalOpen, setSimpleModalOpen] = useState(false);
@@ -521,12 +532,13 @@ export const ConfigurationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() =>
-                              mutateDb((p) => ({
-                                ...p,
-                                areas: p.areas.filter((x) => x.id !== a.id),
-                              }))
+                              setDeleteTarget({
+                                type: 'area',
+                                id: a.id,
+                                label: formatAreaLabel(a),
+                              })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -621,12 +633,13 @@ export const ConfigurationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() =>
-                              mutateDb((p) => ({
-                                ...p,
-                                stores: p.stores.filter((x) => x.id !== s.id),
-                              }))
+                              setDeleteTarget({
+                                type: 'store',
+                                id: s.id,
+                                label: formatStoreLabel(s),
+                              })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -718,12 +731,13 @@ export const ConfigurationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() =>
-                              mutateDb((p) => ({
-                                ...p,
-                                positions: p.positions.filter((x) => x.id !== pos.id),
-                              }))
+                              setDeleteTarget({
+                                type: 'position',
+                                id: pos.id,
+                                label: formatPositionLabel(pos),
+                              })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -807,14 +821,13 @@ export const ConfigurationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() =>
-                              mutateDb((p) => ({
-                                ...p,
-                                employment_statuses: p.employment_statuses.filter(
-                                  (x) => x.id !== es.id
-                                ),
-                              }))
+                              setDeleteTarget({
+                                type: 'employment_status',
+                                id: es.id,
+                                label: es.name,
+                              })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -937,14 +950,13 @@ export const ConfigurationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() =>
-                              mutateDb((p) => ({
-                                ...p,
-                                presence_rubrics: p.presence_rubrics.filter(
-                                  (x) => x.id !== r.id
-                                ),
-                              }))
+                              setDeleteTarget({
+                                type: 'presence_rubric',
+                                id: r.id,
+                                label: r.name,
+                              })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1185,27 +1197,24 @@ export const ConfigurationPage: React.FC = () => {
 
             {missingTables.length === 0 && tableErrors.length === 0 && connectionMode === 'supabase' && (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
-                Seluruh 25 tabel Supabase siap digunakan. Semua perubahan data otomatis tersinkronisasi langsung ke Supabase.
+                Seluruh tabel Supabase siap digunakan. Semua perubahan data otomatis tersinkronisasi langsung ke Supabase.
               </div>
             )}
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Isi variabel <code className="font-mono">VITE_SUPABASE_URL</code> dan{' '}
-              <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> (serta{' '}
-              <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> di server)
-              untuk mengaktifkan penyimpanan PostgreSQL & Auth Supabase secara langsung.
+              Isi variabel lingkungan{' '}
+              <code className="font-mono">VITE_SUPABASE_URL</code> dan{' '}
+              <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> pada Environment Variables
+              (termasuk di Vercel) untuk mengaktifkan autentikasi & PostgreSQL Supabase langsung dari browser.
             </p>
 
             <div className="rounded-lg border border-orange-200 bg-orange-50/70 p-3 text-xs text-slate-700 space-y-1">
               <p className="font-bold text-slate-900">Pengaturan Akun Master (Non-Karyawan):</p>
               <p>
-                1. <strong>Via Secrets / Env:</strong> Set <code className="font-mono">MASTER_ADMIN_EMAIL</code> dan{' '}
-                <code className="font-mono">MASTER_ADMIN_PASSWORD</code> di panel Secrets agar bisa login sebagai{' '}
+                Buat user di <strong>Supabase Authentication → Users</strong> lalu isi{' '}
+                <strong>User Metadata / App Metadata</strong> dengan{' '}
+                <code className="font-mono">{`{"role":"SuperAdmin","is_master":true}`}</code> agar dapat masuk sebagai{' '}
                 <strong>SuperAdmin</strong> tanpa masuk tabel karyawan.
-              </p>
-              <p>
-                2. <strong>Via Supabase Auth:</strong> Buat user di Supabase Authentication → Users dengan User Metadata{' '}
-                <code className="font-mono">{`{"role":"SuperAdmin","is_master":true}`}</code>.
               </p>
             </div>
 
@@ -1529,6 +1538,45 @@ export const ConfigurationPage: React.FC = () => {
           );
         })()}
       </Modal>
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          if (deleteTarget.type === 'area') {
+            mutateDb((p) => ({
+              ...p,
+              areas: p.areas.filter((x) => x.id !== deleteTarget.id),
+            }));
+          } else if (deleteTarget.type === 'store') {
+            mutateDb((p) => ({
+              ...p,
+              stores: p.stores.filter((x) => x.id !== deleteTarget.id),
+            }));
+          } else if (deleteTarget.type === 'position') {
+            mutateDb((p) => ({
+              ...p,
+              positions: p.positions.filter((x) => x.id !== deleteTarget.id),
+            }));
+          } else if (deleteTarget.type === 'employment_status') {
+            mutateDb((p) => ({
+              ...p,
+              employment_statuses: p.employment_statuses.filter(
+                (x) => x.id !== deleteTarget.id
+              ),
+            }));
+          } else if (deleteTarget.type === 'presence_rubric') {
+            mutateDb((p) => ({
+              ...p,
+              presence_rubrics: p.presence_rubrics.filter(
+                (x) => x.id !== deleteTarget.id
+              ),
+            }));
+          }
+          showToast('Data Dihapus', `"${deleteTarget.label}" telah dihapus.`, 'info');
+        }}
+        itemName={deleteTarget?.label}
+      />
     </div>
   );
 };

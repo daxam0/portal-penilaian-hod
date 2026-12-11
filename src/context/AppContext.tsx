@@ -57,9 +57,6 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-const SESSION_NIP_KEY = 'penilaian_hod_session_nip';
-const SESSION_MASTER_KEY = 'penilaian_hod_master_session';
-
 const MENU_PERMISSIONS: Record<MenuId, UserRole[]> = {
   dashboard: ['SuperAdmin', 'Admin', 'SuperUser', 'User'],
   employees: ['SuperAdmin', 'Admin', 'SuperUser'],
@@ -98,10 +95,9 @@ function buildMasterEmployee(
   };
 }
 
-async function resolveNonEmployeeSupabaseUser(
-  authUser: SupabaseAuthUser,
-  accessToken?: string
-): Promise<Employee | null> {
+function resolveNonEmployeeSupabaseUser(
+  authUser: SupabaseAuthUser
+): Employee | null {
   const metaRole =
     authUser.app_metadata?.role ||
     authUser.user_metadata?.role ||
@@ -119,28 +115,6 @@ async function resolveNonEmployeeSupabaseUser(
       ),
       normalizeRole(metaRole)
     );
-  }
-
-  if (accessToken) {
-    try {
-      const res = await fetch('/api/auth/check-master', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
-      const payload = await res.json();
-      if (payload.isMaster) {
-        return buildMasterEmployee(
-          authUser.email || '',
-          String(authUser.user_metadata?.name || 'Akun Master'),
-          'SuperAdmin'
-        );
-      }
-    } catch {
-      // ignore network error
-    }
   }
 
   return null;
@@ -291,7 +265,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     let active = true;
     clearLocalDummyStorage();
-    window.localStorage.removeItem(SESSION_NIP_KEY);
 
     async function init() {
       setIsLoading(true);
@@ -306,7 +279,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setMissingTables(res.missingTables);
         setTableErrors(res.tableErrors);
 
-        // 1. Restore active Supabase Auth session (Employee or Non-Employee Master)
+        // Restore active Supabase Auth session (Employee or Non-Employee Master)
         const { data: sessionData } = await supabase.auth.getSession();
         const authUser = sessionData.session?.user;
         const authEmail = authUser?.email;
@@ -321,10 +294,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             return;
           }
-          const masterProfile = await resolveNonEmployeeSupabaseUser(
-            authUser,
-            sessionData.session?.access_token
-          );
+          const masterProfile = resolveNonEmployeeSupabaseUser(authUser);
           if (masterProfile) {
             if (active) {
               setCurrentUser(masterProfile);
@@ -332,23 +302,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             return;
           }
-        }
-      }
-
-      // 2. Restore server-verified Master Secrets session if no Supabase Auth session
-      const savedMasterRaw = window.sessionStorage.getItem(SESSION_MASTER_KEY);
-      if (savedMasterRaw) {
-        try {
-          const parsedMaster = JSON.parse(savedMasterRaw) as Employee;
-          if (parsedMaster?.nip === 'MASTER') {
-            if (active) {
-              setCurrentUser(parsedMaster);
-              setIsLoading(false);
-            }
-            return;
-          }
-        } catch {
-          window.sessionStorage.removeItem(SESSION_MASTER_KEY);
         }
       }
 
@@ -418,23 +371,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         let resolvedEmail = cleanId.includes('@') ? cleanId : '';
 
+        // 1. Jika input berupa NIP, cari email langsung dari tabel employees via Supabase client
         if (!resolvedEmail) {
-          const lookupRes = await fetch('/api/auth/lookup-nip', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ identifier: cleanId }),
-          });
-          const lookupPayload = await lookupRes.json();
-          if (!lookupRes.ok) {
+          const { data: empRows, error: lookupError } = await supabase
+            .from('employees')
+            .select('email, nip, is_active')
+            .eq('nip', cleanId)
+            .limit(1);
+
+          if (lookupError) {
             return {
               ok: false,
-              error: lookupPayload.error || 'NIP tidak ditemukan di tabel employees Supabase.',
+              error: `Gagal memeriksa NIP ke Supabase: ${lookupError.message}`,
             };
           }
-          if (lookupPayload.is_active === false) {
+
+          const empRow = empRows?.[0];
+          if (!empRow) {
+            return {
+              ok: false,
+              error: 'NIP tidak ditemukan di tabel employees Supabase.',
+            };
+          }
+
+          if (empRow.is_active === false) {
             return { ok: false, error: 'Akun karyawan berstatus non-aktif.' };
           }
-          resolvedEmail = lookupPayload.email || '';
+
+          resolvedEmail = String(empRow.email || '').trim();
+          if (!resolvedEmail) {
+            return {
+              ok: false,
+              error: 'Email karyawan pada NIP tersebut belum diisi di tabel employees.',
+            };
+          }
         }
 
         const redirectToIntended = (role: UserRole) => {
@@ -449,110 +419,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           syncBrowserUrl(nextMenu, nextTab, true);
         };
 
-        // 1. Authenticate directly via Supabase Auth first so JWT session is active for RLS
-        if (resolvedEmail) {
-          const { data: authData, error: authErr } =
-            await supabase.auth.signInWithPassword({
-              email: resolvedEmail,
-              password: cleanPw,
-            });
+        // 2. Autentikasi langsung via Supabase Auth client-side
+        const { data: authData, error: authErr } =
+          await supabase.auth.signInWithPassword({
+            email: resolvedEmail,
+            password: cleanPw,
+          });
 
-          if (!authErr && authData.user) {
-            const latest = await fetchDatabaseFromSupabase();
-            dbRef.current = latest.data;
-            setDb(latest.data);
-            setMissingTables(latest.missingTables);
-            setTableErrors(latest.tableErrors);
+        if (authErr || !authData.user) {
+          const msg = authErr?.message || '';
+          const friendlyError =
+            msg.toLowerCase().includes('invalid login credentials') || !msg
+              ? 'NIP/Email atau Password salah di Supabase Authentication.'
+              : msg;
+          return { ok: false, error: friendlyError };
+        }
 
-            const employeeMatch = latest.data.employees.find(
-              (e) => e.email.toLowerCase() === resolvedEmail.toLowerCase()
-            );
+        // 3. Ambil profil lengkap karyawan + daftar toko handling dari Supabase
+        const latest = await fetchDatabaseFromSupabase();
+        dbRef.current = latest.data;
+        setDb(latest.data);
+        setMissingTables(latest.missingTables);
+        setTableErrors(latest.tableErrors);
 
-            if (employeeMatch) {
-              if (!employeeMatch.is_active) {
-                await supabase.auth.signOut().catch(() => {});
-                return { ok: false, error: 'Akun karyawan berstatus non-aktif.' };
-              }
-              const normalizedUser = {
-                ...employeeMatch,
-                role: normalizeRole(employeeMatch.role),
-              };
-              setCurrentUser(normalizedUser);
-              redirectToIntended(normalizedUser.role);
-              showToast('Berhasil Masuk', `Selamat datang, ${normalizedUser.name}.`);
-              return { ok: true };
-            }
+        const employeeMatch = latest.data.employees.find(
+          (e) => e.email.toLowerCase() === resolvedEmail.toLowerCase()
+        );
 
-            const masterProfile = await resolveNonEmployeeSupabaseUser(
-              authData.user,
-              authData.session?.access_token
-            );
-            if (masterProfile) {
-              setCurrentUser(masterProfile);
-              redirectToIntended(masterProfile.role);
-              showToast(
-                'Masuk sebagai Akun Master',
-                `Terhubung langsung ke Supabase (${masterProfile.role}).`
-              );
-              return { ok: true };
-            }
-
+        if (employeeMatch) {
+          if (!employeeMatch.is_active) {
             await supabase.auth.signOut().catch(() => {});
-            return {
-              ok: false,
-              error:
-                'Email terverifikasi di Supabase Auth, namun belum ditandai sebagai Akun Master (set app_metadata/user_metadata role = "SuperAdmin" di Supabase atau MASTER_ADMIN_EMAIL di Secrets).',
-            };
+            return { ok: false, error: 'Akun karyawan berstatus non-aktif.' };
           }
+          const normalizedUser = {
+            ...employeeMatch,
+            role: normalizeRole(employeeMatch.role),
+          };
+          setCurrentUser(normalizedUser);
+          redirectToIntended(normalizedUser.role);
+          showToast('Berhasil Masuk', `Selamat datang, ${normalizedUser.name}.`);
+          return { ok: true };
         }
 
-        // 2. Fallback: Server-Side Master Secrets check
-        const masterRes = await fetch('/api/auth/master-login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ identifier: cleanId, password: cleanPw }),
-        });
-        const masterPayload = await masterRes.json();
-        if (masterRes.status === 401) {
-          return { ok: false, error: masterPayload.error || 'Password Akun Master salah.' };
-        }
-        if (masterRes.ok && masterPayload.matched && masterPayload.masterUser) {
-          const masterEmp = buildMasterEmployee(
-            masterPayload.masterUser.email,
-            masterPayload.masterUser.name,
-            'SuperAdmin'
-          );
-          window.sessionStorage.setItem(SESSION_MASTER_KEY, JSON.stringify(masterEmp));
-          await refreshFromSupabase();
-          setCurrentUser(masterEmp);
-          redirectToIntended('SuperAdmin');
+        // 4. Cek apakah akun Master non-karyawan via metadata Supabase Auth
+        const masterProfile = resolveNonEmployeeSupabaseUser(authData.user);
+        if (masterProfile) {
+          setCurrentUser(masterProfile);
+          redirectToIntended(masterProfile.role);
           showToast(
             'Masuk sebagai Akun Master',
-            'Akses penuh SuperAdmin aktif (non-karyawan).'
+            `Terhubung langsung ke Supabase (${masterProfile.role}).`
           );
           return { ok: true };
         }
 
+        await supabase.auth.signOut().catch(() => {});
         return {
           ok: false,
-          error: 'NIP/Email atau Password salah di Supabase Authentication.',
+          error:
+            'Email terverifikasi di Supabase Auth, namun belum terdaftar di tabel employees atau belum diberi metadata role "SuperAdmin" di Supabase.',
         };
-      } catch {
+      } catch (err) {
         return {
           ok: false,
-          error: 'Gagal menghubungi server autentikasi Supabase.',
+          error:
+            err instanceof Error && err.message
+              ? `Gagal menghubungi Supabase: ${err.message}`
+              : 'Gagal menghubungi layanan autentikasi Supabase.',
         };
       }
     },
-    [refreshFromSupabase, showToast, syncBrowserUrl]
+    [showToast, syncBrowserUrl]
   );
 
   const logout = useCallback(async () => {
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut().catch(() => {});
     }
-    window.localStorage.removeItem(SESSION_NIP_KEY);
-    window.sessionStorage.removeItem(SESSION_MASTER_KEY);
     intendedPathRef.current = '/dashboard';
     setCurrentUser(null);
     setActiveMenuState('dashboard');
@@ -575,8 +518,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const { data: sessionData } = await supabase.auth.getSession();
       if (!sessionData.session) {
         showToast(
-          'Akun Master Secrets',
-          'Password Akun Master dikelola melalui Secrets (MASTER_ADMIN_PASSWORD) atau Supabase Auth.',
+          'Sesi Tidak Aktif',
+          'Silakan login ulang menggunakan akun Supabase Auth Anda sebelum mengubah password.',
           'info'
         );
         return false;

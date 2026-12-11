@@ -7,6 +7,7 @@ import { formatPositionLabel } from '../utils/formatters';
 import type { AssessmentStandard, StandardMode } from '../types';
 import {
   Card,
+  ConfirmDeleteModal,
   EmptyState,
   Modal,
   PageHeader,
@@ -26,6 +27,11 @@ export const AssessmentStandardsPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<AssessmentStandard | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    type: 'standard' | 'interval';
+    id: string;
+    label: string;
+  } | null>(null);
 
   const canEdit = currentUser?.role === 'SuperAdmin';
 
@@ -132,12 +138,21 @@ export const AssessmentStandardsPage: React.FC = () => {
     showToast('Standar Penilaian Disimpan', 'Aturan kelulusan telah diperbarui.');
   };
 
-  const handleDelete = (id: string) => {
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.type === 'interval') {
+      setFormState((prev) =>
+        prev
+          ? { ...prev, intervals: prev.intervals.filter((x) => x.id !== deleteTarget.id) }
+          : prev
+      );
+      return;
+    }
     mutateDb((prev) => ({
       ...prev,
-      assessment_standards: prev.assessment_standards.filter((s) => s.id !== id),
+      assessment_standards: prev.assessment_standards.filter((s) => s.id !== deleteTarget.id),
     }));
-    showToast('Dihapus', 'Standar penilaian telah dihapus.', 'info');
+    showToast('Dihapus', `Standar penilaian "${deleteTarget.label}" telah dihapus.`, 'info');
   };
 
   return (
@@ -235,7 +250,15 @@ export const AssessmentStandardsPage: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDelete(std.id)}
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    type: 'standard',
+                                    id: std.id,
+                                    label: `${ag?.name || std.assessment_group_id} · ${
+                                      pos ? formatPositionLabel(pos) : std.position_id
+                                    } (${std.year})`,
+                                  })
+                                }
                                 className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -443,12 +466,13 @@ export const AssessmentStandardsPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        setFormState({
-                          ...formState,
-                          intervals: formState.intervals.filter((x) => x.id !== inv.id),
+                        setDeleteTarget({
+                          type: 'interval',
+                          id: inv.id,
+                          label: `Interval ${inv.min_score}–${inv.max_score} (${inv.label})`,
                         })
                       }
-                      className="col-span-1 text-red-500"
+                      className="col-span-1 text-red-500 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -475,6 +499,14 @@ export const AssessmentStandardsPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title={deleteTarget?.type === 'interval' ? 'Hapus Interval Skor' : 'Hapus Standar Penilaian'}
+        itemName={deleteTarget?.label}
+      />
     </div>
   );
 };

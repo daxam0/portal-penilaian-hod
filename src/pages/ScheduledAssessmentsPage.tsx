@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -41,6 +42,7 @@ import {
 import { exportSchedulesToExcel } from '../utils/excelExport';
 import {
   Card,
+  ConfirmDeleteModal,
   EmptyState,
   Modal,
   PageHeader,
@@ -85,6 +87,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   const [endDate, setEndDate] = useState('2026-12-31');
   const [detail, setDetail] = useState('');
   const [stageLabel, setStageLabel] = useState('');
+  const [selfTargetMode, setSelfTargetMode] = useState<'individual' | 'bulk'>('individual');
+  const [selfStatusFilter, setSelfStatusFilter] = useState<string>('ALL');
+  const [selfStoreFilter, setSelfStoreFilter] = useState<string>('ALL');
+  const [selfPositionFilter, setSelfPositionFilter] = useState<string>('ALL');
+  const [deleteScheduleTarget, setDeleteScheduleTarget] =
+    useState<ScheduledAssessment | null>(null);
 
   // Interactive Assessor Matrix & Detail Modal State
   const [matrixScheduleId, setMatrixScheduleId] = useState<string | null>(null);
@@ -112,7 +120,16 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   const [activeAssignment, setActiveAssignment] =
     useState<AssessmentAssignment | null>(null);
   const [answersMap, setAnswersMap] = useState<
-    Record<string, { optionId?: string; essayText?: string; manualScore?: number }>
+    Record<
+      string,
+      {
+        optionId?: string;
+        customOptionId?: string;
+        selectedOptionLabel?: string;
+        essayText?: string;
+        manualScore?: number;
+      }
+    >
   >({});
 
   // Refresh Monthly Monitoring Modal
@@ -176,6 +193,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             value: 'Penilai Massal per Penempatan',
             label: 'Penilai Massal per Penempatan',
           },
+          { value: 'Self Asesment', label: 'Self Asesment' },
         ],
       },
       {
@@ -298,15 +316,25 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     const defaultStore = visibleStoreIds ? visibleStoreIds[0] : db.stores[0]?.id || '';
     setTargetStoreId(defaultStore);
     setMassAssessorStoreId(defaultStore);
-    const firstUser = db.employees.find(
-      (e) =>
-        e.is_active &&
-        e.role === 'User' &&
-        (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
-    );
+    const firstUser =
+      db.employees.find(
+        (e) =>
+          e.is_active &&
+          e.role === 'User' &&
+          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
+      ) ||
+      db.employees.find(
+        (e) =>
+          e.is_active &&
+          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
+      );
     setTargetEmployeeNip(firstUser?.nip || '');
     setTargetStatus(getEmploymentStatusOptions(db)[0] || '');
     setSelectedAssessorNips([]);
+    setSelfTargetMode('individual');
+    setSelfStatusFilter('ALL');
+    setSelfStoreFilter(visibleStoreIds ? visibleStoreIds[0] || 'ALL' : 'ALL');
+    setSelfPositionFilter('ALL');
     setCreateOpen(true);
   };
 
@@ -323,7 +351,59 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       ? stageLabel.trim() || activeAssessmentObj.stage_options![0]
       : undefined;
 
-    if (mode === 'Penilai Spesifik') {
+    let resolvedSelfSingleNip: string | undefined;
+
+    if (mode === 'Self Asesment') {
+      const selfTargets =
+        selfTargetMode === 'individual'
+          ? db.employees.filter(
+              (em) =>
+                em.is_active &&
+                em.nip === targetEmployeeNip &&
+                (!visibleStoreIds || visibleStoreIds.includes(em.store_id))
+            )
+          : db.employees.filter(
+              (em) =>
+                em.is_active &&
+                (!visibleStoreIds || visibleStoreIds.includes(em.store_id)) &&
+                (selfStatusFilter === 'ALL' ||
+                  em.employment_status === selfStatusFilter) &&
+                (selfStoreFilter === 'ALL' || em.store_id === selfStoreFilter) &&
+                (selfPositionFilter === 'ALL' || em.position_id === selfPositionFilter)
+            );
+
+      if (selfTargets.length === 0) {
+        showToast(
+          'Peserta Tidak Ditemukan',
+          'Pilih minimal 1 karyawan aktif untuk menerima tugas Self Asesment.',
+          'warning'
+        );
+        return;
+      }
+
+      if (selfTargets.length === 1) {
+        resolvedSelfSingleNip = selfTargets[0].nip;
+      }
+
+      for (const targetEmp of selfTargets) {
+        generatedAssignments.push({
+          id: newUuid(),
+          scheduled_assessment_id: newScheduleId,
+          assessment_id: activeAssessmentObj.id,
+          target_employee_nip: targetEmp.nip,
+          assessor_nip: targetEmp.nip,
+          assigned_question_ids: resolveAssignedQuestions(
+            activeAssessmentObj,
+            targetEmp.position_id,
+            db.questions
+          ),
+          status: 'pending',
+          answers: [],
+          target_position_id_snapshot: targetEmp.position_id,
+          target_store_id_snapshot: targetEmp.store_id,
+        });
+      }
+    } else if (mode === 'Penilai Spesifik') {
       const targetEmp = db.employees.find(
         (em) => em.nip === targetEmployeeNip && em.is_active
       );
@@ -460,17 +540,41 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       quarter: quarterNum,
       scheduling_mode: mode,
       target_employee_nip:
-        mode !== 'Penilai Random sesuai Komposisi' ? targetEmployeeNip : undefined,
+        mode === 'Penilai Spesifik' || mode === 'Penilai Massal per Penempatan'
+          ? targetEmployeeNip
+          : mode === 'Self Asesment'
+            ? resolvedSelfSingleNip
+            : undefined,
       assessor_nips:
         mode === 'Penilai Spesifik' ? selectedAssessorNips : undefined,
       target_employment_status:
-        mode === 'Penilai Random sesuai Komposisi' ? targetStatus : undefined,
+        mode === 'Penilai Random sesuai Komposisi'
+          ? targetStatus
+          : mode === 'Self Asesment' &&
+              selfTargetMode === 'bulk' &&
+              selfStatusFilter !== 'ALL'
+            ? (selfStatusFilter as EmploymentStatus)
+            : undefined,
       target_store_id:
-        mode === 'Penilai Random sesuai Komposisi' ? targetStoreId : undefined,
+        mode === 'Penilai Random sesuai Komposisi'
+          ? targetStoreId
+          : mode === 'Self Asesment' &&
+              selfTargetMode === 'bulk' &&
+              selfStoreFilter !== 'ALL'
+            ? selfStoreFilter
+            : undefined,
       target_position_id:
-        mode === 'Penilai Random sesuai Komposisi' ? targetPositionId : undefined,
+        mode === 'Penilai Random sesuai Komposisi'
+          ? targetPositionId
+          : mode === 'Self Asesment' &&
+              selfTargetMode === 'bulk' &&
+              selfPositionFilter !== 'ALL'
+            ? selfPositionFilter
+            : undefined,
       include_presence:
-        mode === 'Penilai Random sesuai Komposisi' ? includePresence : false,
+        mode === 'Penilai Random sesuai Komposisi' || mode === 'Self Asesment'
+          ? includePresence
+          : false,
       mass_assessor_store_id:
         mode === 'Penilai Massal per Penempatan' ? massAssessorStoreId : undefined,
       start_date: startDate,
@@ -493,7 +597,32 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     setCreateOpen(false);
     showToast(
       'Jadwal Penilaian Dibuat',
-      `${generatedAssignments.length} tugas penilai berhasil dikirim ke antrean.`
+      mode === 'Self Asesment'
+        ? `${generatedAssignments.length} tugas Self Asesment berhasil dikirim ke akun peserta terkait.`
+        : `${generatedAssignments.length} tugas penilai berhasil dikirim ke antrean.`
+    );
+  };
+
+  const handleConfirmDeleteSchedule = () => {
+    if (!deleteScheduleTarget) return;
+    const targetId = deleteScheduleTarget.id;
+    mutateDb((prev) => ({
+      ...prev,
+      scheduled_assessments: prev.scheduled_assessments.filter(
+        (s) => s.id !== targetId
+      ),
+      assessment_assignments: prev.assessment_assignments.filter(
+        (a) => a.scheduled_assessment_id !== targetId
+      ),
+      store_presence_entries: prev.store_presence_entries.filter(
+        (p) => p.scheduled_assessment_id !== targetId
+      ),
+    }));
+    setDeleteScheduleTarget(null);
+    showToast(
+      'Jadwal Dihapus',
+      'Jadwal penilaian dan daftar penugasan terkait telah dihapus.',
+      'info'
     );
   };
 
@@ -564,11 +693,19 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   const handleOpenAssignment = (asg: AssessmentAssignment) => {
     const initialMap: Record<
       string,
-      { optionId?: string; essayText?: string; manualScore?: number }
+      {
+        optionId?: string;
+        customOptionId?: string;
+        selectedOptionLabel?: string;
+        essayText?: string;
+        manualScore?: number;
+      }
     > = {};
     for (const ans of asg.answers) {
       initialMap[ans.question_id] = {
         optionId: ans.selected_option_id,
+        customOptionId: ans.custom_option_id,
+        selectedOptionLabel: ans.selected_option_label,
         essayText: ans.essay_text,
         manualScore: ans.numeric_score,
       };
@@ -603,6 +740,30 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           numeric_score: hasManual ? entry.manualScore : undefined,
           is_essay_graded: hasManual,
         });
+      } else if (q.answer_source === 'custom') {
+        if (!entry?.customOptionId) {
+          showToast(
+            'Jawaban Belum Lengkap',
+            `Harap pilih jawaban untuk "${q.title}".`,
+            'error'
+          );
+          return;
+        }
+        const customOpt = (q.custom_options || []).find(
+          (o) => o.id === entry.customOptionId
+        );
+        const computedScore =
+          q.custom_scoring_mode === 'key'
+            ? customOpt?.is_correct
+              ? Number(q.custom_correct_score ?? 100)
+              : 0
+            : Number(customOpt?.score ?? 0);
+        finalAnswers.push({
+          question_id: q.id,
+          custom_option_id: entry.customOptionId,
+          selected_option_label: customOpt?.label || entry.selectedOptionLabel || '',
+          numeric_score: computedScore,
+        });
       } else {
         if (!entry?.optionId) {
           showToast(
@@ -616,6 +777,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         finalAnswers.push({
           question_id: q.id,
           selected_option_id: entry.optionId,
+          selected_option_label: opt?.description,
           numeric_score: opt?.score ?? 0,
         });
       }
@@ -654,6 +816,18 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   ): { allowed: boolean; reason?: string } => {
     if (currentUser.role === 'User') {
       return { allowed: false };
+    }
+    const sch = db.scheduled_assessments.find(
+      (s) => s.id === asg.scheduled_assessment_id
+    );
+    if (
+      sch?.scheduling_mode === 'Self Asesment' ||
+      asg.assessor_nip === asg.target_employee_nip
+    ) {
+      return {
+        allowed: false,
+        reason: 'Mode Self Asesment dikerjakan langsung oleh peserta yang bersangkutan.',
+      };
     }
     const targetEmp = db.employees.find((e) => e.nip === asg.target_employee_nip);
     const storeId = targetEmp?.store_id || asg.target_store_id_snapshot || '';
@@ -1025,12 +1199,19 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                               <p className="font-medium text-slate-800">
                                 {targetEmp
                                   ? `${targetEmp.name} (NIP ${targetEmp.nip})`
-                                  : `${sch.target_employment_status} · ${(() => {
-                                      const pos = db.positions.find(
-                                        (p) => p.id === sch.target_position_id
-                                      );
-                                      return pos ? formatPositionLabel(pos) : '';
-                                    })()}`}
+                                  : sch.scheduling_mode === 'Self Asesment'
+                                    ? `${tasks.length} Peserta (${sch.target_employment_status || 'Semua Status'} · ${(() => {
+                                        const pos = db.positions.find(
+                                          (p) => p.id === sch.target_position_id
+                                        );
+                                        return pos ? formatPositionLabel(pos) : 'Semua Posisi';
+                                      })()})`
+                                    : `${sch.target_employment_status || '-'} · ${(() => {
+                                        const pos = db.positions.find(
+                                          (p) => p.id === sch.target_position_id
+                                        );
+                                        return pos ? formatPositionLabel(pos) : '-';
+                                      })()}`}
                               </p>
                               <p className="text-[11px] text-slate-500">
                                 {store
@@ -1040,7 +1221,9 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                         db.stores.find((s) => s.id === targetEmp.store_id),
                                         '-'
                                       )
-                                    : '-'}
+                                    : sch.scheduling_mode === 'Self Asesment'
+                                      ? 'Multi-Toko / Sesuai Filter'
+                                      : '-'}
                               </p>
                             </td>
                             <td className="px-4 py-3 font-mono text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
@@ -1080,14 +1263,26 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                               className="px-4 py-3 text-right whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <button
-                                type="button"
-                                onClick={openMatrix}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer transition-colors"
-                              >
-                                <Users className="h-3.5 w-3.5 text-orange-600" />
-                                Rekap Penilai
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={openMatrix}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer transition-colors"
+                                >
+                                  <Users className="h-3.5 w-3.5 text-orange-600" />
+                                  Rekap Penilai
+                                </button>
+                                {currentUser.role === 'SuperAdmin' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteScheduleTarget(sch)}
+                                    title="Hapus jadwal penilaian"
+                                    className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1141,7 +1336,9 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                             {sch?.stage_label ? ` · ${sch.stage_label}` : ''}
                           </p>
                           <h3 className="mt-1 text-base font-bold text-slate-900">
-                            Menilai: {target?.name || asg.target_employee_nip}
+                            {asg.assessor_nip === asg.target_employee_nip
+                              ? `Self Asesment: ${target?.name || asg.target_employee_nip}`
+                              : `Menilai: ${target?.name || asg.target_employee_nip}`}
                           </h3>
                           <p className="text-xs text-slate-500">
                             NIP {target?.nip} · {formatPositionLabel(targetPos)} · Batas {sch?.end_date}
@@ -1648,6 +1845,160 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             </div>
           )}
 
+          {/* MODE 4: SELF ASESMENT */}
+          {activeAssessmentObj?.scheduling_mode === 'Self Asesment' && (
+            <div className="space-y-3 rounded-xl border border-orange-200 bg-orange-50/40 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-900">
+                  Mode: Self Asesment (Peserta Menilai Diri Sendiri)
+                </p>
+                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSelfTargetMode('individual')}
+                    className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
+                      selfTargetMode === 'individual'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Per Karyawan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelfTargetMode('bulk')}
+                    className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
+                      selfTargetMode === 'bulk'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Massal per Filter
+                  </button>
+                </div>
+              </div>
+
+              {selfTargetMode === 'individual' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Peserta Self Asesment
+                  </label>
+                  <select
+                    value={targetEmployeeNip}
+                    onChange={(e) => setTargetEmployeeNip(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                    required
+                  >
+                    {(() => {
+                      const activeTargets = db.employees.filter(
+                        (e) =>
+                          e.is_active &&
+                          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
+                      );
+                      if (activeTargets.length === 0) {
+                        return <option value="">-- Tidak ada karyawan aktif --</option>;
+                      }
+                      return activeTargets.map((e) => (
+                        <option key={e.nip} value={e.nip}>
+                          {e.name}
+                          {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} (NIP {e.nip})
+                        </option>
+                      ));
+                    })()}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Filter Toko
+                      </label>
+                      <select
+                        value={selfStoreFilter}
+                        onChange={(e) => setSelfStoreFilter(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      >
+                        <option value="ALL">Semua Toko</option>
+                        {db.stores
+                          .filter(
+                            (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
+                          )
+                          .map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {formatStoreLabel(st)}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Filter Posisi
+                      </label>
+                      <select
+                        value={selfPositionFilter}
+                        onChange={(e) => setSelfPositionFilter(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      >
+                        <option value="ALL">Semua Posisi</option>
+                        {db.positions.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {formatPositionLabel(p)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Filter Status Karyawan
+                      </label>
+                      <select
+                        value={selfStatusFilter}
+                        onChange={(e) => setSelfStatusFilter(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
+                      >
+                        <option value="ALL">Semua Status</option>
+                        {getEmploymentStatusOptions(db).map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <p className="text-[11px] font-medium text-orange-800">
+                    {(() => {
+                      const matchedCount = db.employees.filter(
+                        (em) =>
+                          em.is_active &&
+                          (!visibleStoreIds || visibleStoreIds.includes(em.store_id)) &&
+                          (selfStatusFilter === 'ALL' ||
+                            em.employment_status === selfStatusFilter) &&
+                          (selfStoreFilter === 'ALL' || em.store_id === selfStoreFilter) &&
+                          (selfPositionFilter === 'ALL' ||
+                            em.position_id === selfPositionFilter)
+                      ).length;
+                      return `${matchedCount} karyawan aktif cocok dengan filter ini dan akan menerima tugas di tab Tugas Penilaian Saya.`;
+                    })()}
+                  </p>
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={includePresence}
+                  onChange={(e) => setIncludePresence(e.target.checked)}
+                  className="accent-orange-600 h-4 w-4"
+                />
+                Sertakan Nilai Presensi (20% — wajib diisi 1x oleh SuperUser toko target)
+              </label>
+              <p className="text-[11px] text-slate-500">
+                Sistem otomatis menetapkan peserta sebagai penilai bagi dirinya sendiri (hasil tetap menunggu Bagikan Hasil sebelum tampil di Dashboard peserta).
+              </p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1919,6 +2270,38 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                         </div>
                       )}
                     </div>
+                  ) : q.answer_source === 'custom' ? (
+                    <div className="space-y-2">
+                      {(q.custom_options || []).map((customOpt) => (
+                        <label
+                          key={customOpt.id}
+                          className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer transition-colors ${
+                            val.customOptionId === customOpt.id
+                              ? 'border-orange-500 bg-orange-50 text-slate-900 font-medium'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name={`q_${q.id}`}
+                            checked={val.customOptionId === customOpt.id}
+                            onChange={() =>
+                              setAnswersMap((prev) => ({
+                                ...prev,
+                                [q.id]: {
+                                  ...prev[q.id],
+                                  customOptionId: customOpt.id,
+                                  selectedOptionLabel: customOpt.label,
+                                  optionId: undefined,
+                                },
+                              }))
+                            }
+                            className="mt-0.5 accent-orange-600"
+                          />
+                          <span>{customOpt.label}</span>
+                        </label>
+                      ))}
+                    </div>
                   ) : (
                     <div className="space-y-2">
                       {options.map((opt) => (
@@ -1937,7 +2320,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                             onChange={() =>
                               setAnswersMap((prev) => ({
                                 ...prev,
-                                [q.id]: { ...prev[q.id], optionId: opt.id },
+                                [q.id]: {
+                                  ...prev[q.id],
+                                  optionId: opt.id,
+                                  customOptionId: undefined,
+                                  selectedOptionLabel: opt.description,
+                                },
                               }))
                             }
                             className="mt-0.5 accent-orange-600"
@@ -2595,6 +2983,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       const opt = ans?.selected_option_id
                         ? db.answer_options.find((o) => o.id === ans.selected_option_id)
                         : null;
+                      const customOpt =
+                        q?.answer_source === 'custom' && ans?.custom_option_id
+                          ? (q.custom_options || []).find(
+                              (o) => o.id === ans.custom_option_id
+                            )
+                          : null;
 
                       return (
                         <div key={qId} className="p-3.5 text-xs space-y-1.5">
@@ -2623,10 +3017,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           ) : (
                             <div className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
                               <span className="text-slate-800">
-                                {opt?.description || ans.selected_option_id || 'Terisi'}
+                                {opt?.description ||
+                                  customOpt?.label ||
+                                  ans.selected_option_label ||
+                                  ans.selected_option_id ||
+                                  ans.custom_option_id ||
+                                  'Terisi'}
                               </span>
                               <span className="font-mono font-bold tabular-nums text-slate-900 shrink-0">
-                                Skor: {ans.numeric_score ?? opt?.score ?? '—'}
+                                Skor: {ans.numeric_score ?? opt?.score ?? customOpt?.score ?? '—'}
                               </span>
                             </div>
                           )}
@@ -2822,6 +3221,22 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           );
         })()}
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteScheduleTarget)}
+        onClose={() => setDeleteScheduleTarget(null)}
+        onConfirm={handleConfirmDeleteSchedule}
+        title="Hapus Jadwal Penilaian?"
+        itemName={
+          deleteScheduleTarget
+            ? `${
+                db.assessments.find((a) => a.id === deleteScheduleTarget.assessment_id)
+                  ?.name || deleteScheduleTarget.assessment_id
+              } · ${deleteScheduleTarget.period_label}`
+            : undefined
+        }
+        description="Seluruh tugas penilai dan catatan presensi yang terhubung pada jadwal ini akan ikut terhapus."
+      />
     </div>
   );
 };

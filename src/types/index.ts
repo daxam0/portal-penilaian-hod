@@ -15,7 +15,8 @@ export type QuestionLevel = 'Mudah' | 'Sedang' | 'Susah';
 export type AssessmentSchedulingMode =
   | 'Penilai Spesifik'
   | 'Penilai Random sesuai Komposisi'
-  | 'Penilai Massal per Penempatan';
+  | 'Penilai Massal per Penempatan'
+  | 'Self Asesment';
 
 export type GroupFrequency = 'Bulan' | 'Triwulan' | 'Tahun';
 
@@ -129,6 +130,17 @@ export interface QuestionGroup {
   is_leveled: boolean;
 }
 
+export type QuestionAnswerSource = 'master' | 'custom';
+
+export type CustomOptionScoringMode = 'key' | 'score';
+
+export interface QuestionCustomOption {
+  id: string;
+  label: string;
+  is_correct: boolean;
+  score: number;
+}
+
 export interface Question {
   id: string;
   question_group_id: string;
@@ -140,6 +152,10 @@ export interface Question {
   notes?: string;
   answer_option_ids: string[];
   position_ids: string[];
+  answer_source?: QuestionAnswerSource;
+  custom_scoring_mode?: CustomOptionScoringMode;
+  custom_correct_score?: number;
+  custom_options?: QuestionCustomOption[];
 }
 
 export interface AssessmentGroup {
@@ -285,6 +301,8 @@ export interface ScheduledAssessment {
 export interface AssessmentQuestionAnswer {
   question_id: string;
   selected_option_id?: string;
+  custom_option_id?: string;
+  selected_option_label?: string;
   essay_text?: string;
   numeric_score?: number; // auto for objective, manual for essay
   is_essay_graded?: boolean;

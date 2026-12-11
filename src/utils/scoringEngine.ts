@@ -80,6 +80,17 @@ export function normalizeQuestionScore(
     // Manual essay scores are entered directly on a 0-100 scale
     return Math.max(0, Math.min(100, rawNumericScore));
   }
+  if (question.answer_source === 'custom') {
+    const customOpts = question.custom_options || [];
+    const maxCustomScore =
+      question.custom_scoring_mode === 'key'
+        ? Number(question.custom_correct_score ?? 100)
+        : customOpts.length > 0
+          ? Math.max(...customOpts.map((o) => Number(o.score || 0)), 0)
+          : 0;
+    if (maxCustomScore <= 0) return 0;
+    return Math.max(0, Math.min(100, (rawNumericScore / maxCustomScore) * 100));
+  }
   const opts = answerOptions.filter((o) => question.answer_option_ids.includes(o.id));
   const maxOptionScore =
     opts.length > 0

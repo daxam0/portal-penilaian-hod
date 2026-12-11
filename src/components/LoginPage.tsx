@@ -154,7 +154,7 @@ export const LoginPage: React.FC = () => {
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
                   <p className="font-semibold text-slate-900">2. Akun Master (Non-Karyawan)</p>
                   <p className="mt-1">
-                    Masuk dengan Email & Password akun <strong>SuperAdmin</strong> yang telah dikonfigurasi di Supabase Authentication atau Secrets server.
+                    Masuk dengan Email & Password akun <strong>SuperAdmin</strong> yang telah dikonfigurasi metadata <code className="font-mono text-[11px]">{`{"role":"SuperAdmin","is_master":true}`}</code> di Supabase Authentication.
                   </p>
                 </div>
               </div>
@@ -172,7 +172,7 @@ export const LoginPage: React.FC = () => {
               <div className="flex items-start gap-2.5">
                 <KeyRound className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
                 <span>
-                  Lookup NIP ke Email diproses aman di server sebelum autentikasi Supabase.
+                  Verifikasi NIP dan autentikasi berjalan langsung melalui layanan Supabase Auth.
                 </span>
               </div>
             </div>

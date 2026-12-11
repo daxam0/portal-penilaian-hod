@@ -6,6 +6,7 @@ import {
   Plus,
   Search,
   Store as StoreIcon,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -20,7 +21,13 @@ import {
 } from '../utils/formatters';
 import { getVisibleStoreIdsForUser } from '../utils/scoringEngine';
 import type { Employee, EmploymentStatus, UserRole } from '../types';
-import { Card, EmptyState, Modal, PageHeader } from '../components/UIPrimitives';
+import {
+  Card,
+  ConfirmDeleteModal,
+  EmptyState,
+  Modal,
+  PageHeader,
+} from '../components/UIPrimitives';
 import {
   EmptyTableRow,
   TablePaginationFooter,
@@ -56,6 +63,7 @@ export const EmployeesPage: React.FC = () => {
   // Auto pop-up modal for Handling Store selection (SuperUser max 1, Admin multi-select)
   const [handlingModalOpen, setHandlingModalOpen] = useState(false);
   const [handlingSearch, setHandlingSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<Employee | null>(null);
 
   const visibleStoreIds = useMemo(
     () => (currentUser ? getVisibleStoreIdsForUser(currentUser, db) : null),
@@ -365,6 +373,20 @@ export const EmployeesPage: React.FC = () => {
     );
   };
 
+  const handleConfirmDeleteEmployee = () => {
+    if (!deleteTarget) return;
+    const targetNip = deleteTarget.nip;
+    const targetName = deleteTarget.name;
+    mutateDb((prev) => ({
+      ...prev,
+      employees: prev.employees.filter((em) => em.nip !== targetNip),
+      employee_handling_stores: prev.employee_handling_stores.filter(
+        (h) => h.employee_nip !== targetNip
+      ),
+    }));
+    showToast('Karyawan Dihapus', `Data ${targetName} (NIP ${targetNip}) telah dihapus.`, 'info');
+  };
+
   const filteredHandlingModalStores = handlingSelectableStores.filter((st) => {
     const q = handlingSearch.trim().toLowerCase();
     if (!q) return true;
@@ -536,14 +558,27 @@ export const EmployeesPage: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openEmpEdit(emp)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
-                            Ubah
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEmpEdit(emp)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                              Ubah
+                            </button>
+                            {emp.nip !== currentUser.nip && (
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(emp)}
+                                className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                title={`Hapus ${emp.name}`}
+                                aria-label={`Hapus ${emp.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -943,6 +978,15 @@ export const EmployeesPage: React.FC = () => {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDeleteEmployee}
+        title="Hapus Data Karyawan"
+        itemName={deleteTarget ? `${deleteTarget.name} (NIP ${deleteTarget.nip})` : undefined}
+        description="Data karyawan beserta penugasan toko handling-nya akan dihapus permanen. Pastikan karyawan ini tidak lagi memiliki jadwal penilaian aktif."
+      />
     </div>
   );
 };

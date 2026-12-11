@@ -134,3 +134,82 @@ export const Modal: React.FC<{
     </div>
   );
 };
+
+export const ConfirmDeleteModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+  title?: string;
+  itemName?: string;
+  description?: string;
+}> = ({
+  open,
+  onClose,
+  onConfirm,
+  title = 'Konfirmasi Hapus Data',
+  itemName,
+  description = 'Data yang dihapus akan hilang secara permanen dari database dan tidak dapat dikembalikan.',
+}) => {
+  if (!open) return null;
+
+  return (
+    <div
+      className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-md rounded-xl border border-orange-200 bg-white shadow-2xl overflow-hidden">
+        <div className="flex items-start gap-3.5 border-b border-orange-100 bg-orange-50/70 px-6 py-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-orange-200 bg-white text-orange-600">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold text-slate-900">{title}</h2>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Mohon pastikan kembali sebelum menghapus.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-slate-700 cursor-pointer"
+            aria-label="Tutup konfirmasi hapus"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="px-6 py-5 space-y-3">
+          {itemName && (
+            <div className="rounded-lg border border-orange-200 bg-orange-50/40 px-3.5 py-2.5">
+              <p className="text-[11px] font-medium text-orange-700">Item yang akan dihapus:</p>
+              <p className="mt-0.5 text-sm font-bold text-slate-900 break-words">{itemName}</p>
+            </div>
+          )}
+          <p className="text-xs leading-relaxed text-slate-600">{description}</p>
+        </div>
+
+        <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 bg-slate-50/60 px-6 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Tidak
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+          >
+            Ya, Hapus
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+

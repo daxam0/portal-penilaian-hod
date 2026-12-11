@@ -4,7 +4,13 @@ import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import type { AnswerOption } from '../types';
-import { Card, EmptyState, Modal, PageHeader } from '../components/UIPrimitives';
+import {
+  Card,
+  ConfirmDeleteModal,
+  EmptyState,
+  Modal,
+  PageHeader,
+} from '../components/UIPrimitives';
 import {
   EmptyTableRow,
   TablePaginationFooter,
@@ -21,6 +27,7 @@ export const AnswerOptionsPage: React.FC = () => {
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
   const [score, setScore] = useState<number>(1);
+  const [deleteTarget, setDeleteTarget] = useState<AnswerOption | null>(null);
 
   const filterFn = useCallback((opt: AnswerOption, searchLower: string) => {
     if (!searchLower) return true;
@@ -90,12 +97,13 @@ export const AnswerOptionsPage: React.FC = () => {
     showToast('Pilihan Jawaban Disimpan', 'Opsi jawaban berhasil disimpan.');
   };
 
-  const handleDelete = (id: string) => {
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
     mutateDb((prev) => ({
       ...prev,
-      answer_options: prev.answer_options.filter((o) => o.id !== id),
+      answer_options: prev.answer_options.filter((o) => o.id !== deleteTarget.id),
     }));
-    showToast('Dihapus', 'Pilihan jawaban telah dihapus.', 'info');
+    showToast('Dihapus', `Pilihan jawaban "${deleteTarget.description}" telah dihapus.`, 'info');
   };
 
   return (
@@ -164,7 +172,7 @@ export const AnswerOptionsPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDelete(opt.id)}
+                            onClick={() => setDeleteTarget(opt)}
                             className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -247,6 +255,14 @@ export const AnswerOptionsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title="Hapus Pilihan Jawaban"
+        itemName={deleteTarget ? `${deleteTarget.description} (Nilai ${deleteTarget.score})` : undefined}
+      />
     </div>
   );
 };

@@ -4,8 +4,20 @@ import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { formatPositionLabel } from '../utils/formatters';
-import type { Question, QuestionLevel, QuestionType } from '../types';
-import { Card, EmptyState, Modal, PageHeader } from '../components/UIPrimitives';
+import type {
+  CustomOptionScoringMode,
+  Question,
+  QuestionAnswerSource,
+  QuestionLevel,
+  QuestionType,
+} from '../types';
+import {
+  Card,
+  ConfirmDeleteModal,
+  EmptyState,
+  Modal,
+  PageHeader,
+} from '../components/UIPrimitives';
 import {
   EmptyTableRow,
   TablePaginationFooter,
@@ -21,6 +33,11 @@ export const QuestionsPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<Question | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'question'; question: Question }
+    | { kind: 'custom-option'; id: string; label: string }
+    | null
+  >(null);
 
   const filterFields = useMemo<TableFilterField[]>(
     () => [
@@ -104,6 +121,10 @@ export const QuestionsPage: React.FC = () => {
       is_leveled: firstGroup?.is_leveled ?? false,
       level: firstGroup?.is_leveled ? 'Mudah' : undefined,
       notes: '',
+      answer_source: 'master',
+      custom_scoring_mode: 'score',
+      custom_correct_score: 100,
+      custom_options: [],
       answer_option_ids: [],
       position_ids: db.positions[0]?.id ? [db.positions[0].id] : [],
     });
@@ -112,7 +133,12 @@ export const QuestionsPage: React.FC = () => {
 
   const openEdit = (q: Question) => {
     setEditingId(q.id);
-    setFormState(structuredClone(q));
+    const cloned = structuredClone(q);
+    cloned.answer_source = cloned.answer_source || 'master';
+    cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
+    cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
+    cloned.custom_options = cloned.custom_options ? [...cloned.custom_options] : [];
+    setFormState(cloned);
     setFormOpen(true);
   };
 
@@ -122,6 +148,55 @@ export const QuestionsPage: React.FC = () => {
     if (!formState.title.trim()) {
       showToast('Validasi', 'Judul pertanyaan wajib diisi.', 'error');
       return;
+    }
+
+    const answerSource: QuestionAnswerSource =
+      formState.type === 'Essay' ? 'master' : formState.answer_source || 'master';
+    const customScoringMode: CustomOptionScoringMode =
+      formState.custom_scoring_mode || 'score';
+    const correctScoreVal = Number(formState.custom_correct_score ?? 100);
+
+    let sanitizedCustomOptions = formState.custom_options || [];
+    if (formState.type !== 'Essay' && answerSource === 'custom') {
+      sanitizedCustomOptions = sanitizedCustomOptions
+        .map((opt) => ({
+          ...opt,
+          label: opt.label.trim(),
+          score: Number(opt.score ?? 0),
+        }))
+        .filter((opt) => opt.label.length > 0);
+
+      if (sanitizedCustomOptions.length < 2) {
+        showToast(
+          'Opsi Manual Belum Lengkap',
+          'Mode Set Jawaban per Item membutuhkan minimal 2 opsi jawaban yang terisi teksnya.',
+          'error'
+        );
+        return;
+      }
+
+      if (customScoringMode === 'key') {
+        if (!Number.isFinite(correctScoreVal) || correctScoreVal <= 0) {
+          showToast(
+            'Skor Kunci Jawaban Invalid',
+            'Skor untuk jawaban benar harus lebih besar dari 0.',
+            'error'
+          );
+          return;
+        }
+        if (!sanitizedCustomOptions.some((opt) => opt.is_correct)) {
+          showToast(
+            'Kunci Jawaban Belum Dipilih',
+            'Tandai minimal 1 opsi sebagai jawaban Benar.',
+            'error'
+          );
+          return;
+        }
+        sanitizedCustomOptions = sanitizedCustomOptions.map((opt) => ({
+          ...opt,
+          score: opt.is_correct ? correctScoreVal : 0,
+        }));
+      }
     }
 
     // Consistency Rule: if 1 question in the group is non-leveled, entire group is non-leveled;
@@ -139,6 +214,17 @@ export const QuestionsPage: React.FC = () => {
         ...formState,
         is_leveled: groupLeveled,
         level: groupLeveled ? formState.level || 'Mudah' : undefined,
+        answer_source: answerSource,
+        custom_scoring_mode: answerSource === 'custom' ? customScoringMode : undefined,
+        custom_correct_score:
+          answerSource === 'custom' && customScoringMode === 'key'
+            ? correctScoreVal
+            : undefined,
+        custom_options: answerSource === 'custom' ? sanitizedCustomOptions : [],
+        answer_option_ids:
+          formState.type === 'Essay' || answerSource === 'custom'
+            ? []
+            : formState.answer_option_ids,
       };
 
       const baseQuestions = editingId
@@ -169,12 +255,24 @@ export const QuestionsPage: React.FC = () => {
     );
   };
 
-  const handleDelete = (id: string) => {
-    mutateDb((prev) => ({
-      ...prev,
-      questions: prev.questions.filter((q) => q.id !== id),
-    }));
-    showToast('Dihapus', 'Butir pertanyaan telah dihapus.', 'info');
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.kind === 'question') {
+      const targetId = deleteTarget.question.id;
+      mutateDb((prev) => ({
+        ...prev,
+        questions: prev.questions.filter((q) => q.id !== targetId),
+      }));
+      showToast('Dihapus', 'Butir pertanyaan telah dihapus.', 'info');
+    } else if (deleteTarget.kind === 'custom-option' && formState) {
+      setFormState({
+        ...formState,
+        custom_options: (formState.custom_options || []).filter(
+          (o) => o.id !== deleteTarget.id
+        ),
+      });
+    }
+    setDeleteTarget(null);
   };
 
   return (
@@ -262,6 +360,12 @@ export const QuestionsPage: React.FC = () => {
                           <p className="font-semibold text-orange-700">{q.type}</p>
                           <p className="text-[11px] text-slate-500">
                             {q.is_leveled && q.level ? `Level ${q.level}` : 'Tanpa Level'}
+                            {q.type !== 'Essay' &&
+                              ` · ${
+                                q.answer_source === 'custom'
+                                  ? `Manual (${q.custom_options?.length || 0} opsi)`
+                                  : `Master (${q.answer_option_ids.length} opsi)`
+                              }`}
                           </p>
                         </td>
                         <td className="px-4 py-3 text-slate-600">{posText || '-'}</td>
@@ -276,7 +380,9 @@ export const QuestionsPage: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDelete(q.id)}
+                              onClick={() =>
+                                setDeleteTarget({ kind: 'question', question: q })
+                              }
                               className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -426,43 +532,257 @@ export const QuestionsPage: React.FC = () => {
             </div>
 
             {formState.type !== 'Essay' && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Pilihan Jawaban (Multi-Select)
-                </label>
-                <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2.5 space-y-1.5">
-                  {db.answer_options.map((opt) => {
-                    const checked = formState.answer_option_ids.includes(opt.id);
-                    return (
-                      <label
-                        key={opt.id}
-                        className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2">
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Mode Sumber Jawaban
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormState({
+                          ...formState,
+                          answer_source: 'master',
+                        })
+                      }
+                      className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                        (formState.answer_source || 'master') === 'master'
+                          ? 'border-orange-500 bg-orange-50 text-orange-900'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="font-semibold">Dari Master Pilihan Jawaban</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Gunakan skala jawaban global yang sudah tersimpan di master.
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existingCustom = formState.custom_options || [];
+                        setFormState({
+                          ...formState,
+                          answer_source: 'custom',
+                          custom_scoring_mode: formState.custom_scoring_mode || 'score',
+                          custom_correct_score: formState.custom_correct_score ?? 100,
+                          custom_options:
+                            existingCustom.length > 0
+                              ? existingCustom
+                              : [
+                                  { id: newUuid(), label: '', score: 100, is_correct: true },
+                                  { id: newUuid(), label: '', score: 0, is_correct: false },
+                                ],
+                        });
+                      }}
+                      className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                        formState.answer_source === 'custom'
+                          ? 'border-orange-500 bg-orange-50 text-orange-900'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <p className="font-semibold">Set Jawaban per Item (Manual)</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Tulis opsi jawaban khusus untuk soal ini (misal studi kasus A/B/C/D).
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {(formState.answer_source || 'master') === 'master' ? (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Pilihan Jawaban (Multi-Select dari Master)
+                    </label>
+                    <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2.5 space-y-1.5">
+                      {db.answer_options.map((opt) => {
+                        const checked = formState.answer_option_ids.includes(opt.id);
+                        return (
+                          <label
+                            key={opt.id}
+                            className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setFormState({
+                                    ...formState,
+                                    answer_option_ids: e.target.checked
+                                      ? [...formState.answer_option_ids, opt.id]
+                                      : formState.answer_option_ids.filter(
+                                          (id) => id !== opt.id
+                                        ),
+                                  })
+                                }
+                                className="accent-orange-600"
+                              />
+                              {opt.description}
+                            </span>
+                            <span className="font-mono text-slate-500">
+                              Nilai {opt.score}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          Metode Penilaian Opsi
+                        </label>
+                        <select
+                          value={formState.custom_scoring_mode || 'score'}
+                          onChange={(e) =>
+                            setFormState({
+                              ...formState,
+                              custom_scoring_mode: e.target
+                                .value as CustomOptionScoringMode,
+                              custom_correct_score:
+                                formState.custom_correct_score ?? 100,
+                            })
+                          }
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="score">Skor Bertingkat per Opsi</option>
+                          <option value="key">Kunci Jawaban (Benar / Salah)</option>
+                        </select>
+                      </div>
+
+                      {(formState.custom_scoring_mode || 'score') === 'key' && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Skor Jawaban Benar
+                          </label>
                           <input
-                            type="checkbox"
-                            checked={checked}
+                            type="number"
+                            min={1}
+                            value={formState.custom_correct_score ?? 100}
                             onChange={(e) =>
                               setFormState({
                                 ...formState,
-                                answer_option_ids: e.target.checked
-                                  ? [...formState.answer_option_ids, opt.id]
-                                  : formState.answer_option_ids.filter(
-                                      (id) => id !== opt.id
-                                    ),
+                                custom_correct_score: Number(e.target.value),
                               })
                             }
-                            className="accent-orange-600"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
                           />
-                          {opt.description}
+                        </div>
+                      )}
+                    </div>
+
+                    {(formState.custom_scoring_mode || 'score') === 'key' && (
+                      <p className="text-[11px] text-slate-500">
+                        Peserta memilih 1 opsi (radio button) saat mengerjakan penilaian. Opsi yang dicentang <strong>Benar</strong> akan otomatis mendapat skor penuh (jawaban salah mendapat skor 0).
+                      </p>
+                    )}
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-700">
+                          Daftar Opsi Jawaban ({formState.custom_options?.length || 0})
                         </span>
-                        <span className="font-mono text-slate-500">
-                          Nilai {opt.score}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormState({
+                              ...formState,
+                              custom_options: [
+                                ...(formState.custom_options || []),
+                                {
+                                  id: newUuid(),
+                                  label: '',
+                                  score: 0,
+                                  is_correct: false,
+                                },
+                              ],
+                            })
+                          }
+                          className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-orange-700 hover:bg-orange-50 cursor-pointer"
+                        >
+                          + Tambah Opsi
+                        </button>
+                      </div>
+
+                      {(formState.custom_options || []).map((opt, idx) => (
+                        <div
+                          key={opt.id}
+                          className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs"
+                        >
+                          <span className="w-5 text-center font-mono text-slate-400">
+                            {idx + 1}.
+                          </span>
+                          <input
+                            type="text"
+                            value={opt.label}
+                            onChange={(e) => {
+                              const next = [...(formState.custom_options || [])];
+                              next[idx] = { ...opt, label: e.target.value };
+                              setFormState({ ...formState, custom_options: next });
+                            }}
+                            placeholder={`Teks opsi jawaban ${idx + 1}...`}
+                            className="flex-1 min-w-[160px] rounded border border-slate-200 px-2.5 py-1.5 text-xs"
+                          />
+
+                          {(formState.custom_scoring_mode || 'score') === 'key' ? (
+                            <label className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(opt.is_correct)}
+                                onChange={(e) => {
+                                  const next = [...(formState.custom_options || [])];
+                                  next[idx] = {
+                                    ...opt,
+                                    is_correct: e.target.checked,
+                                  };
+                                  setFormState({ ...formState, custom_options: next });
+                                }}
+                                className="accent-orange-600"
+                              />
+                              Benar
+                            </label>
+                          ) : (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="text-[11px] text-slate-500">Skor:</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={opt.score}
+                                onChange={(e) => {
+                                  const next = [...(formState.custom_options || [])];
+                                  next[idx] = {
+                                    ...opt,
+                                    score: Number(e.target.value),
+                                  };
+                                  setFormState({ ...formState, custom_options: next });
+                                }}
+                                className="w-20 rounded border border-slate-200 px-2 py-1 text-xs font-mono"
+                              />
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                kind: 'custom-option',
+                                id: opt.id,
+                                label: opt.label.trim() || `Opsi #${idx + 1}`,
+                              })
+                            }
+                            className="rounded p-1.5 text-red-500 hover:bg-red-50 cursor-pointer shrink-0"
+                            title="Hapus opsi"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -534,6 +854,29 @@ export const QuestionsPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title={
+          deleteTarget?.kind === 'question'
+            ? 'Hapus Butir Pertanyaan?'
+            : 'Hapus Opsi Jawaban Manual?'
+        }
+        itemName={
+          deleteTarget
+            ? deleteTarget.kind === 'question'
+              ? deleteTarget.question.title
+              : deleteTarget.label
+            : undefined
+        }
+        description={
+          deleteTarget?.kind === 'question'
+            ? 'Pertanyaan yang dihapus tidak akan muncul pada penjadwalan baru.'
+            : 'Opsi jawaban ini akan dihapus dari daftar opsi manual soal.'
+        }
+      />
     </div>
   );
 };

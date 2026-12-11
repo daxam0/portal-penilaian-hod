@@ -4,7 +4,13 @@ import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import type { AssessmentGroup } from '../types';
-import { Card, EmptyState, Modal, PageHeader } from '../components/UIPrimitives';
+import {
+  Card,
+  ConfirmDeleteModal,
+  EmptyState,
+  Modal,
+  PageHeader,
+} from '../components/UIPrimitives';
 import {
   EmptyTableRow,
   TablePaginationFooter,
@@ -20,6 +26,7 @@ export const AssessmentGroupsPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [notes, setNotes] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<AssessmentGroup | null>(null);
 
   const filterFn = useCallback((ag: AssessmentGroup, searchLower: string) => {
     if (!searchLower) return true;
@@ -74,12 +81,13 @@ export const AssessmentGroupsPage: React.FC = () => {
     showToast('Kelompok Penilaian Disimpan', `"${name.trim()}" berhasil disimpan.`);
   };
 
-  const handleDelete = (id: string) => {
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
     mutateDb((prev) => ({
       ...prev,
-      assessment_groups: prev.assessment_groups.filter((ag) => ag.id !== id),
+      assessment_groups: prev.assessment_groups.filter((ag) => ag.id !== deleteTarget.id),
     }));
-    showToast('Dihapus', 'Kelompok Penilaian dihapus.', 'info');
+    showToast('Dihapus', `Kelompok Penilaian "${deleteTarget.name}" dihapus.`, 'info');
   };
 
   return (
@@ -142,7 +150,7 @@ export const AssessmentGroupsPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDelete(ag.id)}
+                            onClick={() => setDeleteTarget(ag)}
                             className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -213,6 +221,14 @@ export const AssessmentGroupsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title="Hapus Kelompok Penilaian"
+        itemName={deleteTarget?.name}
+      />
     </div>
   );
 };

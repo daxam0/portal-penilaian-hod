@@ -4,7 +4,13 @@ import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import type { QuestionGroup } from '../types';
-import { Card, EmptyState, Modal, PageHeader } from '../components/UIPrimitives';
+import {
+  Card,
+  ConfirmDeleteModal,
+  EmptyState,
+  Modal,
+  PageHeader,
+} from '../components/UIPrimitives';
 import {
   EmptyTableRow,
   TablePaginationFooter,
@@ -22,6 +28,7 @@ export const QuestionGroupsPage: React.FC = () => {
   const [name, setName] = useState('');
   const [notes, setNotes] = useState('');
   const [isLeveled, setIsLeveled] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<QuestionGroup | null>(null);
 
   const filterFields = useMemo<TableFilterField[]>(
     () => [
@@ -104,12 +111,13 @@ export const QuestionGroupsPage: React.FC = () => {
     showToast('Kelompok Pertanyaan Disimpan', `"${name.trim()}" berhasil disimpan.`);
   };
 
-  const handleDelete = (id: string) => {
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
     mutateDb((prev) => ({
       ...prev,
-      question_groups: prev.question_groups.filter((qg) => qg.id !== id),
+      question_groups: prev.question_groups.filter((qg) => qg.id !== deleteTarget.id),
     }));
-    showToast('Dihapus', 'Kelompok Pertanyaan telah dihapus.', 'info');
+    showToast('Dihapus', `Kelompok Pertanyaan "${deleteTarget.name}" telah dihapus.`, 'info');
   };
 
   return (
@@ -180,7 +188,7 @@ export const QuestionGroupsPage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDelete(qg.id)}
+                            onClick={() => setDeleteTarget(qg)}
                             className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -260,6 +268,14 @@ export const QuestionGroupsPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title="Hapus Kelompok Pertanyaan"
+        itemName={deleteTarget?.name}
+      />
     </div>
   );
 };

@@ -13,6 +13,7 @@ import type {
   AssessmentStandard,
   AssessorCompositionRule,
   AssessorVisibilityConfig,
+  CustomOptionScoringMode,
   Employee,
   EmployeeHandlingStore,
   EmployeeRefreshProgram,
@@ -26,6 +27,8 @@ import type {
   PresenceRubric,
   PresenceScoreScale,
   Question,
+  QuestionAnswerSource,
+  QuestionCustomOption,
   QuestionGroup,
   QuestionLevel,
   QuestionType,
@@ -357,22 +360,43 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
     is_leveled: Boolean(r.is_leveled),
   }));
 
-  const questions: Question[] = getRows('questions').map((r) => ({
-    id: String(r.id ?? ''),
-    question_group_id: String(r.question_group_id ?? ''),
-    title: String(r.title ?? ''),
-    description: String(r.description_html ?? ''),
-    type: String(r.question_type ?? 'Pilihan Ganda') as QuestionType,
-    is_leveled: Boolean(r.use_leveling),
-    level: r.difficulty_level ? (String(r.difficulty_level) as QuestionLevel) : undefined,
-    notes: String(r.notes ?? ''),
-    answer_option_ids: Array.isArray(r.answer_option_ids)
-      ? (r.answer_option_ids as string[])
-      : [],
-    position_ids: Array.isArray(r.target_position_ids)
-      ? (r.target_position_ids as string[])
-      : [],
-  }));
+  const questions: Question[] = getRows('questions').map((r) => {
+    const rawSource = String(r.answer_source ?? 'master');
+    const answer_source: QuestionAnswerSource =
+      rawSource === 'custom' ? 'custom' : 'master';
+    const rawScoringMode = String(r.custom_scoring_mode ?? 'score');
+    const custom_scoring_mode: CustomOptionScoringMode =
+      rawScoringMode === 'key' ? 'key' : 'score';
+    const custom_options: QuestionCustomOption[] = Array.isArray(r.custom_options)
+      ? (r.custom_options as Record<string, unknown>[]).map((co, idx) => ({
+          id: String(co.id ?? `opt_${idx}`),
+          label: String(co.label ?? ''),
+          is_correct: Boolean(co.is_correct),
+          score: Number(co.score ?? 0),
+        }))
+      : [];
+
+    return {
+      id: String(r.id ?? ''),
+      question_group_id: String(r.question_group_id ?? ''),
+      title: String(r.title ?? ''),
+      description: String(r.description_html ?? ''),
+      type: String(r.question_type ?? 'Pilihan Ganda') as QuestionType,
+      is_leveled: Boolean(r.use_leveling),
+      level: r.difficulty_level ? (String(r.difficulty_level) as QuestionLevel) : undefined,
+      notes: String(r.notes ?? ''),
+      answer_option_ids: Array.isArray(r.answer_option_ids)
+        ? (r.answer_option_ids as string[])
+        : [],
+      position_ids: Array.isArray(r.target_position_ids)
+        ? (r.target_position_ids as string[])
+        : [],
+      answer_source,
+      custom_scoring_mode,
+      custom_correct_score: Number(r.custom_correct_score ?? 100),
+      custom_options,
+    };
+  });
 
   const assessment_groups: AssessmentGroup[] = getRows('assessment_groups').map((r) => ({
     id: String(r.id ?? ''),
@@ -553,6 +577,10 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
     answersByAssignId.get(aId)!.push({
       question_id: String(ans.question_id ?? ''),
       selected_option_id: ans.answer_option_id ? String(ans.answer_option_id) : undefined,
+      custom_option_id: ans.custom_option_id ? String(ans.custom_option_id) : undefined,
+      selected_option_label: ans.selected_option_label
+        ? String(ans.selected_option_label)
+        : undefined,
       essay_text: ans.essay_text != null ? String(ans.essay_text) : undefined,
       numeric_score: ans.score != null ? Number(ans.score) : undefined,
       is_essay_graded: ans.essay_text != null ? ans.score != null : undefined,
@@ -639,7 +667,8 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         s.scheduling_mode ?? 'Penilai Spesifik'
       ) as ScheduledAssessment['scheduling_mode'],
       target_employee_nip:
-        s.scheduling_mode === 'Penilai Spesifik' && linkedTargets[0]
+        (s.scheduling_mode === 'Penilai Spesifik' || linkedTargets.length === 1) &&
+        linkedTargets[0]
           ? String(linkedTargets[0].target_nip ?? '')
           : undefined,
       assessor_nips: assessorNips,
@@ -956,18 +985,21 @@ export async function syncDatabaseDiffToSupabase(
     await runUpsert(
       'employees',
       upserts.map((e) => ({
-        nip: e.nip,
-        full_name: e.name,
-        nickname: (e.nickname || '').trim(),
+        nip: e.nip.trim(),
+        full_name: e.name.trim(),
+        nickname: (e.nickname || '').trim() || null,
         position_id: asUuidOrNull(e.position_id),
-        employment_status: e.employment_status,
-        internship_type: e.internship_type || '',
-        join_date: e.join_date,
-        birth_date: e.birth_date,
+        employment_status: e.employment_status.trim(),
+        internship_type:
+          e.internship_type === 'Training' || e.internship_type === 'Magang'
+            ? e.internship_type
+            : null,
+        join_date: e.join_date || new Date().toISOString().slice(0, 10),
+        birth_date: e.birth_date || '1995-01-01',
         store_id: asUuidOrNull(e.store_id),
         area_id: asUuidOrNull(e.area_id),
-        phone: e.phone || '',
-        email: e.email,
+        phone: (e.phone || '').trim() || null,
+        email: e.email.trim(),
         user_role: e.role,
         is_active: e.is_active,
       })),
@@ -1091,10 +1123,16 @@ export async function syncDatabaseDiffToSupabase(
         question_type: q.type,
         use_leveling: q.is_leveled,
         difficulty_level: q.is_leveled ? q.level || 'Sedang' : null,
-        notes: q.notes || '',
+        notes: (q.notes || '').trim() || null,
         answer_option_ids: q.answer_option_ids.filter(isUuid),
         target_position_ids: q.position_ids.filter(isUuid),
-      }))
+        answer_source: q.answer_source || 'master',
+        custom_scoring_mode: q.custom_scoring_mode || 'score',
+        custom_correct_score: q.custom_correct_score ?? 100,
+        custom_options: Array.isArray(q.custom_options) ? q.custom_options : [],
+      })),
+      'id',
+      ['answer_source', 'custom_scoring_mode', 'custom_correct_score', 'custom_options']
     );
     await runDelete('questions', 'id', deletedIds.filter(isUuid));
   }
@@ -1283,7 +1321,9 @@ export async function syncDatabaseDiffToSupabase(
         period_year: s.year,
         period_quarter: s.quarter ?? null,
         period_month: s.month ?? null,
-        target_emp_type: s.target_employment_status ?? null,
+        target_emp_type: s.target_employment_status?.trim()
+          ? s.target_employment_status.trim()
+          : null,
         target_store_ids:
           s.target_store_id && isUuid(s.target_store_id) ? [s.target_store_id] : [],
         target_position_ids:
@@ -1292,7 +1332,7 @@ export async function syncDatabaseDiffToSupabase(
         start_date: s.start_date,
         end_date: s.end_date,
         detail_notes: s.detail || '',
-        stage_label: s.stage_label || '',
+        stage_label: s.stage_label?.trim() ? s.stage_label.trim() : null,
         created_by_nip: s.created_by_nip === 'MASTER' ? null : s.created_by_nip,
       })),
       'id',
@@ -1395,8 +1435,8 @@ export async function syncDatabaseDiffToSupabase(
             status: a.status,
             total_score: avgScore,
             submitted_at: a.submitted_at ?? null,
-            target_position_id_snapshot: a.target_position_id_snapshot || '',
-            target_store_id_snapshot: a.target_store_id_snapshot || '',
+            target_position_id_snapshot: a.target_position_id_snapshot || null,
+            target_store_id_snapshot: a.target_store_id_snapshot || null,
           },
         ],
         'id',
@@ -1413,10 +1453,16 @@ export async function syncDatabaseDiffToSupabase(
               id: newUuid(),
               assignment_id: a.id,
               question_id: ans.question_id,
-              answer_option_id: asUuidOrNull(ans.selected_option_id),
+              answer_option_id: ans.custom_option_id
+                ? null
+                : asUuidOrNull(ans.selected_option_id),
+              custom_option_id: ans.custom_option_id || null,
+              selected_option_label: ans.selected_option_label || null,
               essay_text: ans.essay_text ?? null,
               score: ans.numeric_score ?? null,
-            }))
+            })),
+          'id',
+          ['custom_option_id', 'selected_option_label']
         );
       }
     }
@@ -1513,11 +1559,11 @@ export async function syncDatabaseDiffToSupabase(
           summary: l.summary,
           before_data: l.before_data ?? null,
           after_data: l.after_data ?? null,
-          target_ref: l.target_ref || '',
-          store_id: l.store_id || '',
-          store_label: l.store_label || '',
-          area_id: l.area_id || '',
-          area_label: l.area_label || '',
+          target_ref: l.target_ref || null,
+          store_id: l.store_id || null,
+          store_label: l.store_label || null,
+          area_id: l.area_id || null,
+          area_label: l.area_label || null,
         }))
       );
     }

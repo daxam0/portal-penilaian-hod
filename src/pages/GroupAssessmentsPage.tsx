@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import {
   Card,
+  ConfirmDeleteModal,
   EmptyState,
   Modal,
   PageHeader,
@@ -31,6 +32,11 @@ export const GroupAssessmentsPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<GroupAssessment | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    type: 'group' | 'component';
+    id: string;
+    label: string;
+  } | null>(null);
 
   const canEdit = currentUser?.role === 'SuperAdmin';
 
@@ -251,12 +257,21 @@ export const GroupAssessmentsPage: React.FC = () => {
     );
   };
 
-  const handleDelete = (id: string) => {
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.type === 'component') {
+      setFormState((prev) =>
+        prev
+          ? { ...prev, components: prev.components.filter((c) => c.id !== deleteTarget.id) }
+          : prev
+      );
+      return;
+    }
     mutateDb((prev) => ({
       ...prev,
-      group_assessments: prev.group_assessments.filter((g) => g.id !== id),
+      group_assessments: prev.group_assessments.filter((g) => g.id !== deleteTarget.id),
     }));
-    showToast('Dihapus', 'Grup Asesment telah dihapus.', 'info');
+    showToast('Dihapus', `Grup Asesment "${deleteTarget.label}" telah dihapus.`, 'info');
   };
 
   return (
@@ -341,7 +356,13 @@ export const GroupAssessmentsPage: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDelete(ga.id)}
+                          onClick={() =>
+                            setDeleteTarget({
+                              type: 'group',
+                              id: ga.id,
+                              label: ga.name,
+                            })
+                          }
                           className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                           aria-label="Hapus grup asesment"
                         >
@@ -651,14 +672,16 @@ export const GroupAssessmentsPage: React.FC = () => {
                       {formState.components.length > 1 && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setFormState({
-                              ...formState,
-                              components: formState.components.filter(
-                                (c) => c.id !== comp.id
-                              ),
-                            })
-                          }
+                          onClick={() => {
+                            const ag = db.assessment_groups.find(
+                              (a) => a.id === comp.assessment_group_id
+                            );
+                            setDeleteTarget({
+                              type: 'component',
+                              id: comp.id,
+                              label: `Komponen ${ag?.name || comp.assessment_group_id} (${comp.base_weight}%)`,
+                            });
+                          }}
                           className="sm:col-span-1 text-red-500 hover:text-red-700 justify-self-end cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -915,6 +938,14 @@ export const GroupAssessmentsPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title={deleteTarget?.type === 'component' ? 'Hapus Komponen Penilaian' : 'Hapus Grup Asesment'}
+        itemName={deleteTarget?.label}
+      />
     </div>
   );
 };
