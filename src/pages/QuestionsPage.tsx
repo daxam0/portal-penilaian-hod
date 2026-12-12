@@ -4,6 +4,8 @@ import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { formatPositionLabel } from '../utils/formatters';
+import { sanitizeRichTextHtml, stripHtmlToPlainText } from '../utils/richText';
+import { RichTextEditor } from '../components/RichText';
 import type {
   CustomOptionScoringMode,
   Question,
@@ -96,9 +98,12 @@ export const QuestionsPage: React.FC = () => {
         })
         .join(' ');
 
+      const plainTitle = stripHtmlToPlainText(q.title).toLowerCase();
+      const plainDesc = stripHtmlToPlainText(q.description).toLowerCase();
+
       return (
-        q.title.toLowerCase().includes(searchLower) ||
-        (q.description || '').toLowerCase().includes(searchLower) ||
+        plainTitle.includes(searchLower) ||
+        plainDesc.includes(searchLower) ||
         (q.notes || '').toLowerCase().includes(searchLower) ||
         groupName.toLowerCase().includes(searchLower) ||
         posNames.toLowerCase().includes(searchLower)
@@ -145,7 +150,8 @@ export const QuestionsPage: React.FC = () => {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formState) return;
-    if (!formState.title.trim()) {
+    const plainTitle = stripHtmlToPlainText(formState.title);
+    if (!plainTitle) {
       showToast('Validasi', 'Judul pertanyaan wajib diisi.', 'error');
       return;
     }
@@ -212,6 +218,8 @@ export const QuestionsPage: React.FC = () => {
 
       const syncedQuestion: Question = {
         ...formState,
+        title: sanitizeRichTextHtml(formState.title),
+        description: sanitizeRichTextHtml(formState.description),
         is_leveled: groupLeveled,
         level: groupLeveled ? formState.level || 'Mudah' : undefined,
         answer_source: answerSource,
@@ -343,13 +351,16 @@ export const QuestionsPage: React.FC = () => {
                       })
                       .join(', ');
 
+                    const plainTitle = stripHtmlToPlainText(q.title);
+                    const plainDescription = stripHtmlToPlainText(q.description);
+
                     return (
                       <tr key={q.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-3 max-w-md">
-                          <p className="font-semibold text-slate-900">{q.title}</p>
-                          {q.description && (
+                          <p className="font-semibold text-slate-900">{plainTitle}</p>
+                          {plainDescription && (
                             <p className="mt-0.5 text-[11px] text-slate-500 line-clamp-2">
-                              {q.description}
+                              {plainDescription}
                             </p>
                           )}
                         </td>
@@ -466,14 +477,12 @@ export const QuestionsPage: React.FC = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Judul Pertanyaan *
               </label>
-              <input
-                type="text"
+              <RichTextEditor
                 value={formState.title}
-                onChange={(e) =>
-                  setFormState({ ...formState, title: e.target.value })
-                }
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                required
+                onChange={(html) => setFormState({ ...formState, title: html })}
+                placeholder="Tulis judul atau pokok pertanyaan..."
+                minHeightClass="min-h-[68px]"
+                ariaLabel="Judul Pertanyaan"
               />
             </div>
 
@@ -481,13 +490,14 @@ export const QuestionsPage: React.FC = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Deskripsi / Instruksi
               </label>
-              <textarea
-                rows={2}
+              <RichTextEditor
                 value={formState.description}
-                onChange={(e) =>
-                  setFormState({ ...formState, description: e.target.value })
+                onChange={(html) =>
+                  setFormState({ ...formState, description: html })
                 }
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                placeholder="Tambahkan deskripsi, poin instruksi, atau tautan panduan (opsional)..."
+                minHeightClass="min-h-[108px]"
+                ariaLabel="Deskripsi atau Instruksi Pertanyaan"
               />
             </div>
 
@@ -867,7 +877,7 @@ export const QuestionsPage: React.FC = () => {
         itemName={
           deleteTarget
             ? deleteTarget.kind === 'question'
-              ? deleteTarget.question.title
+              ? stripHtmlToPlainText(deleteTarget.question.title)
               : deleteTarget.label
             : undefined
         }

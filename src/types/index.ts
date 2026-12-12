@@ -218,6 +218,7 @@ export interface Assessment {
   question_blocks: AssessmentQuestionBlock[];
   assessor_rules: AssessorCompositionRule[];
   stage_options?: string[];
+  randomize_question_order?: boolean;
 }
 
 export interface GroupAssessmentComponent {

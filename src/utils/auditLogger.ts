@@ -6,6 +6,7 @@ import type {
   Employee,
 } from '../types';
 import { formatAreaLabel, formatPositionLabel, formatStoreLabel } from './formatters';
+import { stripHtmlToPlainText } from './richText';
 import { newUuid } from './uuid';
 
 function resolveLocationContext(
@@ -577,14 +578,16 @@ export function buildAutoAuditLogs(
       prev.questions,
       next.questions,
       (x) => x.id,
-      (q) =>
-        makeBaseEntry(actor, next, {
+      (q) => {
+        const plainTitle = stripHtmlToPlainText(q.title);
+        return makeBaseEntry(actor, next, {
           module_name: 'Pertanyaan',
           action_type: 'CREATE',
-          summary: `Menambahkan Pertanyaan "${q.title}" (${q.type})`,
-          after_data: { title: q.title, type: q.type },
+          summary: `Menambahkan Pertanyaan "${plainTitle}" (${q.type})`,
+          after_data: { title: plainTitle, type: q.type },
           target_ref: q.id,
-        }),
+        });
+      },
       (oldQ, newQ) => {
         const diff = summarizeChangedFields(
           oldQ as unknown as Record<string, unknown>,
@@ -593,20 +596,22 @@ export function buildAutoAuditLogs(
         return makeBaseEntry(actor, next, {
           module_name: 'Pertanyaan',
           action_type: 'UPDATE',
-          summary: `Mengubah Pertanyaan "${newQ.title}"`,
+          summary: `Mengubah Pertanyaan "${stripHtmlToPlainText(newQ.title)}"`,
           before_data: diff.beforeData,
           after_data: diff.afterData,
           target_ref: newQ.id,
         });
       },
-      (q) =>
-        makeBaseEntry(actor, prev, {
+      (q) => {
+        const plainTitle = stripHtmlToPlainText(q.title);
+        return makeBaseEntry(actor, prev, {
           module_name: 'Pertanyaan',
           action_type: 'DELETE',
-          summary: `Menghapus Pertanyaan "${q.title}"`,
-          before_data: { title: q.title, type: q.type },
+          summary: `Menghapus Pertanyaan "${plainTitle}"`,
+          before_data: { title: plainTitle, type: q.type },
           target_ref: q.id,
-        })
+        });
+      }
     )
   );
 

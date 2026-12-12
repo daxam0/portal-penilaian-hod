@@ -8,6 +8,7 @@ import {
 } from '../utils/formatters';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
+import { stripHtmlToPlainText } from '../utils/richText';
 import type {
   Assessment,
   AssessmentSchedulingMode,
@@ -138,6 +139,7 @@ export const AssessmentsPage: React.FC = () => {
       ],
       assessor_rules: [],
       stage_options: [],
+      randomize_question_order: false,
     });
     setStageDraft('');
     setFormOpen(true);
@@ -147,6 +149,7 @@ export const AssessmentsPage: React.FC = () => {
     setEditingId(asm.id);
     const cloned = structuredClone(asm);
     cloned.stage_options = cloned.stage_options ? [...cloned.stage_options] : [];
+    cloned.randomize_question_order = Boolean(cloned.randomize_question_order);
     setFormState(cloned);
     setStageDraft('');
     setFormOpen(true);
@@ -377,6 +380,7 @@ export const AssessmentsPage: React.FC = () => {
                               : asm.allow_cross_placement_assessor
                                 ? 'Lintas Toko Ya'
                                 : 'Satu Toko'}
+                            {asm.randomize_question_order ? ' · Acak Nomor' : ''}
                           </p>
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -615,6 +619,20 @@ export const AssessmentsPage: React.FC = () => {
                     Penilai Lintas Jenis Penempatan
                   </label>
                 )}
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formState.randomize_question_order)}
+                    onChange={(e) =>
+                      setFormState({
+                        ...formState,
+                        randomize_question_order: e.target.checked,
+                      })
+                    }
+                    className="accent-orange-600 h-4 w-4"
+                  />
+                  Acak Nomor / Urutan Soal (Berbeda tiap penilai/peserta)
+                </label>
               </div>
 
               {/* Urutan / Tahap Penilaian (Opsional, misal Magang ke-1, ke-2) */}
@@ -977,7 +995,7 @@ export const AssessmentsPage: React.FC = () => {
                                   className="accent-orange-600"
                                 />
                                 <span>
-                                  {q.title} ({q.type})
+                                  {stripHtmlToPlainText(q.title)} ({q.type})
                                 </span>
                               </label>
                             );

@@ -34,6 +34,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
+import { RichTextContent } from '../components/RichText';
 import {
   formatAreaLabel,
   formatEmployeeStatusWithPosition,
@@ -1642,9 +1643,10 @@ export const DashboardPage: React.FC = () => {
                         key={inputKey}
                         className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-2"
                       >
-                        <p className="font-semibold text-slate-900">
-                          {item.question.title}
-                        </p>
+                        <RichTextContent
+                          html={item.question.title}
+                          className="font-semibold text-slate-900"
+                        />
                         <p className="text-slate-700 bg-white rounded border border-slate-200 p-2.5">
                           {item.answer.essay_text || '(Tidak ada teks jawaban)'}
                         </p>

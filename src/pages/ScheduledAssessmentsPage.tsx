@@ -40,6 +40,8 @@ import {
   scoreAssignment,
 } from '../utils/scoringEngine';
 import { exportSchedulesToExcel } from '../utils/excelExport';
+import { stripHtmlToPlainText } from '../utils/richText';
+import { RichTextContent } from '../components/RichText';
 import {
   Card,
   ConfirmDeleteModal,
@@ -728,7 +730,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         if (!entry?.essayText?.trim()) {
           showToast(
             'Jawaban Belum Lengkap',
-            `Harap isi jawaban Essay untuk "${q.title}".`,
+            `Harap isi jawaban Essay untuk "${stripHtmlToPlainText(q.title)}".`,
             'error'
           );
           return;
@@ -744,7 +746,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         if (!entry?.customOptionId) {
           showToast(
             'Jawaban Belum Lengkap',
-            `Harap pilih jawaban untuk "${q.title}".`,
+            `Harap pilih jawaban untuk "${stripHtmlToPlainText(q.title)}".`,
             'error'
           );
           return;
@@ -768,7 +770,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         if (!entry?.optionId) {
           showToast(
             'Jawaban Belum Lengkap',
-            `Harap pilih jawaban untuk "${q.title}".`,
+            `Harap pilih jawaban untuk "${stripHtmlToPlainText(q.title)}".`,
             'error'
           );
           return;
@@ -2220,10 +2222,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                     <p className="text-[11px] font-semibold text-orange-600">
                       Pertanyaan {idx + 1} · {q.type}
                     </p>
-                    <h4 className="mt-0.5 text-sm font-bold text-slate-900">
-                      {q.title}
-                    </h4>
-                    <p className="mt-1 text-xs text-slate-600">{q.description}</p>
+                    <RichTextContent
+                      html={q.title}
+                      className="mt-0.5 text-sm font-bold text-slate-900"
+                    />
+                    <RichTextContent
+                      html={q.description}
+                      className="mt-1 text-xs text-slate-600"
+                    />
                   </div>
 
                   {q.type === 'Essay' ? (
@@ -2993,9 +2999,18 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       return (
                         <div key={qId} className="p-3.5 text-xs space-y-1.5">
                           <div className="flex items-start justify-between gap-3">
-                            <p className="font-semibold text-slate-900">
-                              {qIdx + 1}. {q?.title || qId}
-                            </p>
+                            <div className="flex items-start gap-1.5 font-semibold text-slate-900 min-w-0">
+                              <span className="font-mono shrink-0">{qIdx + 1}.</span>
+                              <div className="min-w-0 space-y-0.5">
+                                <RichTextContent html={q?.title || qId} />
+                                {q?.description && (
+                                  <RichTextContent
+                                    html={q.description}
+                                    className="font-normal text-[11px] text-slate-500"
+                                  />
+                                )}
+                              </div>
+                            </div>
                             <span className="shrink-0 text-[11px] text-slate-500">
                               {q?.type || 'Pertanyaan'}
                             </span>

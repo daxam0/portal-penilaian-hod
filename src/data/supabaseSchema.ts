@@ -87,9 +87,10 @@ BEGIN
     ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS custom_options JSONB DEFAULT '[]'::jsonb;
   END IF;
 
-  -- assessments: kolom stage_options + perbarui CHECK constraint agar mendukung Self Asesment
+  -- assessments: kolom stage_options, randomize_question_order + perbarui CHECK constraint agar mendukung Self Asesment
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'assessments') THEN
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS stage_options JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS randomize_question_order BOOLEAN NOT NULL DEFAULT false;
 
     FOR c_name IN
       SELECT con.conname

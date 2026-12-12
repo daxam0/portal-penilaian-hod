@@ -727,5 +727,12 @@ export function resolveAssignedQuestions(
     }
   }
 
-  return Array.from(new Set(resultIds));
+  const uniqueIds = Array.from(new Set(resultIds));
+  if (assessment.randomize_question_order && uniqueIds.length > 1) {
+    for (let i = uniqueIds.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [uniqueIds[i], uniqueIds[j]] = [uniqueIds[j], uniqueIds[i]];
+    }
+  }
+  return uniqueIds;
 }

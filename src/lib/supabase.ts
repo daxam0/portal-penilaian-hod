@@ -481,6 +481,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       stage_options: Array.isArray(r.stage_options)
         ? (r.stage_options as string[]).filter(Boolean)
         : [],
+      randomize_question_order: Boolean(r.randomize_question_order),
     };
   });
 
@@ -1195,9 +1196,10 @@ export async function syncDatabaseDiffToSupabase(
           allow_manual_add: a.allow_manual_add,
           allow_cross_placement: a.allow_cross_placement_assessor,
           stage_options: a.stage_options || [],
+          randomize_question_order: Boolean(a.randomize_question_order),
         })),
         'id',
-        ['stage_options']
+        ['stage_options', 'randomize_question_order']
       );
       for (const a of upserts) {
         await supabase.from('assessment_question_blocks').delete().eq('assessment_id', a.id);
