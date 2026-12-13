@@ -6,6 +6,7 @@ import { newUuid } from '../utils/uuid';
 import { formatPositionLabel } from '../utils/formatters';
 import { sanitizeRichTextHtml, stripHtmlToPlainText } from '../utils/richText';
 import { RichTextEditor } from '../components/RichText';
+import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
 import type {
   CustomOptionScoringMode,
   Question,
@@ -604,39 +605,24 @@ export const QuestionsPage: React.FC = () => {
                     <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                       Pilihan Jawaban (Multi-Select dari Master)
                     </label>
-                    <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 p-2.5 space-y-1.5">
-                      {db.answer_options.map((opt) => {
-                        const checked = formState.answer_option_ids.includes(opt.id);
-                        return (
-                          <label
-                            key={opt.id}
-                            className="flex items-center justify-between gap-2 text-xs text-slate-700 cursor-pointer"
-                          >
-                            <span className="flex items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) =>
-                                  setFormState({
-                                    ...formState,
-                                    answer_option_ids: e.target.checked
-                                      ? [...formState.answer_option_ids, opt.id]
-                                      : formState.answer_option_ids.filter(
-                                          (id) => id !== opt.id
-                                        ),
-                                  })
-                                }
-                                className="accent-orange-600"
-                              />
-                              {opt.description}
-                            </span>
-                            <span className="font-mono text-slate-500">
-                              Nilai {opt.score}
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
+                    <MultiSelectDropdown
+                      options={db.answer_options.map((opt) => ({
+                        value: opt.id,
+                        label: opt.description,
+                        meta: `Nilai ${opt.score}`,
+                      }))}
+                      selectedValues={formState.answer_option_ids}
+                      onChange={(nextIds) =>
+                        setFormState({
+                          ...formState,
+                          answer_option_ids: nextIds,
+                        })
+                      }
+                      placeholder="Pilih satu atau lebih pilihan jawaban dari master..."
+                      searchPlaceholder="Cari pilihan jawaban..."
+                      emptyText="Belum ada data di Master Pilihan Jawaban."
+                      ariaLabel="Pilihan Jawaban dari Master"
+                    />
                   </div>
                 ) : (
                   <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -800,36 +786,23 @@ export const QuestionsPage: React.FC = () => {
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Diterapkan ke Jabatan
               </label>
-              <div className="flex flex-wrap gap-2">
-                {db.positions.map((pos) => {
-                  const checked = formState.position_ids.includes(pos.id);
-                  return (
-                    <label
-                      key={pos.id}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs cursor-pointer ${
-                        checked
-                          ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
-                          : 'border-slate-200 bg-white text-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) =>
-                          setFormState({
-                            ...formState,
-                            position_ids: e.target.checked
-                              ? [...formState.position_ids, pos.id]
-                              : formState.position_ids.filter((id) => id !== pos.id),
-                          })
-                        }
-                        className="accent-orange-600"
-                      />
-                      {formatPositionLabel(pos)}
-                    </label>
-                  );
-                })}
-              </div>
+              <MultiSelectDropdown
+                options={db.positions.map((pos) => ({
+                  value: pos.id,
+                  label: formatPositionLabel(pos),
+                }))}
+                selectedValues={formState.position_ids}
+                onChange={(nextPositionIds) =>
+                  setFormState({
+                    ...formState,
+                    position_ids: nextPositionIds,
+                  })
+                }
+                placeholder="Pilih satu atau lebih jabatan target..."
+                searchPlaceholder="Cari kode atau nama jabatan..."
+                emptyText="Belum ada data jabatan di Konfigurasi."
+                ariaLabel="Diterapkan ke Jabatan"
+              />
             </div>
 
             <div>
