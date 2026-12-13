@@ -48,6 +48,7 @@ export default defineConfig(({command}) => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallbackDenylist: [/^\/api\//],
         },
         devOptions: {
           enabled: false,
@@ -66,6 +67,18 @@ export default defineConfig(({command}) => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const publicSupabaseUrl = (
+            process.env.VITE_SUPABASE_URL ||
+            process.env.SUPABASE_URL ||
+            ''
+          ).trim();
+          if (fs.existsSync(distDir) && publicSupabaseUrl) {
+            fs.writeFileSync(
+              path.join(distDir, 'supabase-public-config.json'),
+              JSON.stringify({supabaseUrl: publicSupabaseUrl}),
+              'utf8'
+            );
           }
         },
       },

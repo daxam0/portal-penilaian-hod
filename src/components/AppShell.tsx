@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   History,
   KeyRound,
   LogOut,
   Menu,
+  RefreshCw,
   Users,
   X,
 } from 'lucide-react';
@@ -60,8 +62,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     canAccessMenu,
     logout,
     db,
+    tableErrors,
+    refreshFromSupabase,
     updatePassword,
   } = useApp();
+  const [retryingSync, setRetryingSync] = useState(false);
 
   const [expanded, setExpanded] = useState<boolean>(() => {
     try {
@@ -404,6 +409,37 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Main Content Area */}
         <div className="flex flex-1 flex-col min-w-0 pb-20 md:pb-0">
           <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+            {tableErrors.length > 0 && (
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-red-900">
+                      Koneksi pembacaan data Supabase mengalami kendala ({tableErrors.length} tabel)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-red-700 break-words">
+                      {tableErrors[0]}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={retryingSync}
+                  onClick={async () => {
+                    setRetryingSync(true);
+                    try {
+                      await refreshFromSupabase();
+                    } finally {
+                      setRetryingSync(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100/60 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${retryingSync ? 'animate-spin' : ''}`} />
+                  {retryingSync ? 'Memuat Ulang...' : 'Muat Ulang Data'}
+                </button>
+              </div>
+            )}
             {children}
           </main>
         </div>

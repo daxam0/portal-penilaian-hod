@@ -95,10 +95,18 @@ async function resilientSupabaseFetch(
   try {
     return await window.fetch(input, init);
   } catch (err) {
-    if (proxyUrl && err instanceof TypeError) {
+    if (proxyUrl && err instanceof TypeError && err.name !== 'AbortError') {
       try {
         const res = await runViaProxy(backupReq);
-        preferSupabaseProxy = true;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (
+          res.status !== 404 &&
+          res.status !== 502 &&
+          res.status !== 503 &&
+          !ct.includes('text/html')
+        ) {
+          preferSupabaseProxy = true;
+        }
         return res;
       } catch {
         throw err;

@@ -271,6 +271,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let loadedDb = structuredClone(EMPTY_DATABASE_STATE);
 
       if (isSupabaseConfigured && supabase) {
+        // Restore/refresh active Supabase Auth session first so table queries carry a fresh JWT
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (!active) return;
+
         const res = await fetchDatabaseFromSupabase();
         if (!active) return;
         loadedDb = res.data;
@@ -279,8 +283,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setMissingTables(res.missingTables);
         setTableErrors(res.tableErrors);
 
-        // Restore active Supabase Auth session (Employee or Non-Employee Master)
-        const { data: sessionData } = await supabase.auth.getSession();
+        if (res.tableErrors.length > 0) {
+          showToast('Gagal Memuat Data Supabase', res.tableErrors[0], 'error');
+        }
+
         const authUser = sessionData.session?.user;
         const authEmail = authUser?.email;
         if (authUser && authEmail) {

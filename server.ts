@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -11,6 +12,56 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = 3000;
+
+let cachedDistSupabaseUrl: string | null = null;
+
+function resolveServerSupabaseUrl(): string {
+  const fromEnv = (
+    process.env.VITE_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (fromEnv) return fromEnv;
+  if (cachedDistSupabaseUrl !== null) return cachedDistSupabaseUrl;
+
+  const distDir = path.resolve(__dirname, 'dist');
+  try {
+    const cfgPath = path.join(distDir, 'supabase-public-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        supabaseUrl?: string;
+      };
+      if (parsed.supabaseUrl) {
+        cachedDistSupabaseUrl = parsed.supabaseUrl.trim().replace(/\/+$/, '');
+        return cachedDistSupabaseUrl;
+      }
+    }
+    const assetsDir = path.join(distDir, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      for (const file of fs.readdirSync(assetsDir)) {
+        if (!file.endsWith('.js')) continue;
+        const content = fs.readFileSync(path.join(assetsDir, file), 'utf8');
+        const matches = content.matchAll(/https:\/\/[a-z0-9-]+\.supabase\.co/g);
+        for (const m of matches) {
+          if (
+            m[0] &&
+            !m[0].includes('xyzcompany.supabase.co') &&
+            !m[0].includes('example.supabase.co')
+          ) {
+            cachedDistSupabaseUrl = m[0];
+            return cachedDistSupabaseUrl;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore filesystem fallback errors
+  }
+  cachedDistSupabaseUrl = '';
+  return '';
+}
 
 function safeEqualString(a: string, b: string): boolean {
   const hashA = crypto.createHash('sha256').update(a).digest();
@@ -27,11 +78,7 @@ async function startServer() {
     '/api/supabase',
     express.raw({ type: '*/*', limit: '5mb' }),
     async (req, res) => {
-      const supabaseUrl = (
-        process.env.VITE_SUPABASE_URL ||
-        process.env.SUPABASE_URL ||
-        ''
-      ).replace(/\/+$/, '');
+      const supabaseUrl = resolveServerSupabaseUrl();
       if (!supabaseUrl) {
         res.status(503).json({ message: 'Supabase URL belum dikonfigurasi di server.' });
         return;
@@ -104,7 +151,7 @@ async function startServer() {
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
+    const supabaseUrl = resolveServerSupabaseUrl();
     const hasAnon = Boolean(process.env.VITE_SUPABASE_ANON_KEY);
     res.json({
       ok: true,
@@ -245,7 +292,11 @@ async function startServer() {
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API endpoint tidak ditemukan.' });
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
