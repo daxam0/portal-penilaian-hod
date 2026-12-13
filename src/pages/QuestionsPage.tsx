@@ -1,9 +1,20 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Edit2, HelpCircle, Plus, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Copy,
+  Edit2,
+  Folder,
+  FolderOpen,
+  HelpCircle,
+  Plus,
+  Settings,
+  Trash2,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
-import { formatPositionLabel } from '../utils/formatters';
+import { formatPositionCode, formatPositionLabel } from '../utils/formatters';
 import { sanitizeRichTextHtml, stripHtmlToPlainText } from '../utils/richText';
 import { RichTextEditor } from '../components/RichText';
 import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
@@ -29,20 +40,87 @@ import {
   type TableFilterField,
 } from '../components/TableControls';
 
+interface QuestionFolderSection {
+  id: string;
+  name: string;
+  notes: string;
+  is_leveled: boolean;
+  totalCount: number;
+  isVirtual?: boolean;
+}
+
 export const QuestionsPage: React.FC = () => {
   const { db, mutateDb } = useApp();
   const { showToast } = useToast();
 
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+
   const [formOpen, setFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<'create' | 'duplicate' | 'edit'>('create');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<Question | null>(null);
+
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
+  const [groupFormName, setGroupFormName] = useState('');
+  const [groupFormNotes, setGroupFormNotes] = useState('');
+  const [groupFormIsLeveled, setGroupFormIsLeveled] = useState(false);
+
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'question'; question: Question }
     | { kind: 'custom-option'; id: string; label: string }
     | null
   >(null);
 
-  const filterFields = useMemo<TableFilterField[]>(
+  const groupIdSet = useMemo(
+    () => new Set(db.question_groups.map((g) => g.id)),
+    [db.question_groups]
+  );
+
+  const groupCountMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    let orphanCount = 0;
+    for (const q of db.questions) {
+      if (groupIdSet.has(q.question_group_id)) {
+        counts.set(q.question_group_id, (counts.get(q.question_group_id) || 0) + 1);
+      } else {
+        orphanCount += 1;
+      }
+    }
+    return { counts, orphanCount };
+  }, [db.questions, groupIdSet]);
+
+  const folderSections = useMemo<QuestionFolderSection[]>(() => {
+    const sections: QuestionFolderSection[] = db.question_groups.map((qg) => ({
+      id: qg.id,
+      name: qg.name,
+      notes: qg.notes,
+      is_leveled: qg.is_leveled,
+      totalCount: groupCountMap.counts.get(qg.id) || 0,
+    }));
+
+    if (groupCountMap.orphanCount > 0) {
+      sections.push({
+        id: '__orphaned__',
+        name: 'Lainnya (Tanpa Kelompok Aktif)',
+        notes: 'Pertanyaan yang kelompok asalnya tidak ditemukan.',
+        is_leveled: false,
+        totalCount: groupCountMap.orphanCount,
+        isVirtual: true,
+      });
+    }
+
+    return sections;
+  }, [db.question_groups, groupCountMap]);
+
+  const selectedFolder = useMemo(
+    () =>
+      selectedGroupId
+        ? folderSections.find((sec) => sec.id === selectedGroupId) || null
+        : null,
+    [folderSections, selectedGroupId]
+  );
+
+  const globalFilterFields = useMemo<TableFilterField[]>(
     () => [
       {
         key: 'question_group_id',
@@ -73,13 +151,40 @@ export const QuestionsPage: React.FC = () => {
     [db.question_groups]
   );
 
-  const filterFn = useCallback(
+  const folderFilterFields = useMemo<TableFilterField[]>(
+    () => [
+      {
+        key: 'type',
+        label: 'Tipe Pertanyaan',
+        options: [
+          { value: 'Pilihan Ganda', label: 'Pilihan Ganda' },
+          { value: 'Essay', label: 'Essay' },
+          { value: 'Kuesioner (4)', label: 'Kuesioner (4)' },
+          { value: 'Kuesioner (5)', label: 'Kuesioner (5)' },
+        ],
+      },
+      {
+        key: 'level',
+        label: 'Level Soal',
+        options: [
+          { value: 'Mudah', label: 'Mudah' },
+          { value: 'Sedang', label: 'Sedang' },
+          { value: 'Susah', label: 'Susah' },
+          { value: 'NONE', label: 'Tanpa Level' },
+        ],
+      },
+    ],
+    []
+  );
+
+  const matchQuestion = useCallback(
     (q: Question, searchLower: string, filters: Record<string, string>) => {
       if (
         filters.question_group_id &&
         q.question_group_id !== filters.question_group_id
-      )
+      ) {
         return false;
+      }
       if (filters.type && q.type !== filters.type) return false;
       if (filters.level) {
         if (filters.level === 'NONE') {
@@ -113,19 +218,112 @@ export const QuestionsPage: React.FC = () => {
     [db.question_groups, db.positions]
   );
 
-  const table = useTableState(db.questions, { filterFn });
+  const globalTable = useTableState(db.questions, { filterFn: matchQuestion });
 
-  const openCreate = () => {
-    const firstGroup = db.question_groups[0];
+  const folderQuestions = useMemo(() => {
+    if (!selectedFolder) return [];
+    return db.questions.filter((q) =>
+      selectedFolder.isVirtual
+        ? !groupIdSet.has(q.question_group_id)
+        : q.question_group_id === selectedFolder.id
+    );
+  }, [db.questions, selectedFolder, groupIdSet]);
+
+  const folderTable = useTableState(folderQuestions, { filterFn: matchQuestion });
+
+  const hasGlobalQuery =
+    globalTable.search.trim().length > 0 || globalTable.activeFilterCount > 0;
+
+  const matchingFoldersInGlobalSearch = useMemo(() => {
+    const query = globalTable.search.trim().toLowerCase();
+    if (!query || globalTable.activeFilterCount > 0) return [];
+    return folderSections.filter(
+      (sec) =>
+        sec.name.toLowerCase().includes(query) ||
+        (sec.notes || '').toLowerCase().includes(query)
+    );
+  }, [folderSections, globalTable.search, globalTable.activeFilterCount]);
+
+  const enterFolder = (groupId: string) => {
+    folderTable.resetAll();
+    setSelectedGroupId(groupId);
+  };
+
+  const exitFolder = () => {
+    folderTable.resetAll();
+    setSelectedGroupId(null);
+  };
+
+  const openGroupSettings = () => {
+    if (!selectedFolder || selectedFolder.isVirtual) return;
+    setGroupFormName(selectedFolder.name);
+    setGroupFormNotes(selectedFolder.notes);
+    setGroupFormIsLeveled(selectedFolder.is_leveled);
+    setGroupSettingsOpen(true);
+  };
+
+  const handleSaveGroupSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFolder || selectedFolder.isVirtual) return;
+    const trimmedName = groupFormName.trim();
+    const trimmedNotes = groupFormNotes.trim();
+    if (!trimmedName || !trimmedNotes) {
+      showToast(
+        'Validasi Pengaturan Kelompok',
+        'Nama Kelompok dan Catatan wajib diisi.',
+        'error'
+      );
+      return;
+    }
+
+    const targetGroupId = selectedFolder.id;
+    mutateDb((prev) => ({
+      ...prev,
+      question_groups: prev.question_groups.map((qg) =>
+        qg.id === targetGroupId
+          ? {
+              ...qg,
+              name: trimmedName,
+              notes: trimmedNotes,
+              is_leveled: groupFormIsLeveled,
+            }
+          : qg
+      ),
+      questions: prev.questions.map((q) =>
+        q.question_group_id === targetGroupId
+          ? {
+              ...q,
+              is_leveled: groupFormIsLeveled,
+              level: groupFormIsLeveled ? q.level || 'Mudah' : undefined,
+            }
+          : q
+      ),
+    }));
+
+    setGroupSettingsOpen(false);
+    showToast(
+      'Pengaturan Kelompok Disimpan',
+      `"${trimmedName}" dan aturan leveling soal di dalamnya telah diperbarui.`
+    );
+  };
+
+  const openCreate = (presetGroupId?: string) => {
+    const resolvedPreset =
+      presetGroupId && presetGroupId !== '__orphaned__' ? presetGroupId : undefined;
+    const targetGroup =
+      (resolvedPreset
+        ? db.question_groups.find((g) => g.id === resolvedPreset)
+        : undefined) || db.question_groups[0];
+    setFormMode('create');
     setEditingId(null);
     setFormState({
       id: newUuid(),
-      question_group_id: firstGroup?.id || '',
+      question_group_id: targetGroup?.id || '',
       title: '',
       description: '',
       type: 'Kuesioner (4)',
-      is_leveled: firstGroup?.is_leveled ?? false,
-      level: firstGroup?.is_leveled ? 'Mudah' : undefined,
+      is_leveled: targetGroup?.is_leveled ?? false,
+      level: targetGroup?.is_leveled ? 'Mudah' : undefined,
       notes: '',
       answer_source: 'master',
       custom_scoring_mode: 'score',
@@ -138,12 +336,31 @@ export const QuestionsPage: React.FC = () => {
   };
 
   const openEdit = (q: Question) => {
+    setFormMode('edit');
     setEditingId(q.id);
     const cloned = structuredClone(q);
     cloned.answer_source = cloned.answer_source || 'master';
     cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
     cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
     cloned.custom_options = cloned.custom_options ? [...cloned.custom_options] : [];
+    setFormState(cloned);
+    setFormOpen(true);
+  };
+
+  const openDuplicate = (q: Question) => {
+    setFormMode('duplicate');
+    setEditingId(null);
+    const cloned = structuredClone(q);
+    cloned.id = newUuid();
+    cloned.answer_source = cloned.answer_source || 'master';
+    cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
+    cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
+    cloned.custom_options = (cloned.custom_options || []).map((opt) => ({
+      ...opt,
+      id: newUuid(),
+    }));
+    cloned.answer_option_ids = [...(cloned.answer_option_ids || [])];
+    cloned.position_ids = [...(cloned.position_ids || [])];
     setFormState(cloned);
     setFormOpen(true);
   };
@@ -206,8 +423,6 @@ export const QuestionsPage: React.FC = () => {
       }
     }
 
-    // Consistency Rule: if 1 question in the group is non-leveled, entire group is non-leveled;
-    // or sync group leveling flag consistently across all questions in the group.
     const groupLeveled = formState.is_leveled;
 
     mutateDb((prev) => {
@@ -257,9 +472,15 @@ export const QuestionsPage: React.FC = () => {
       };
     });
 
+    if (selectedGroupId !== null && formState.question_group_id !== selectedGroupId) {
+      enterFolder(formState.question_group_id);
+    }
+
     setFormOpen(false);
     showToast(
-      'Pertanyaan Disimpan',
+      formMode === 'duplicate'
+        ? 'Duplikat Pertanyaan Disimpan'
+        : 'Pertanyaan Disimpan',
       'Aturan konsistensi level pada grup pertanyaan ikut diselaraskan.'
     );
   };
@@ -284,15 +505,133 @@ export const QuestionsPage: React.FC = () => {
     setDeleteTarget(null);
   };
 
+  const renderQuestionRow = (
+    q: Question,
+    rowNumber: number,
+    options?: { showGroupColumn?: boolean }
+  ) => {
+    const posObjects = q.position_ids.map((pid) => ({
+      id: pid,
+      pos: db.positions.find((p) => p.id === pid),
+    }));
+    const posCodesText = posObjects
+      .map(({ id, pos }) => (pos ? formatPositionCode(pos, id) : id))
+      .join(', ');
+    const posFullText = posObjects
+      .map(({ id, pos }) => (pos ? formatPositionLabel(pos, id) : id))
+      .join(', ');
+
+    const plainTitle = stripHtmlToPlainText(q.title);
+    const plainDescription = stripHtmlToPlainText(q.description);
+    const questionGroup = db.question_groups.find(
+      (g) => g.id === q.question_group_id
+    );
+    const targetFolderId = questionGroup ? questionGroup.id : '__orphaned__';
+
+    return (
+      <tr key={q.id} className="hover:bg-slate-50/70">
+        <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
+          {rowNumber}
+        </td>
+        <td className="px-4 py-3 max-w-md">
+          <p className="font-semibold text-slate-900">{plainTitle}</p>
+          {plainDescription && (
+            <p className="mt-0.5 text-[11px] text-slate-500 line-clamp-2">
+              {plainDescription}
+            </p>
+          )}
+        </td>
+        {options?.showGroupColumn && (
+          <td className="px-4 py-3 whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => enterFolder(targetFolderId)}
+              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 hover:text-orange-600 cursor-pointer"
+              title="Buka folder kelompok ini"
+            >
+              <Folder className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <span>{questionGroup?.name || 'Tanpa Kelompok Aktif'}</span>
+            </button>
+          </td>
+        )}
+        <td className="px-4 py-3 whitespace-nowrap">
+          <p className="font-semibold text-orange-700">{q.type}</p>
+          <p className="text-[11px] text-slate-500">
+            {q.is_leveled && q.level ? `Level ${q.level}` : 'Tanpa Level'}
+            {q.type !== 'Essay' &&
+              ` · ${
+                q.answer_source === 'custom'
+                  ? `Manual (${q.custom_options?.length || 0} opsi)`
+                  : `Master (${q.answer_option_ids.length} opsi)`
+              }`}
+          </p>
+        </td>
+        <td
+          className="px-4 py-3 font-mono font-medium text-slate-700"
+          title={posFullText || undefined}
+        >
+          {posCodesText || '-'}
+        </td>
+        <td className="px-4 py-3 text-right whitespace-nowrap">
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openDuplicate(q)}
+              title="Duplikat pertanyaan (atur sebelum simpan)"
+              aria-label="Duplikat pertanyaan"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Copy className="h-3.5 w-3.5 text-slate-500" />
+              Duplikat
+            </button>
+            <button
+              type="button"
+              onClick={() => openEdit(q)}
+              title="Ubah pertanyaan"
+              aria-label="Ubah pertanyaan"
+              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setDeleteTarget({
+                  kind: 'question',
+                  question: q,
+                })
+              }
+              title="Hapus pertanyaan"
+              aria-label="Hapus pertanyaan"
+              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Bank Pertanyaan"
-        subtitle="Daftar pertanyaan dikelompokkan berdasarkan Grup Pertanyaan dengan dukungan Pilihan Ganda, Essay, Kuesioner (4), dan Kuesioner (5)."
+        subtitle={
+          selectedFolder
+            ? `Mengelola daftar butir soal dan pengaturan untuk kelompok "${selectedFolder.name}".`
+            : 'Pilih folder Kelompok Pertanyaan untuk masuk ke daftar soalnya, atau cari soal secara global.'
+        }
         actions={
           <button
             type="button"
-            onClick={openCreate}
+            onClick={() =>
+              openCreate(
+                selectedFolder && !selectedFolder.isVirtual
+                  ? selectedFolder.id
+                  : undefined
+              )
+            }
             className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -307,121 +646,437 @@ export const QuestionsPage: React.FC = () => {
           title="Belum Ada Grup Pertanyaan"
           description="Buat Grup Pertanyaan terlebih dahulu sebelum menambahkan butir soal."
         />
+      ) : selectedFolder ? (
+        /* LEVEL 2: SUB-VIEW KHUSUS KELOMPOK PERTANYAAN */
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50/70 px-5 py-4">
+            <div className="flex min-w-0 flex-1 items-start sm:items-center gap-3.5">
+              <button
+                type="button"
+                onClick={exitFolder}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Kembali
+              </button>
+
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600">
+                <FolderOpen className="h-5 w-5" />
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <nav
+                  aria-label="Breadcrumb folder pertanyaan"
+                  className="flex items-center gap-1.5 text-[11px] text-slate-500"
+                >
+                  <button
+                    type="button"
+                    onClick={exitFolder}
+                    className="hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                  >
+                    Semua Kelompok
+                  </button>
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
+                  <span className="truncate font-medium text-slate-700">
+                    {selectedFolder.name}
+                  </span>
+                </nav>
+                <h2 className="mt-0.5 text-base font-bold text-slate-900 truncate">
+                  {selectedFolder.name}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
+                  <span>{selectedFolder.totalCount} total soal</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>
+                    {selectedFolder.is_leveled ? 'Berlevel' : 'Tanpa Level'}
+                  </span>
+                  {selectedFolder.notes && (
+                    <>
+                      <span aria-hidden="true"> · </span>
+                      <span>{selectedFolder.notes}</span>
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {!selectedFolder.isVirtual && (
+              <div className="flex shrink-0 items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={openGroupSettings}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Settings className="h-3.5 w-3.5 text-slate-500" />
+                  Pengaturan Kelompok
+                </button>
+              </div>
+            )}
+          </div>
+
+          <TableToolbar
+            search={folderTable.search}
+            onSearchChange={folderTable.setSearch}
+            searchPlaceholder={`Cari soal di ${selectedFolder.name}...`}
+            filterFields={folderFilterFields}
+            appliedFilters={folderTable.appliedFilters}
+            onApplyFilters={folderTable.setAppliedFilters}
+            onResetFilters={folderTable.resetFilters}
+            leftContent={
+              <span className="text-xs text-slate-600 tabular-nums">
+                Menampilkan{' '}
+                <strong className="font-semibold text-slate-900">
+                  {folderTable.totalItems}
+                </strong>{' '}
+                dari{' '}
+                <strong className="font-semibold text-slate-900">
+                  {selectedFolder.totalCount}
+                </strong>{' '}
+                soal di kelompok ini
+              </span>
+            }
+          />
+
+          {selectedFolder.totalCount === 0 ? (
+            <div className="px-6 py-12 text-center text-xs text-slate-500">
+              <p className="font-medium text-slate-700">
+                Belum ada pertanyaan di kelompok &ldquo;{selectedFolder.name}&rdquo;.
+              </p>
+              <p className="mt-1 text-slate-500">
+                Tambahkan butir pertanyaan baru atau sesuaikan aturan leveling lewat Pengaturan Kelompok.
+              </p>
+              {!selectedFolder.isVirtual && (
+                <button
+                  type="button"
+                  onClick={() => openCreate(selectedFolder.id)}
+                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Pertanyaan Pertama
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold w-12 text-center">
+                        No
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Judul &amp; Deskripsi Soal
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Tipe &amp; Level
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Jabatan Target
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold text-right">
+                        Aksi
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {folderTable.paginatedItems.length === 0 ? (
+                      <EmptyTableRow colSpan={5} onReset={folderTable.resetAll} />
+                    ) : (
+                      folderTable.paginatedItems.map((q, idx) =>
+                        renderQuestionRow(
+                          q,
+                          (folderTable.page - 1) * folderTable.pageSize + idx + 1
+                        )
+                      )
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <TablePaginationFooter
+                page={folderTable.page}
+                pageSize={folderTable.pageSize}
+                totalItems={folderTable.totalItems}
+                onPageChange={folderTable.setPage}
+                onPageSizeChange={folderTable.setPageSize}
+              />
+            </>
+          )}
+        </Card>
       ) : (
+        /* LEVEL 1: DIREKTORI FOLDER KELOMPOK PERTANYAAN & PENCARIAN GLOBAL */
         <Card className="overflow-hidden">
           <TableToolbar
-            search={table.search}
-            onSearchChange={table.setSearch}
-            searchPlaceholder="Cari judul soal, grup, posisi..."
-            filterFields={filterFields}
-            appliedFilters={table.appliedFilters}
-            onApplyFilters={table.setAppliedFilters}
-            onResetFilters={table.resetFilters}
+            search={globalTable.search}
+            onSearchChange={globalTable.setSearch}
+            searchPlaceholder="Cari soal atau kelompok di semua folder..."
+            filterFields={globalFilterFields}
+            appliedFilters={globalTable.appliedFilters}
+            onApplyFilters={globalTable.setAppliedFilters}
+            onResetFilters={globalTable.resetFilters}
+            leftContent={
+              hasGlobalQuery ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
+                  <span>
+                    Pencarian global:{' '}
+                    <strong className="font-semibold text-slate-900">
+                      {globalTable.totalItems}
+                    </strong>{' '}
+                    soal ditemukan
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={globalTable.resetAll}
+                    className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                  >
+                    Kembali ke daftar folder
+                  </button>
+                </div>
+              ) : (
+                <span className="text-xs text-slate-600 tabular-nums">
+                  <strong className="font-semibold text-slate-900">
+                    {folderSections.length}
+                  </strong>{' '}
+                  folder kelompok ·{' '}
+                  <strong className="font-semibold text-slate-900">
+                    {db.questions.length}
+                  </strong>{' '}
+                  total soal
+                </span>
+              )
+            }
           />
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">Judul &amp; Deskripsi Soal</th>
-                  <th className="px-4 py-3 font-semibold">Grup Pertanyaan</th>
-                  <th className="px-4 py-3 font-semibold">Tipe &amp; Level</th>
-                  <th className="px-4 py-3 font-semibold">Jabatan Target</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {table.paginatedItems.length === 0 ? (
-                  <EmptyTableRow
-                    colSpan={5}
-                    message={
-                      db.questions.length === 0
-                        ? 'Belum ada soal di bank pertanyaan. Klik Tambah Pertanyaan untuk memulai.'
-                        : 'Tidak ada soal yang cocok dengan pencarian atau filter.'
-                    }
-                    onReset={db.questions.length > 0 ? table.resetAll : undefined}
-                  />
-                ) : (
-                  table.paginatedItems.map((q) => {
-                    const qg = db.question_groups.find(
-                      (g) => g.id === q.question_group_id
-                    );
-                    const posText = q.position_ids
-                      .map((pid) => {
-                        const pos = db.positions.find((p) => p.id === pid);
-                        return pos ? formatPositionLabel(pos) : pid;
-                      })
-                      .join(', ');
 
-                    const plainTitle = stripHtmlToPlainText(q.title);
-                    const plainDescription = stripHtmlToPlainText(q.description);
+          {!hasGlobalQuery ? (
+            <div className="divide-y divide-slate-200">
+              {folderSections.map((section) => (
+                <div
+                  key={section.id}
+                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white hover:bg-orange-50/35 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => enterFolder(section.id)}
+                    className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
+                  >
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                        section.totalCount > 0
+                          ? 'border-orange-200 bg-orange-50/70 text-orange-600 group-hover:bg-orange-100/80'
+                          : 'border-slate-200 bg-slate-50 text-slate-400 group-hover:border-orange-200 group-hover:text-orange-500'
+                      }`}
+                    >
+                      <Folder className="h-4.5 w-4.5" />
+                    </div>
 
-                    return (
-                      <tr key={q.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 max-w-md">
-                          <p className="font-semibold text-slate-900">{plainTitle}</p>
-                          {plainDescription && (
-                            <p className="mt-0.5 text-[11px] text-slate-500 line-clamp-2">
-                              {plainDescription}
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-medium text-slate-800">
-                          {qg?.name || q.question_group_id}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <p className="font-semibold text-orange-700">{q.type}</p>
-                          <p className="text-[11px] text-slate-500">
-                            {q.is_leveled && q.level ? `Level ${q.level}` : 'Tanpa Level'}
-                            {q.type !== 'Essay' &&
-                              ` · ${
-                                q.answer_source === 'custom'
-                                  ? `Manual (${q.custom_options?.length || 0} opsi)`
-                                  : `Master (${q.answer_option_ids.length} opsi)`
-                              }`}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">{posText || '-'}</td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEdit(q)}
-                              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                            >
-                              <Edit2 className="h-3.5 w-3.5 text-orange-600" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDeleteTarget({ kind: 'question', question: q })
-                              }
-                              className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-          <TablePaginationFooter
-            page={table.page}
-            pageSize={table.pageSize}
-            totalItems={table.totalItems}
-            onPageChange={table.setPage}
-            onPageSizeChange={table.setPageSize}
-          />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-slate-900 group-hover:text-orange-700 transition-colors truncate">
+                        {section.name}
+                      </p>
+                      <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
+                        <span>{section.totalCount} soal</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>
+                          {section.is_leveled ? 'Berlevel' : 'Tanpa Level'}
+                        </span>
+                        {section.notes && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>{section.notes}</span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-2 ml-auto">
+                    {!section.isVirtual && (
+                      <button
+                        type="button"
+                        onClick={() => openCreate(section.id)}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="h-3.5 w-3.5 text-orange-600" />
+                        Tambah
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => enterFolder(section.id)}
+                      aria-label={`Buka kelompok ${section.name}`}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>Buka</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div>
+              {matchingFoldersInGlobalSearch.length > 0 && (
+                <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3">
+                  <p className="text-[11px] font-semibold text-slate-600 mb-2">
+                    Kelompok Pertanyaan yang cocok ({matchingFoldersInGlobalSearch.length})
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {matchingFoldersInGlobalSearch.map((sec) => (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        onClick={() => enterFolder(sec.id)}
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer"
+                      >
+                        <Folder className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+                        <span>{sec.name}</span>
+                        <span className="text-slate-400 tabular-nums">
+                          ({sec.totalCount} soal)
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold w-12 text-center">
+                        No
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Judul &amp; Deskripsi Soal
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Kelompok
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Tipe &amp; Level
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold">
+                        Jabatan Target
+                      </th>
+                      <th className="px-4 py-2.5 font-semibold text-right">
+                        Aksi
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {globalTable.paginatedItems.length === 0 ? (
+                      <EmptyTableRow colSpan={6} onReset={globalTable.resetAll} />
+                    ) : (
+                      globalTable.paginatedItems.map((q, idx) =>
+                        renderQuestionRow(
+                          q,
+                          (globalTable.page - 1) * globalTable.pageSize + idx + 1,
+                          { showGroupColumn: true }
+                        )
+                      )
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <TablePaginationFooter
+                page={globalTable.page}
+                pageSize={globalTable.pageSize}
+                totalItems={globalTable.totalItems}
+                onPageChange={globalTable.setPage}
+                onPageSizeChange={globalTable.setPageSize}
+              />
+            </div>
+          )}
         </Card>
       )}
 
+      {/* Modal Pengaturan Kelompok Pertanyaan langsung dari dalam folder */}
+      <Modal
+        open={groupSettingsOpen}
+        onClose={() => setGroupSettingsOpen(false)}
+        title="Pengaturan Kelompok Pertanyaan"
+        subtitle="Perubahan nama, catatan, dan aturan leveling akan otomatis tersinkron dengan daftar master Kelompok Pertanyaan."
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleSaveGroupSettings} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Nama Kelompok *
+            </label>
+            <input
+              type="text"
+              value={groupFormName}
+              onChange={(e) => setGroupFormName(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Catatan *
+            </label>
+            <textarea
+              rows={3}
+              value={groupFormNotes}
+              onChange={(e) => setGroupFormNotes(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              required
+            />
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs">
+            <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={groupFormIsLeveled}
+                onChange={(e) => setGroupFormIsLeveled(e.target.checked)}
+                className="accent-orange-600 h-4 w-4"
+              />
+              Gunakan Level Pertanyaan (Mudah / Sedang / Susah)
+            </label>
+            <p className="text-[11px] text-slate-500 pl-6">
+              Mengubah opsi ini akan otomatis menyelaraskan seluruh butir soal yang ada di kelompok ini.
+            </p>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setGroupSettingsOpen(false)}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+            >
+              Simpan Pengaturan
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Tambah / Duplikat / Ubah Pertanyaan */}
       <Modal
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        title={editingId ? 'Ubah Pertanyaan' : 'Tambah Pertanyaan'}
+        title={
+          formMode === 'edit'
+            ? 'Ubah Pertanyaan'
+            : formMode === 'duplicate'
+              ? 'Duplikat Pertanyaan'
+              : 'Tambah Pertanyaan'
+        }
+        subtitle={
+          formMode === 'duplicate'
+            ? 'Sesuaikan pengaturan salinan pertanyaan terlebih dahulu sebelum menyimpan.'
+            : undefined
+        }
         maxWidthClass="max-w-2xl"
       >
         {formState && (

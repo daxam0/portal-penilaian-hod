@@ -52,6 +52,26 @@ export function formatPositionLabel(
 }
 
 /**
+ * Extract only the concise position code (e.g. "SA" from "SA - Sales Associate"),
+ * falling back to the position name when no code is present.
+ */
+export function formatPositionCode(
+  position?: Pick<Position, 'code' | 'name'> | null,
+  fallback = ''
+): string {
+  if (!position) return fallback;
+  const code = (position.code || '').trim();
+  if (code) return code;
+  const name = (position.name || '').trim();
+  if (!name) return fallback;
+  const sepIdx = name.indexOf(' - ');
+  if (sepIdx > 0) {
+    return name.slice(0, sepIdx).trim();
+  }
+  return name;
+}
+
+/**
  * Derive descriptive employment label (e.g. status "Training" + position "Gudang" -> "Training Gudang").
  */
 export function formatEmployeeStatusWithPosition(

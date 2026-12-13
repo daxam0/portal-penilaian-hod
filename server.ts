@@ -21,6 +21,85 @@ function safeEqualString(a: string, b: string): boolean {
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+
+  // Same-origin Supabase proxy fallback when client browsers cannot reach *.supabase.co directly
+  app.use(
+    '/api/supabase',
+    express.raw({ type: '*/*', limit: '5mb' }),
+    async (req, res) => {
+      const supabaseUrl = (
+        process.env.VITE_SUPABASE_URL ||
+        process.env.SUPABASE_URL ||
+        ''
+      ).replace(/\/+$/, '');
+      if (!supabaseUrl) {
+        res.status(503).json({ message: 'Supabase URL belum dikonfigurasi di server.' });
+        return;
+      }
+
+      const targetUrl = `${supabaseUrl}${req.url.startsWith('/') ? req.url : `/${req.url}`}`;
+      const forwardHeaders: Record<string, string> = {};
+      const allowedHeaders = [
+        'apikey',
+        'authorization',
+        'content-type',
+        'accept',
+        'prefer',
+        'range',
+        'x-client-info',
+        'x-supabase-api-version',
+        'accept-profile',
+        'content-profile',
+      ];
+      for (const h of allowedHeaders) {
+        const val = req.headers[h];
+        if (typeof val === 'string' && val) {
+          forwardHeaders[h] = val;
+        } else if (Array.isArray(val) && val.length > 0) {
+          forwardHeaders[h] = val.join(', ');
+        }
+      }
+
+      try {
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+        const rawBody =
+          hasBody && Buffer.isBuffer(req.body) && req.body.length > 0
+            ? req.body
+            : undefined;
+
+        const upstream = await fetch(targetUrl, {
+          method: req.method,
+          headers: forwardHeaders,
+          body: rawBody ? new Uint8Array(rawBody) : undefined,
+        });
+
+        res.status(upstream.status);
+        const forwardRespHeaders = [
+          'content-type',
+          'content-range',
+          'x-total-count',
+          'preference-applied',
+          'content-profile',
+        ];
+        for (const h of forwardRespHeaders) {
+          const val = upstream.headers.get(h);
+          if (val) res.setHeader(h, val);
+        }
+        res.setHeader('Cache-Control', 'no-store');
+
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        res.send(buf);
+      } catch (err) {
+        res.status(502).json({
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal menghubungi server Supabase dari proxy.',
+        });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '1mb' }));
 
   // Health endpoint
@@ -170,6 +249,38 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    // Neutralize any stale browser-cached /@vite-plugin-pwa/pwa-entry-point-loaded or dev-sw.js
+    // from earlier sessions so disabled HMR never throws TypeError/SendBeforeConnectError.
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`export default function registerDevSW() {
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      for (const reg of regs) reg.unregister();
+    }).catch(() => {});
+  }
+}
+`);
+    });
+
+    app.get(['/dev-sw.js', '/sw.js', '/registerSW.js'], (req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.path === '/registerSW.js') {
+        res.send('');
+        return;
+      }
+      res.send(`self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .then(() => self.registration.unregister())
+  );
+});
+`);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {

@@ -47,11 +47,75 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
+let preferSupabaseProxy = false;
+
+function toSupabaseProxyUrl(rawUrl: string): string | null {
+  if (!supabaseUrl || typeof window === 'undefined') return null;
+  const base = supabaseUrl.replace(/\/+$/, '');
+  if (!rawUrl.startsWith(base)) return null;
+  const suffix = rawUrl.slice(base.length);
+  return `${window.location.origin}/api/supabase${suffix.startsWith('/') ? suffix : `/${suffix}`}`;
+}
+
+async function resilientSupabaseFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const rawUrl =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+
+  const proxyUrl = toSupabaseProxyUrl(rawUrl);
+
+  const runViaProxy = async (clonedReq?: Request): Promise<Response> => {
+    if (!proxyUrl) throw new TypeError('Failed to fetch');
+    if (clonedReq) {
+      const hasBody =
+        clonedReq.method !== 'GET' && clonedReq.method !== 'HEAD';
+      const bodyBuffer = hasBody ? await clonedReq.arrayBuffer() : undefined;
+      return window.fetch(proxyUrl, {
+        method: clonedReq.method,
+        headers: clonedReq.headers,
+        body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
+        signal: clonedReq.signal,
+      });
+    }
+    return window.fetch(proxyUrl, init);
+  };
+
+  if (preferSupabaseProxy && proxyUrl) {
+    return runViaProxy(input instanceof Request ? input : undefined);
+  }
+
+  const backupReq = input instanceof Request ? input.clone() : undefined;
+
+  try {
+    return await window.fetch(input, init);
+  } catch (err) {
+    if (proxyUrl && err instanceof TypeError) {
+      try {
+        const res = await runViaProxy(backupReq);
+        preferSupabaseProxy = true;
+        return res;
+      } catch {
+        throw err;
+      }
+    }
+    throw err;
+  }
+}
+
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
+      },
+      global: {
+        fetch: resilientSupabaseFetch,
       },
     })
   : null;
