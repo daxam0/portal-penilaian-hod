@@ -4,8 +4,10 @@ import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { formatPositionLabel } from '../utils/formatters';
+import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import type {
   CycleYearOutput,
+  DeletedRecordEntry,
   GroupAssessment,
   GroupFrequency,
   SanctionType,
@@ -32,6 +34,7 @@ export const GroupAssessmentsPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<GroupAssessment | null>(null);
+  const [pendingSubTrash, setPendingSubTrash] = useState<DeletedRecordEntry[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<{
     type: 'group' | 'component';
     id: string;
@@ -160,12 +163,14 @@ export const GroupAssessmentsPage: React.FC = () => {
       recovery_min_score: 75,
     };
     setEditingId(null);
+    setPendingSubTrash([]);
     setFormState(newGa);
     setFormOpen(true);
   };
 
   const openEdit = (ga: GroupAssessment) => {
     setEditingId(ga.id);
+    setPendingSubTrash([]);
     setFormState(structuredClone(ga));
     setFormOpen(true);
   };
@@ -242,6 +247,10 @@ export const GroupAssessmentsPage: React.FC = () => {
           group_assessments: prev.group_assessments.map((g) =>
             g.id === editingId ? formState : g
           ),
+          deleted_records:
+            pendingSubTrash.length > 0
+              ? [...pendingSubTrash, ...(prev.deleted_records || [])]
+              : prev.deleted_records || [],
         };
       }
       return {
@@ -250,6 +259,7 @@ export const GroupAssessmentsPage: React.FC = () => {
       };
     });
 
+    setPendingSubTrash([]);
     setFormOpen(false);
     showToast(
       editingId ? 'Grup Asesment Diperbarui' : 'Grup Asesment Ditambahkan',
@@ -260,6 +270,24 @@ export const GroupAssessmentsPage: React.FC = () => {
   const handleConfirmDelete = () => {
     if (!deleteTarget) return;
     if (deleteTarget.type === 'component') {
+      if (editingId) {
+        const savedGa = db.group_assessments.find((g) => g.id === editingId);
+        const savedComp = savedGa?.components.find((c) => c.id === deleteTarget.id);
+        if (savedGa && savedComp) {
+          const entry = buildTrashEntry(currentUser, {
+            entity_type: 'group_assessment_component',
+            record_scope: 'sub_item',
+            entity_key: savedComp.id,
+            module_name: 'Grup Asesment · Komponen',
+            item_label: deleteTarget.label,
+            parent_ref: savedGa.id,
+            parent_label: savedGa.name,
+            related_summary: `Bobot ${savedComp.base_weight}%`,
+            payload: { record: savedComp },
+          });
+          setPendingSubTrash((prev) => [entry, ...prev]);
+        }
+      }
       setFormState((prev) =>
         prev
           ? { ...prev, components: prev.components.filter((c) => c.id !== deleteTarget.id) }
@@ -267,11 +295,14 @@ export const GroupAssessmentsPage: React.FC = () => {
       );
       return;
     }
-    mutateDb((prev) => ({
-      ...prev,
-      group_assessments: prev.group_assessments.filter((g) => g.id !== deleteTarget.id),
-    }));
-    showToast('Dihapus', `Grup Asesment "${deleteTarget.label}" telah dihapus.`, 'info');
+    const targetId = deleteTarget.id;
+    const targetLabel = deleteTarget.label;
+    mutateDb((prev) => softDeleteMainEntity(prev, 'group_assessment', targetId, currentUser));
+    showToast(
+      'Dipindahkan ke Data Terhapus',
+      `Grup Asesment "${targetLabel}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
+      'info'
+    );
   };
 
   return (

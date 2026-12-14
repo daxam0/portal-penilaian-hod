@@ -120,9 +120,51 @@ function resolveNonEmployeeSupabaseUser(
   return null;
 }
 
+const LAST_ROUTE_STORAGE_KEY = 'portal_penilaian_last_route';
+const PAGE_TAB_STORAGE_KEYS = [
+  'portal_penilaian_tab_dashboard',
+  'portal_penilaian_tab_scheduled',
+  'portal_penilaian_tab_activity_logs',
+];
+
+function loadLastRoute(): string | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_ROUTE_STORAGE_KEY);
+    if (!raw || raw === '/' || raw === '/login') return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastRoute(path: string): void {
+  try {
+    if (!path || path === '/' || path === '/login') return;
+    window.localStorage.setItem(LAST_ROUTE_STORAGE_KEY, path);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearSavedNavigation(): void {
+  try {
+    window.localStorage.removeItem(LAST_ROUTE_STORAGE_KEY);
+    for (const k of PAGE_TAB_STORAGE_KEYS) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { showToast } = useToast();
-  const initialParsed = parseRouteFromPathname(window.location.pathname);
+  const rawPathname = window.location.pathname;
+  const isRootOrLogin = rawPathname === '/' || rawPathname === '/login';
+  const initialTargetPath = !isRootOrLogin
+    ? rawPathname
+    : loadLastRoute() || '/dashboard';
+  const initialParsed = parseRouteFromPathname(initialTargetPath);
 
   const [db, setDb] = useState<AppDatabaseState>(() =>
     structuredClone(EMPTY_DATABASE_STATE)
@@ -140,11 +182,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [missingTables, setMissingTables] = useState<string[]>([]);
   const [tableErrors, setTableErrors] = useState<string[]>([]);
-  const intendedPathRef = useRef<string>(
-    window.location.pathname && window.location.pathname !== '/login'
-      ? window.location.pathname
-      : '/dashboard'
-  );
+  const intendedPathRef = useRef<string>(initialTargetPath);
 
   const connectionMode: 'supabase' | 'unconfigured' =
     isSupabaseConfigured && supabase ? 'supabase' : 'unconfigured';
@@ -165,6 +203,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         menu === 'configuration' && configTab
           ? CONFIG_TAB_ROUTES[configTab]
           : MENU_ROUTES[menu] || '/dashboard';
+
+      saveLastRoute(targetPath);
+      intendedPathRef.current = targetPath;
 
       if (window.location.pathname !== targetPath) {
         if (replace) {
@@ -204,6 +245,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveConfigTabState(parsed.configTab);
       }
       if (currentUser) {
+        if (window.location.pathname !== '/' && window.location.pathname !== '/login') {
+          saveLastRoute(window.location.pathname);
+          intendedPathRef.current = window.location.pathname;
+        }
         document.title = `${MENU_TITLES[parsed.menu] || 'Dashboard'} — Portal Penilaian`;
       }
     };
@@ -216,10 +261,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isLoading) return;
     if (!currentUser) {
       if (window.location.pathname !== '/login') {
-        intendedPathRef.current = window.location.pathname;
+        if (window.location.pathname !== '/') {
+          intendedPathRef.current = window.location.pathname;
+          saveLastRoute(window.location.pathname);
+        }
         window.history.replaceState({}, '', '/login');
       }
       document.title = 'Masuk — Portal Penilaian';
+      return;
+    }
+
+    const isAtRootOrLogin =
+      window.location.pathname === '/' || window.location.pathname === '/login';
+
+    if (isAtRootOrLogin) {
+      const postLogin = parseRouteFromPathname(intendedPathRef.current);
+      const safePostMenu = canAccessMenu(postLogin.menu, currentUser.role)
+        ? postLogin.menu
+        : 'dashboard';
+      const safePostTab =
+        safePostMenu === 'configuration'
+          ? postLogin.configTab || activeConfigTab || 'areas'
+          : undefined;
+      if (safePostMenu !== activeMenu) {
+        setActiveMenuState(safePostMenu);
+      }
+      if (safePostTab && safePostTab !== activeConfigTab) {
+        setActiveConfigTabState(safePostTab);
+      }
+      syncBrowserUrl(safePostMenu, safePostTab, true);
       return;
     }
 
@@ -236,20 +306,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (targetTab && targetTab !== activeConfigTab) {
       setActiveConfigTabState(targetTab);
     }
-
-    if (window.location.pathname === '/' || window.location.pathname === '/login') {
-      const postLogin = parseRouteFromPathname(intendedPathRef.current);
-      const safePostMenu = canAccessMenu(postLogin.menu, currentUser.role)
-        ? postLogin.menu
-        : 'dashboard';
-      const safePostTab =
-        safePostMenu === 'configuration' ? postLogin.configTab || 'areas' : undefined;
-      setActiveMenuState(safePostMenu);
-      if (safePostTab) setActiveConfigTabState(safePostTab);
-      syncBrowserUrl(safePostMenu, safePostTab, true);
-    } else {
-      syncBrowserUrl(targetMenu, targetTab, true);
-    }
+    syncBrowserUrl(targetMenu, targetTab, true);
   }, [activeConfigTab, activeMenu, canAccessMenu, currentUser, isLoading, syncBrowserUrl]);
 
   const refreshFromSupabase = useCallback(async () => {
@@ -502,6 +559,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut().catch(() => {});
     }
+    clearSavedNavigation();
     intendedPathRef.current = '/dashboard';
     setCurrentUser(null);
     setActiveMenuState('dashboard');

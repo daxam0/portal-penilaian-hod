@@ -3,6 +3,7 @@ import { Database, Edit2, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
+import { softDeleteMainEntity } from '../utils/trashVault';
 import type { AnswerOption } from '../types';
 import {
   Card,
@@ -19,7 +20,7 @@ import {
 } from '../components/TableControls';
 
 export const AnswerOptionsPage: React.FC = () => {
-  const { db, mutateDb } = useApp();
+  const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -99,11 +100,14 @@ export const AnswerOptionsPage: React.FC = () => {
 
   const handleConfirmDelete = () => {
     if (!deleteTarget) return;
-    mutateDb((prev) => ({
-      ...prev,
-      answer_options: prev.answer_options.filter((o) => o.id !== deleteTarget.id),
-    }));
-    showToast('Dihapus', `Pilihan jawaban "${deleteTarget.description}" telah dihapus.`, 'info');
+    const targetId = deleteTarget.id;
+    const targetDesc = deleteTarget.description;
+    mutateDb((prev) => softDeleteMainEntity(prev, 'answer_option', targetId, currentUser));
+    showToast(
+      'Dipindahkan ke Data Terhapus',
+      `Pilihan jawaban "${targetDesc}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
+      'info'
+    );
   };
 
   return (
@@ -139,13 +143,17 @@ export const AnswerOptionsPage: React.FC = () => {
             searchPlaceholder="Cari deskripsi opsi, catatan, nilai..."
           />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[680px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Deskripsi Opsi</th>
-                  <th className="px-4 py-3 font-semibold">Catatan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Nilai</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[240px] px-4 py-3 font-semibold">Deskripsi Opsi</th>
+                  <th className="min-w-[190px] w-[30%] px-4 py-3 font-semibold">Catatan</th>
+                  <th className="min-w-[90px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Nilai
+                  </th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -153,11 +161,13 @@ export const AnswerOptionsPage: React.FC = () => {
                   <EmptyTableRow colSpan={4} onReset={table.resetAll} />
                 ) : (
                   table.paginatedItems.map((opt) => (
-                    <tr key={opt.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-medium text-slate-900">
+                    <tr key={opt.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-medium text-slate-900 break-words">
                         {opt.description}
                       </td>
-                      <td className="px-4 py-3 text-slate-500">{opt.notes || '-'}</td>
+                      <td className="px-4 py-3 text-slate-500 break-words">
+                        {opt.notes || '-'}
+                      </td>
                       <td className="px-4 py-3 text-right font-mono font-bold text-orange-600 tabular-nums">
                         {opt.score}
                       </td>

@@ -13,8 +13,15 @@ import {
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
-import { formatPositionLabel } from '../utils/formatters';
-import type { AssessmentStandard, StandardMode } from '../types';
+import { getEmploymentStatusOptions, formatPositionLabel } from '../utils/formatters';
+import { isAllYearsStandard } from '../utils/scoringEngine';
+import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
+import type {
+  AssessmentStandard,
+  DeletedRecordEntry,
+  StandardInterval,
+  StandardMode,
+} from '../types';
 import {
   Card,
   ConfirmDeleteModal,
@@ -38,6 +45,39 @@ interface StandardFolderSection {
   isVirtual?: boolean;
 }
 
+interface StandardDraftItem {
+  id: string;
+  employment_status: string; // '' = Semua Jenis Karyawan
+  position_id: string;
+  mode: StandardMode;
+  passing_score: number;
+  intervals: StandardInterval[];
+}
+
+interface StandardBatchFormState {
+  assessment_group_id: string;
+  is_all_years: boolean;
+  year: number | null;
+  items: StandardDraftItem[];
+}
+
+const createDefaultIntervals = (): StandardInterval[] => [
+  {
+    id: newUuid(),
+    min_score: 0,
+    max_score: 69.99,
+    label: 'Perlu Pembinaan',
+    is_passing: false,
+  },
+  {
+    id: newUuid(),
+    min_score: 70,
+    max_score: 100,
+    label: 'Memenuhi Standar',
+    is_passing: true,
+  },
+];
+
 export const AssessmentStandardsPage: React.FC = () => {
   const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
@@ -46,7 +86,8 @@ export const AssessmentStandardsPage: React.FC = () => {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formState, setFormState] = useState<AssessmentStandard | null>(null);
+  const [formState, setFormState] = useState<StandardBatchFormState | null>(null);
+  const [pendingSubTrash, setPendingSubTrash] = useState<DeletedRecordEntry[]>([]);
 
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [groupFormName, setGroupFormName] = useState('');
@@ -55,6 +96,7 @@ export const AssessmentStandardsPage: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<{
     type: 'standard' | 'interval';
     id: string;
+    itemId?: string;
     label: string;
   } | null>(null);
 
@@ -112,6 +154,11 @@ export const AssessmentStandardsPage: React.FC = () => {
     [folderSections, selectedGroupId]
   );
 
+  const employmentStatusOptions = useMemo(
+    () => getEmploymentStatusOptions(db),
+    [db]
+  );
+
   const globalFilterFields = useMemo<TableFilterField[]>(
     () => [
       {
@@ -120,12 +167,28 @@ export const AssessmentStandardsPage: React.FC = () => {
         options: db.assessment_groups.map((ag) => ({ value: ag.id, label: ag.name })),
       },
       {
+        key: 'employment_status',
+        label: 'Jenis Karyawan',
+        options: [
+          { value: '__ALL_TYPES__', label: 'Semua Jenis Karyawan' },
+          ...employmentStatusOptions.map((st) => ({ value: st, label: st })),
+        ],
+      },
+      {
         key: 'position_id',
         label: 'Posisi',
         options: db.positions.map((p) => ({
           value: p.id,
           label: formatPositionLabel(p),
         })),
+      },
+      {
+        key: 'year_scope',
+        label: 'Cakupan Tahun',
+        options: [
+          { value: 'ALL_YEARS', label: 'Semua Tahun' },
+          { value: 'PER_YEAR', label: 'Per Tahun Tertentu' },
+        ],
       },
       {
         key: 'mode',
@@ -136,18 +199,34 @@ export const AssessmentStandardsPage: React.FC = () => {
         ],
       },
     ],
-    [db.assessment_groups, db.positions]
+    [db.assessment_groups, db.positions, employmentStatusOptions]
   );
 
   const folderFilterFields = useMemo<TableFilterField[]>(
     () => [
       {
+        key: 'employment_status',
+        label: 'Jenis Karyawan',
+        options: [
+          { value: '__ALL_TYPES__', label: 'Semua Jenis Karyawan' },
+          ...employmentStatusOptions.map((st) => ({ value: st, label: st })),
+        ],
+      },
+      {
         key: 'position_id',
         label: 'Posisi',
         options: db.positions.map((p) => ({
           value: p.id,
           label: formatPositionLabel(p),
         })),
+      },
+      {
+        key: 'year_scope',
+        label: 'Cakupan Tahun',
+        options: [
+          { value: 'ALL_YEARS', label: 'Semua Tahun' },
+          { value: 'PER_YEAR', label: 'Per Tahun Tertentu' },
+        ],
       },
       {
         key: 'mode',
@@ -158,7 +237,7 @@ export const AssessmentStandardsPage: React.FC = () => {
         ],
       },
     ],
-    [db.positions]
+    [db.positions, employmentStatusOptions]
   );
 
   const matchStandard = useCallback(
@@ -169,7 +248,20 @@ export const AssessmentStandardsPage: React.FC = () => {
       ) {
         return false;
       }
+      const stdEmpType = (std.employment_status || '').trim();
+      if (filters.employment_status === '__ALL_TYPES__' && stdEmpType !== '') {
+        return false;
+      }
+      if (
+        filters.employment_status &&
+        filters.employment_status !== '__ALL_TYPES__' &&
+        stdEmpType !== filters.employment_status
+      ) {
+        return false;
+      }
       if (filters.position_id && std.position_id !== filters.position_id) return false;
+      if (filters.year_scope === 'ALL_YEARS' && !isAllYearsStandard(std)) return false;
+      if (filters.year_scope === 'PER_YEAR' && isAllYearsStandard(std)) return false;
       if (filters.mode && std.mode !== filters.mode) return false;
       if (!searchLower) return true;
 
@@ -177,12 +269,19 @@ export const AssessmentStandardsPage: React.FC = () => {
         db.assessment_groups.find((g) => g.id === std.assessment_group_id)?.name || '';
       const posObj = db.positions.find((p) => p.id === std.position_id);
       const posLabel = posObj ? formatPositionLabel(posObj) : std.position_id;
+      const empTypeText = stdEmpType
+        ? stdEmpType.toLowerCase()
+        : 'semua jenis karyawan semua jenis';
+      const yearText = isAllYearsStandard(std)
+        ? 'semua tahun semua periode lintas tahun'
+        : String(std.year ?? '');
       const intervalText = std.intervals.map((i) => i.label).join(' ');
 
       return (
         agName.toLowerCase().includes(searchLower) ||
+        empTypeText.includes(searchLower) ||
         posLabel.toLowerCase().includes(searchLower) ||
-        String(std.year).includes(searchLower) ||
+        yearText.includes(searchLower) ||
         std.mode.toLowerCase().includes(searchLower) ||
         intervalText.toLowerCase().includes(searchLower)
       );
@@ -270,6 +369,8 @@ export const AssessmentStandardsPage: React.FC = () => {
     );
   };
 
+  const [yearDraft, setYearDraft] = useState<number>(2026);
+
   const openCreate = (presetGroupId?: string) => {
     const resolvedPreset =
       presetGroupId && presetGroupId !== '__orphaned__' ? presetGroupId : undefined;
@@ -280,28 +381,22 @@ export const AssessmentStandardsPage: React.FC = () => {
       db.assessment_groups[0]?.id ||
       '';
 
+    const defaultYear = new Date().getFullYear() >= 2026 ? new Date().getFullYear() : 2026;
     setEditingId(null);
+    setPendingSubTrash([]);
+    setYearDraft(defaultYear);
     setFormState({
-      id: newUuid(),
       assessment_group_id: firstAg,
-      position_id: db.positions[0]?.id || '',
-      year: 2026,
-      mode: 'Batas Aman',
-      passing_score: 75,
-      intervals: [
+      is_all_years: false,
+      year: defaultYear,
+      items: [
         {
           id: newUuid(),
-          min_score: 0,
-          max_score: 69.99,
-          label: 'Perlu Pembinaan',
-          is_passing: false,
-        },
-        {
-          id: newUuid(),
-          min_score: 70,
-          max_score: 100,
-          label: 'Memenuhi Standar',
-          is_passing: true,
+          employment_status: '',
+          position_id: db.positions[0]?.id || '',
+          mode: 'Batas Aman',
+          passing_score: 75,
+          intervals: createDefaultIntervals(),
         },
       ],
     });
@@ -309,44 +404,266 @@ export const AssessmentStandardsPage: React.FC = () => {
   };
 
   const openEdit = (std: AssessmentStandard) => {
+    const isAll = isAllYearsStandard(std);
+    const fallbackYear =
+      std.year && Number.isFinite(std.year) ? std.year : new Date().getFullYear() || 2026;
     setEditingId(std.id);
-    setFormState(structuredClone(std));
+    setPendingSubTrash([]);
+    setYearDraft(fallbackYear);
+    setFormState({
+      assessment_group_id: std.assessment_group_id,
+      is_all_years: isAll,
+      year: isAll ? null : fallbackYear,
+      items: [
+        {
+          id: std.id,
+          employment_status: (std.employment_status || '').trim(),
+          position_id: std.position_id,
+          mode: std.mode,
+          passing_score: std.passing_score ?? 75,
+          intervals:
+            std.intervals && std.intervals.length > 0
+              ? structuredClone(std.intervals)
+              : createDefaultIntervals(),
+        },
+      ],
+    });
     setFormOpen(true);
+  };
+
+  const handleAddDraftItem = () => {
+    if (!formState) return;
+    const lastItem = formState.items[formState.items.length - 1];
+    const inheritedEmpStatus = lastItem?.employment_status || '';
+    const usedPositionsForEmp = new Set(
+      formState.items
+        .filter((it) => it.employment_status === inheritedEmpStatus)
+        .map((it) => it.position_id)
+    );
+    const nextPos =
+      db.positions.find((p) => !usedPositionsForEmp.has(p.id))?.id ||
+      db.positions[0]?.id ||
+      '';
+
+    setFormState({
+      ...formState,
+      items: [
+        ...formState.items,
+        {
+          id: newUuid(),
+          employment_status: inheritedEmpStatus,
+          position_id: nextPos,
+          mode: lastItem?.mode || 'Batas Aman',
+          passing_score: lastItem?.passing_score ?? 75,
+          intervals: createDefaultIntervals(),
+        },
+      ],
+    });
+  };
+
+  const updateDraftItem = (
+    itemId: string,
+    patch: Partial<StandardDraftItem>
+  ) => {
+    setFormState((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.id === itemId ? { ...it, ...patch } : it
+            ),
+          }
+        : prev
+    );
+  };
+
+  const removeDraftItem = (itemId: string) => {
+    setFormState((prev) =>
+      prev && prev.items.length > 1
+        ? { ...prev, items: prev.items.filter((it) => it.id !== itemId) }
+        : prev
+    );
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formState) return;
+    if (!formState || formState.items.length === 0) return;
+
+    const isAllYears = Boolean(formState.is_all_years);
+    const parsedYear =
+      typeof formState.year === 'number' && Number.isFinite(formState.year)
+        ? Math.trunc(formState.year)
+        : null;
+
+    if (!formState.assessment_group_id) {
+      showToast(
+        'Validasi Standar Penilaian',
+        'Kelompok Penilaian wajib dipilih.',
+        'error'
+      );
+      return;
+    }
+
+    if (!isAllYears && (!parsedYear || parsedYear < 2000 || parsedYear > 2100)) {
+      showToast(
+        'Validasi Tahun Standar',
+        'Masukkan angka Tahun yang valid (contoh: 2026) atau pilih Berlaku untuk Semua Periode Tahun.',
+        'error'
+      );
+      return;
+    }
+
+    const agName =
+      db.assessment_groups.find((g) => g.id === formState.assessment_group_id)?.name ||
+      'Kelompok ini';
+
+    const seenInBatch = new Map<string, number>();
+
+    for (let idx = 0; idx < formState.items.length; idx++) {
+      const item = formState.items[idx];
+      if (!item.position_id) {
+        showToast(
+          'Validasi Baris Standar',
+          `Posisi pada Standar #${idx + 1} wajib dipilih.`,
+          'error'
+        );
+        return;
+      }
+
+      const empKey = (item.employment_status || '').trim();
+      const empLabel = empKey || 'Semua Jenis Karyawan';
+      const posObj = db.positions.find((p) => p.id === item.position_id);
+      const posLabel = posObj ? formatPositionLabel(posObj) : 'Posisi ini';
+      const batchKey = `${empKey.toLowerCase()}__${item.position_id}`;
+
+      const prevRowIdx = seenInBatch.get(batchKey);
+      if (prevRowIdx !== undefined) {
+        showToast(
+          'Duplikasi Dalam Form',
+          `Standar #${prevRowIdx + 1} dan Standar #${idx + 1} memiliki kombinasi yang sama (${empLabel} · ${posLabel}).`,
+          'error'
+        );
+        return;
+      }
+      seenInBatch.set(batchKey, idx);
+
+      const duplicateExisting = db.assessment_standards.find((existing) => {
+        if (editingId && existing.id === editingId) return false;
+        if (existing.assessment_group_id !== formState.assessment_group_id) return false;
+        if (existing.position_id !== item.position_id) return false;
+        const existingEmpKey = (existing.employment_status || '').trim().toLowerCase();
+        if (existingEmpKey !== empKey.toLowerCase()) return false;
+        if (isAllYears) {
+          return isAllYearsStandard(existing);
+        }
+        return !isAllYearsStandard(existing) && existing.year === parsedYear;
+      });
+
+      if (duplicateExisting) {
+        showToast(
+          'Standar Penilaian Duplikat',
+          isAllYears
+            ? `Standar #${idx + 1}: aturan "Semua Tahun" untuk ${agName} · ${empLabel} · ${posLabel} sudah ada. Gunakan mode Per Tahun Tertentu untuk membuat override tahun tertentu.`
+            : `Standar #${idx + 1}: aturan untuk ${agName} · ${empLabel} · ${posLabel} Tahun ${parsedYear} sudah terdaftar.`,
+          'error'
+        );
+        return;
+      }
+    }
+
+    const recordsToSave: AssessmentStandard[] = formState.items.map((item) => ({
+      id: editingId || item.id,
+      assessment_group_id: formState.assessment_group_id,
+      position_id: item.position_id,
+      employment_status: (item.employment_status || '').trim(),
+      is_all_years: isAllYears,
+      year: isAllYears ? null : parsedYear,
+      mode: item.mode,
+      passing_score: item.mode === 'Batas Aman' ? item.passing_score : undefined,
+      intervals: item.intervals,
+    }));
 
     mutateDb((prev) => {
       if (editingId) {
+        const updated = recordsToSave[0];
         return {
           ...prev,
           assessment_standards: prev.assessment_standards.map((s) =>
-            s.id === editingId ? formState : s
+            s.id === editingId ? updated : s
           ),
+          deleted_records:
+            pendingSubTrash.length > 0
+              ? [...pendingSubTrash, ...(prev.deleted_records || [])]
+              : prev.deleted_records || [],
         };
       }
       return {
         ...prev,
-        assessment_standards: [formState, ...prev.assessment_standards],
+        assessment_standards: [...recordsToSave, ...prev.assessment_standards],
       };
     });
 
-    if (selectedGroupId !== null && formState.assessment_group_id !== selectedGroupId) {
+    if (
+      selectedGroupId !== null &&
+      formState.assessment_group_id !== selectedGroupId
+    ) {
       enterFolder(formState.assessment_group_id);
     }
 
+    setPendingSubTrash([]);
     setFormOpen(false);
-    showToast('Standar Penilaian Disimpan', 'Aturan kelulusan telah diperbarui.');
+    showToast(
+      recordsToSave.length > 1
+        ? `${recordsToSave.length} Standar Penilaian Disimpan`
+        : 'Standar Penilaian Disimpan',
+      recordsToSave.length > 1
+        ? `${recordsToSave.length} aturan kelulusan untuk "${agName}" telah ditambahkan sekaligus.`
+        : 'Aturan kelulusan telah diperbarui.'
+    );
   };
 
   const handleConfirmDelete = () => {
     if (!deleteTarget) return;
     if (deleteTarget.type === 'interval') {
+      const targetItemId = deleteTarget.itemId;
+      if (editingId) {
+        const savedStd = db.assessment_standards.find((s) => s.id === editingId);
+        const savedInv = (savedStd?.intervals || []).find(
+          (x) => x.id === deleteTarget.id
+        );
+        if (savedStd && savedInv) {
+          const agName =
+            db.assessment_groups.find((g) => g.id === savedStd.assessment_group_id)
+              ?.name || savedStd.assessment_group_id;
+          const posObj = db.positions.find((p) => p.id === savedStd.position_id);
+          const posLabel = posObj ? formatPositionLabel(posObj) : savedStd.position_id;
+          const entry = buildTrashEntry(currentUser, {
+            entity_type: 'assessment_standard_interval',
+            record_scope: 'sub_item',
+            entity_key: savedInv.id,
+            module_name: 'Standar Penilaian · Interval Skor',
+            item_label: `${savedInv.min_score}–${savedInv.max_score} (${savedInv.label})`,
+            parent_ref: savedStd.id,
+            parent_label: `${agName} · ${posLabel}`,
+            related_summary: savedInv.is_passing ? 'Lulus' : 'Tidak Lulus',
+            payload: { record: savedInv },
+          });
+          setPendingSubTrash((prev) => [entry, ...prev]);
+        }
+      }
       setFormState((prev) =>
         prev
-          ? { ...prev, intervals: prev.intervals.filter((x) => x.id !== deleteTarget.id) }
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                !targetItemId || it.id === targetItemId
+                  ? {
+                      ...it,
+                      intervals: it.intervals.filter((x) => x.id !== deleteTarget.id),
+                    }
+                  : it
+              ),
+            }
           : prev
       );
       setDeleteTarget(null);
@@ -354,12 +671,15 @@ export const AssessmentStandardsPage: React.FC = () => {
     }
     const targetId = deleteTarget.id;
     const targetLabel = deleteTarget.label;
-    mutateDb((prev) => ({
-      ...prev,
-      assessment_standards: prev.assessment_standards.filter((s) => s.id !== targetId),
-    }));
+    mutateDb((prev) =>
+      softDeleteMainEntity(prev, 'assessment_standard', targetId, currentUser)
+    );
     setDeleteTarget(null);
-    showToast('Dihapus', `Standar penilaian "${targetLabel}" telah dihapus.`, 'info');
+    showToast(
+      'Dipindahkan ke Data Terhapus',
+      `Standar penilaian "${targetLabel}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
+      'info'
+    );
   };
 
   const renderStandardRow = (
@@ -369,10 +689,11 @@ export const AssessmentStandardsPage: React.FC = () => {
   ) => {
     const ag = db.assessment_groups.find((g) => g.id === std.assessment_group_id);
     const pos = db.positions.find((p) => p.id === std.position_id);
+    const empTypeLabel = (std.employment_status || '').trim();
     const targetFolderId = ag ? ag.id : '__orphaned__';
 
     return (
-      <tr key={std.id} className="hover:bg-slate-50/70">
+      <tr key={std.id} className="hover:bg-slate-50/70 align-top">
         <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
           {rowNumber}
         </td>
@@ -389,12 +710,27 @@ export const AssessmentStandardsPage: React.FC = () => {
             </button>
           </td>
         )}
-        <td className="px-4 py-3 font-medium text-slate-800">
+        <td className="px-4 py-3 whitespace-nowrap text-slate-700">
+          {empTypeLabel ? (
+            <span className="font-medium text-slate-800">{empTypeLabel}</span>
+          ) : (
+            <span className="text-slate-500">Semua Jenis</span>
+          )}
+        </td>
+        <td className="px-4 py-3 font-medium text-slate-800 whitespace-normal break-words">
           {pos ? formatPositionLabel(pos) : std.position_id}
         </td>
-        <td className="px-4 py-3 text-center font-mono tabular-nums">{std.year}</td>
-        <td className="px-4 py-3 text-slate-700">{std.mode}</td>
-        <td className="px-4 py-3 text-slate-600">
+        <td className="px-4 py-3 text-center">
+          {isAllYearsStandard(std) ? (
+            <span className="inline-block rounded-md border border-orange-200 bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700 whitespace-nowrap">
+              Semua Tahun
+            </span>
+          ) : (
+            <span className="font-mono tabular-nums text-slate-800">{std.year}</span>
+          )}
+        </td>
+        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{std.mode}</td>
+        <td className="min-w-[260px] px-4 py-3 text-slate-600 whitespace-normal break-words leading-relaxed">
           {std.mode === 'Batas Aman'
             ? `Nilai Batas Aman >= ${std.passing_score}`
             : std.intervals
@@ -420,8 +756,10 @@ export const AssessmentStandardsPage: React.FC = () => {
                     type: 'standard',
                     id: std.id,
                     label: `${ag?.name || std.assessment_group_id} · ${
-                      pos ? formatPositionLabel(pos) : std.position_id
-                    } (${std.year})`,
+                      empTypeLabel || 'Semua Jenis'
+                    } · ${pos ? formatPositionLabel(pos) : std.position_id} (${
+                      isAllYearsStandard(std) ? 'Semua Tahun' : std.year
+                    })`,
                   })
                 }
                 title="Hapus standar penilaian"
@@ -584,23 +922,32 @@ export const AssessmentStandardsPage: React.FC = () => {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[890px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold w-12 text-center">No</th>
-                      <th className="px-4 py-2.5 font-semibold">Posisi</th>
-                      <th className="px-4 py-2.5 font-semibold text-center">Tahun</th>
-                      <th className="px-4 py-2.5 font-semibold">Mode Standar</th>
-                      <th className="px-4 py-2.5 font-semibold">Detail Ketentuan</th>
+                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
+                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
+                        Jenis Karyawan
+                      </th>
+                      <th className="min-w-[155px] px-4 py-2.5 font-semibold">Posisi</th>
+                      <th className="min-w-[105px] px-4 py-2.5 font-semibold text-center whitespace-nowrap">
+                        Tahun
+                      </th>
+                      <th className="min-w-[125px] px-4 py-2.5 font-semibold whitespace-nowrap">
+                        Mode Standar
+                      </th>
+                      <th className="min-w-[260px] px-4 py-2.5 font-semibold">Detail Ketentuan</th>
                       {canEdit && (
-                        <th className="px-4 py-2.5 font-semibold text-right">Aksi</th>
+                        <th className="min-w-[95px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                          Aksi
+                        </th>
                       )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {folderTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow
-                        colSpan={canEdit ? 6 : 5}
+                        colSpan={canEdit ? 7 : 6}
                         onReset={folderTable.resetAll}
                       />
                     ) : (
@@ -759,24 +1106,33 @@ export const AssessmentStandardsPage: React.FC = () => {
               )}
 
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[1050px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold w-12 text-center">No</th>
-                      <th className="px-4 py-2.5 font-semibold">Kelompok</th>
-                      <th className="px-4 py-2.5 font-semibold">Posisi</th>
-                      <th className="px-4 py-2.5 font-semibold text-center">Tahun</th>
-                      <th className="px-4 py-2.5 font-semibold">Mode Standar</th>
-                      <th className="px-4 py-2.5 font-semibold">Detail Ketentuan</th>
+                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
+                      <th className="min-w-[160px] px-4 py-2.5 font-semibold">Kelompok</th>
+                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
+                        Jenis Karyawan
+                      </th>
+                      <th className="min-w-[155px] px-4 py-2.5 font-semibold">Posisi</th>
+                      <th className="min-w-[105px] px-4 py-2.5 font-semibold text-center whitespace-nowrap">
+                        Tahun
+                      </th>
+                      <th className="min-w-[125px] px-4 py-2.5 font-semibold whitespace-nowrap">
+                        Mode Standar
+                      </th>
+                      <th className="min-w-[260px] px-4 py-2.5 font-semibold">Detail Ketentuan</th>
                       {canEdit && (
-                        <th className="px-4 py-2.5 font-semibold text-right">Aksi</th>
+                        <th className="min-w-[95px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                          Aksi
+                        </th>
                       )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {globalTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow
-                        colSpan={canEdit ? 7 : 6}
+                        colSpan={canEdit ? 8 : 7}
                         onReset={globalTable.resetAll}
                       />
                     ) : (
@@ -861,12 +1217,18 @@ export const AssessmentStandardsPage: React.FC = () => {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         title={editingId ? 'Ubah Standar Penilaian' : 'Tambah Standar Penilaian'}
-        maxWidthClass="max-w-xl"
+        subtitle={
+          editingId
+            ? undefined
+            : 'Pilih Kelompok Penilaian dan Cakupan Periode Tahun 1x, lalu atur satu atau lebih standar posisi dan jenis karyawan di bawahnya.'
+        }
+        maxWidthClass={editingId ? 'max-w-2xl' : 'max-w-4xl'}
       >
         {formState && (
           <form onSubmit={handleSave} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="sm:col-span-2">
+            {/* Pengaturan Bersama (Pilih 1x) */}
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+              <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Kelompok Penilaian
                 </label>
@@ -878,7 +1240,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                       assessment_group_id: e.target.value,
                     })
                   }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
                 >
                   {db.assessment_groups.map((ag) => (
                     <option key={ag.id} value={ag.id}>
@@ -887,187 +1249,375 @@ export const AssessmentStandardsPage: React.FC = () => {
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Tahun
-                </label>
-                <input
-                  type="number"
-                  value={formState.year}
-                  onChange={(e) =>
-                    setFormState({ ...formState, year: Number(e.target.value) })
-                  }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-mono"
-                />
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Posisi
-                </label>
-                <select
-                  value={formState.position_id}
-                  onChange={(e) =>
-                    setFormState({ ...formState, position_id: e.target.value })
-                  }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                >
-                  {db.positions.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {formatPositionLabel(p)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Mode Standar
-                </label>
-                <select
-                  value={formState.mode}
-                  onChange={(e) =>
-                    setFormState({
-                      ...formState,
-                      mode: e.target.value as StandardMode,
-                    })
-                  }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                >
-                  <option value="Batas Aman">Batas Aman (Passing Grade Tunggal)</option>
-                  <option value="Matriks Interval">Matriks Interval</option>
-                </select>
-              </div>
-            </div>
-
-            {formState.mode === 'Batas Aman' ? (
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Nilai Batas Aman (Skala 0–100 atau 1–4)
-                </label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={formState.passing_score ?? 75}
-                  onChange={(e) =>
-                    setFormState({
-                      ...formState,
-                      passing_score: Number(e.target.value),
-                    })
-                  }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
-                />
-              </div>
-            ) : (
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700">
-                    Rentang Interval Skor
-                  </span>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Cakupan Periode Tahun
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      const restored =
+                        typeof formState.year === 'number' &&
+                        Number.isFinite(formState.year)
+                          ? formState.year
+                          : yearDraft;
                       setFormState({
                         ...formState,
-                        intervals: [
-                          ...formState.intervals,
-                          {
-                            id: newUuid(),
-                            min_score: 0,
-                            max_score: 100,
-                            label: 'Predikat Baru',
-                            is_passing: true,
-                          },
-                        ],
-                      })
-                    }
-                    className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-semibold"
+                        is_all_years: false,
+                        year: restored,
+                      });
+                    }}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      !formState.is_all_years
+                        ? 'border-orange-300 bg-white text-slate-900 shadow-xs'
+                        : 'border-slate-200 bg-transparent text-slate-600 hover:bg-white/70'
+                    }`}
                   >
-                    + Interval
+                    <p className="font-semibold">Berlaku per Tahun Tertentu</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Menentukan angka tahun spesifik (contoh: 2026) untuk semua baris di bawah.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (
+                        typeof formState.year === 'number' &&
+                        Number.isFinite(formState.year)
+                      ) {
+                        setYearDraft(formState.year);
+                      }
+                      setFormState({
+                        ...formState,
+                        is_all_years: true,
+                        year: null,
+                      });
+                    }}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      formState.is_all_years
+                        ? 'border-orange-300 bg-white text-slate-900 shadow-xs'
+                        : 'border-slate-200 bg-transparent text-slate-600 hover:bg-white/70'
+                    }`}
+                  >
+                    <p className="font-semibold">Berlaku untuk Semua Periode Tahun</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Standar permanen lintas tahun (mis. Training / Orientasi) tanpa perlu input ulang.
+                    </p>
                   </button>
                 </div>
-                {formState.intervals.map((inv, idx) => (
-                  <div
-                    key={inv.id}
-                    className="grid grid-cols-12 gap-2 items-center text-xs"
-                  >
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={inv.min_score}
-                      onChange={(e) => {
-                        const next = [...formState.intervals];
-                        next[idx] = { ...inv, min_score: Number(e.target.value) };
-                        setFormState({ ...formState, intervals: next });
-                      }}
-                      className="col-span-2 rounded border border-slate-200 px-2 py-1 font-mono"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={inv.max_score}
-                      onChange={(e) => {
-                        const next = [...formState.intervals];
-                        next[idx] = { ...inv, max_score: Number(e.target.value) };
-                        setFormState({ ...formState, intervals: next });
-                      }}
-                      className="col-span-2 rounded border border-slate-200 px-2 py-1 font-mono"
-                    />
-                    <input
-                      type="text"
-                      value={inv.label}
-                      onChange={(e) => {
-                        const next = [...formState.intervals];
-                        next[idx] = { ...inv, label: e.target.value };
-                        setFormState({ ...formState, intervals: next });
-                      }}
-                      className="col-span-5 rounded border border-slate-200 px-2 py-1"
-                    />
-                    <label className="col-span-2 flex items-center gap-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={inv.is_passing}
-                        onChange={(e) => {
-                          const next = [...formState.intervals];
-                          next[idx] = { ...inv, is_passing: e.target.checked };
-                          setFormState({ ...formState, intervals: next });
-                        }}
-                        className="accent-orange-600"
-                      />
-                      Lulus
+
+                {!formState.is_all_years ? (
+                  <div className="pt-1">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Tahun Berlaku *
                     </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDeleteTarget({
-                          type: 'interval',
-                          id: inv.id,
-                          label: `Interval ${inv.min_score}–${inv.max_score} (${inv.label})`,
-                        })
-                      }
-                      className="col-span-1 text-red-500 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <input
+                      type="number"
+                      min={2000}
+                      max={2100}
+                      required
+                      value={formState.year ?? yearDraft}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) setYearDraft(val);
+                        setFormState({
+                          ...formState,
+                          year: e.target.value === '' ? null : val,
+                        });
+                      }}
+                      className="w-full sm:w-40 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums"
+                    />
                   </div>
-                ))}
+                ) : (
+                  <p className="rounded-md border border-orange-200/80 bg-orange-50/70 px-3 py-2 text-[11px] text-orange-800">
+                    Berlaku untuk seluruh periode tahun penilaian. Jika ada standar Per Tahun Tertentu untuk tahun jadwal yang sama, standar tahun spesifik akan diprioritaskan.
+                  </p>
+                )}
               </div>
-            )}
+            </div>
+
+            {/* Daftar Baris Standar (Default 1 baris; tombol + Tambah Posisi/Standar di bawahnya) */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-800">
+                    {editingId
+                      ? 'Detail Standar Penilaian'
+                      : 'Daftar Standar per Jenis Karyawan & Posisi'}
+                  </h4>
+                  {!editingId && (
+                    <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                      {formState.items.length} baris standar akan disimpan untuk kelompok ini.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {formState.items.map((item, itemIdx) => {
+                  const empOptionsList = Array.from(
+                    new Set([
+                      ...employmentStatusOptions,
+                      ...(item.employment_status ? [item.employment_status] : []),
+                    ])
+                  );
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3"
+                    >
+                      {!editingId && (
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                          <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                            Standar #{itemIdx + 1}
+                          </span>
+                          {formState.items.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeDraftItem(item.id)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 cursor-pointer"
+                              title={`Hapus Standar #${itemIdx + 1}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Hapus Baris
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                        <div className="lg:col-span-3">
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Jenis Karyawan
+                          </label>
+                          <select
+                            value={item.employment_status}
+                            onChange={(e) =>
+                              updateDraftItem(item.id, {
+                                employment_status: e.target.value,
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
+                          >
+                            <option value="">Semua Jenis Karyawan</option>
+                            {empOptionsList.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="lg:col-span-4">
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Posisi *
+                          </label>
+                          <select
+                            value={item.position_id}
+                            onChange={(e) =>
+                              updateDraftItem(item.id, {
+                                position_id: e.target.value,
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
+                          >
+                            {db.positions.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {formatPositionLabel(p)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div
+                          className={
+                            item.mode === 'Batas Aman'
+                              ? 'lg:col-span-3'
+                              : 'lg:col-span-5'
+                          }
+                        >
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Mode Standar
+                          </label>
+                          <select
+                            value={item.mode}
+                            onChange={(e) =>
+                              updateDraftItem(item.id, {
+                                mode: e.target.value as StandardMode,
+                              })
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
+                          >
+                            <option value="Batas Aman">
+                              Batas Aman (Passing Grade Tunggal)
+                            </option>
+                            <option value="Matriks Interval">Matriks Interval</option>
+                          </select>
+                        </div>
+
+                        {item.mode === 'Batas Aman' && (
+                          <div className="lg:col-span-2">
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              Nilai Batas Aman
+                            </label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={item.passing_score}
+                              onChange={(e) =>
+                                updateDraftItem(item.id, {
+                                  passing_score: Number(e.target.value),
+                                })
+                              }
+                              title="Skala 0–100 atau 1–4"
+                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {item.mode === 'Matriks Interval' && (
+                        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-slate-700">
+                              Rentang Interval Skor
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateDraftItem(item.id, {
+                                  intervals: [
+                                    ...item.intervals,
+                                    {
+                                      id: newUuid(),
+                                      min_score: 0,
+                                      max_score: 100,
+                                      label: 'Predikat Baru',
+                                      is_passing: true,
+                                    },
+                                  ],
+                                })
+                              }
+                              className="rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              + Interval
+                            </button>
+                          </div>
+                          {item.intervals.map((inv, invIdx) => (
+                            <div
+                              key={inv.id}
+                              className="grid grid-cols-12 gap-2 items-center text-xs"
+                            >
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={inv.min_score}
+                                onChange={(e) => {
+                                  const next = [...item.intervals];
+                                  next[invIdx] = {
+                                    ...inv,
+                                    min_score: Number(e.target.value),
+                                  };
+                                  updateDraftItem(item.id, { intervals: next });
+                                }}
+                                className="col-span-2 rounded border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums"
+                              />
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={inv.max_score}
+                                onChange={(e) => {
+                                  const next = [...item.intervals];
+                                  next[invIdx] = {
+                                    ...inv,
+                                    max_score: Number(e.target.value),
+                                  };
+                                  updateDraftItem(item.id, { intervals: next });
+                                }}
+                                className="col-span-2 rounded border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums"
+                              />
+                              <input
+                                type="text"
+                                value={inv.label}
+                                onChange={(e) => {
+                                  const next = [...item.intervals];
+                                  next[invIdx] = { ...inv, label: e.target.value };
+                                  updateDraftItem(item.id, { intervals: next });
+                                }}
+                                className="col-span-5 rounded border border-slate-200 bg-white px-2 py-1"
+                              />
+                              <label className="col-span-2 flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={inv.is_passing}
+                                  onChange={(e) => {
+                                    const next = [...item.intervals];
+                                    next[invIdx] = {
+                                      ...inv,
+                                      is_passing: e.target.checked,
+                                    };
+                                    updateDraftItem(item.id, { intervals: next });
+                                  }}
+                                  className="accent-orange-600"
+                                />
+                                Lulus
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    type: 'interval',
+                                    id: inv.id,
+                                    itemId: item.id,
+                                    label: `Interval ${inv.min_score}–${inv.max_score} (${inv.label})`,
+                                  })
+                                }
+                                className="col-span-1 text-red-500 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {!editingId && (
+                <button
+                  type="button"
+                  onClick={handleAddDraftItem}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-orange-300 bg-orange-50/40 px-4 py-2.5 text-xs font-semibold text-orange-700 hover:bg-orange-50 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Standar Posisi / Jenis Karyawan
+                </button>
+              )}
+            </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
               >
-                Simpan Standar
+                {editingId
+                  ? 'Simpan Perubahan'
+                  : formState.items.length > 1
+                    ? `Simpan ${formState.items.length} Standar`
+                    : 'Simpan Standar'}
               </button>
             </div>
           </form>

@@ -199,7 +199,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Konfigurasi · Area',
           action_type: 'DELETE',
-          summary: `Menghapus Area ${formatAreaLabel(a)}`,
+          summary: `Menghapus Area ${formatAreaLabel(a)} (dipindah ke Data Terhapus)`,
           before_data: { code: a.code, name: a.name },
           target_ref: a.id,
           area_id: a.id,
@@ -243,7 +243,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Konfigurasi · Toko',
           action_type: 'DELETE',
-          summary: `Menghapus Toko ${formatStoreLabel(s)}`,
+          summary: `Menghapus Toko ${formatStoreLabel(s)} (dipindah ke Data Terhapus)`,
           before_data: { code: s.code, name: s.name },
           target_ref: s.id,
           store_id: s.id,
@@ -284,7 +284,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Konfigurasi · Posisi',
           action_type: 'DELETE',
-          summary: `Menghapus Posisi ${formatPositionLabel(p)}`,
+          summary: `Menghapus Posisi ${formatPositionLabel(p)} (dipindah ke Data Terhapus)`,
           before_data: { code: p.code, name: p.name },
           target_ref: p.id,
         })
@@ -318,7 +318,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Konfigurasi · Status Karyawan',
           action_type: 'DELETE',
-          summary: `Menghapus Status Karyawan "${es.name}"`,
+          summary: `Menghapus Status Karyawan "${es.name}" (dipindah ke Data Terhapus)`,
           before_data: { name: es.name },
           target_ref: es.id,
         })
@@ -387,7 +387,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Karyawan',
           action_type: 'DELETE',
-          summary: `Menghapus karyawan ${emp.name} (NIP ${emp.nip})`,
+          summary: `Menghapus karyawan ${emp.name} (NIP ${emp.nip}) (dipindah ke Data Terhapus)`,
           before_data: { nip: emp.nip, name: emp.name },
           target_ref: emp.nip,
           store_id: emp.store_id,
@@ -439,6 +439,54 @@ export function buildAutoAuditLogs(
     }
   }
 
+  // 6b. Employee Role Tracks (Riwayat Peran & Posisi)
+  logs.push(
+    ...diffCollection(
+      prev.employee_role_tracks || [],
+      next.employee_role_tracks || [],
+      (x) => x.id,
+      (tr) => {
+        const emp = next.employees.find((e) => e.nip === tr.employee_nip);
+        const pos = tr.position_id
+          ? next.positions.find((p) => p.id === tr.position_id)
+          : undefined;
+        return makeBaseEntry(actor, next, {
+          module_name: 'Karyawan · Track Record',
+          action_type: 'CREATE',
+          summary: `Menambah Track Record ${emp?.name || tr.employee_nip}: ${tr.employment_status}${pos ? ` (${formatPositionLabel(pos)})` : ''} mulai ${tr.start_date}`,
+          after_data: {
+            track_category: tr.track_category,
+            employment_status: tr.employment_status,
+            position: pos ? formatPositionLabel(pos) : '',
+            start_date: tr.start_date,
+            end_date: tr.end_date || 'Masih Berlangsung',
+          },
+          target_ref: tr.employee_nip,
+          store_id: tr.store_id || emp?.store_id,
+          area_id: emp?.area_id,
+        });
+      },
+      (oldTr, newTr) => {
+        const emp = next.employees.find((e) => e.nip === newTr.employee_nip);
+        const diff = summarizeChangedFields(
+          oldTr as unknown as Record<string, unknown>,
+          newTr as unknown as Record<string, unknown>
+        );
+        return makeBaseEntry(actor, next, {
+          module_name: 'Karyawan · Track Record',
+          action_type: 'UPDATE',
+          summary: `Memperbarui Track Record ${emp?.name || newTr.employee_nip} (${newTr.employment_status})`,
+          before_data: diff.beforeData,
+          after_data: diff.afterData,
+          target_ref: newTr.employee_nip,
+          store_id: newTr.store_id || emp?.store_id,
+          area_id: emp?.area_id,
+        });
+      },
+      () => null
+    )
+  );
+
   // 7. Presence Rubrics & Assessor Visibility Configs
   logs.push(
     ...diffCollection(
@@ -475,7 +523,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Konfigurasi · Nilai Presensi',
           action_type: 'DELETE',
-          summary: `Menghapus Rubrik Presensi "${r.name}"`,
+          summary: `Menghapus Rubrik Presensi "${r.name}" (dipindah ke Data Terhapus)`,
           before_data: {
             name: r.name,
             score: r.score,
@@ -533,7 +581,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Pilihan Jawaban',
           action_type: 'DELETE',
-          summary: `Menghapus Pilihan Jawaban "${o.description}"`,
+          summary: `Menghapus Pilihan Jawaban "${o.description}" (dipindah ke Data Terhapus)`,
           before_data: { description: o.description, score: o.score },
           target_ref: o.id,
         })
@@ -566,7 +614,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Kelompok Pertanyaan',
           action_type: 'DELETE',
-          summary: `Menghapus Kelompok Pertanyaan "${qg.name}"`,
+          summary: `Menghapus Kelompok Pertanyaan "${qg.name}" (dipindah ke Data Terhapus)`,
           before_data: { name: qg.name },
           target_ref: qg.id,
         })
@@ -607,7 +655,7 @@ export function buildAutoAuditLogs(
         return makeBaseEntry(actor, prev, {
           module_name: 'Pertanyaan',
           action_type: 'DELETE',
-          summary: `Menghapus Pertanyaan "${plainTitle}"`,
+          summary: `Menghapus Pertanyaan "${plainTitle}" (dipindah ke Data Terhapus)`,
           before_data: { title: plainTitle, type: q.type },
           target_ref: q.id,
         });
@@ -642,7 +690,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Kelompok Penilaian',
           action_type: 'DELETE',
-          summary: `Menghapus Kelompok Penilaian "${ag.name}"`,
+          summary: `Menghapus Kelompok Penilaian "${ag.name}" (dipindah ke Data Terhapus)`,
           before_data: { name: ag.name },
           target_ref: ag.id,
         })
@@ -654,36 +702,63 @@ export function buildAutoAuditLogs(
       prev.assessment_standards,
       next.assessment_standards,
       (x) => x.id,
-      (st) =>
-        makeBaseEntry(actor, next, {
+      (st) => {
+        const scopeText =
+          st.is_all_years || st.year == null ? 'Semua Tahun' : `Tahun ${st.year}`;
+        const empTypeText =
+          (st.employment_status || '').trim() || 'Semua Jenis Karyawan';
+        return makeBaseEntry(actor, next, {
           module_name: 'Standar Penilaian',
           action_type: 'CREATE',
-          summary: `Menambahkan Standar Penilaian Tahun ${st.year} (${st.mode})`,
-          after_data: { year: st.year, mode: st.mode, passing_score: st.passing_score },
+          summary: `Menambahkan Standar Penilaian ${empTypeText} · ${scopeText} (${st.mode})`,
+          after_data: {
+            employment_status: empTypeText,
+            year: st.year,
+            is_all_years: Boolean(st.is_all_years || st.year == null),
+            mode: st.mode,
+            passing_score: st.passing_score,
+          },
           target_ref: st.id,
-        }),
+        });
+      },
       (oldSt, newSt) => {
         const diff = summarizeChangedFields(
           oldSt as unknown as Record<string, unknown>,
           newSt as unknown as Record<string, unknown>
         );
+        const scopeText =
+          newSt.is_all_years || newSt.year == null
+            ? 'Semua Tahun'
+            : `Tahun ${newSt.year}`;
+        const empTypeText =
+          (newSt.employment_status || '').trim() || 'Semua Jenis Karyawan';
         return makeBaseEntry(actor, next, {
           module_name: 'Standar Penilaian',
           action_type: 'UPDATE',
-          summary: `Mengubah Standar Penilaian Tahun ${newSt.year}`,
+          summary: `Mengubah Standar Penilaian ${empTypeText} · ${scopeText}`,
           before_data: diff.beforeData,
           after_data: diff.afterData,
           target_ref: newSt.id,
         });
       },
-      (st) =>
-        makeBaseEntry(actor, prev, {
+      (st) => {
+        const scopeText =
+          st.is_all_years || st.year == null ? 'Semua Tahun' : `Tahun ${st.year}`;
+        const empTypeText =
+          (st.employment_status || '').trim() || 'Semua Jenis Karyawan';
+        return makeBaseEntry(actor, prev, {
           module_name: 'Standar Penilaian',
           action_type: 'DELETE',
-          summary: `Menghapus Standar Penilaian Tahun ${st.year}`,
-          before_data: { year: st.year, mode: st.mode },
+          summary: `Menghapus Standar Penilaian ${empTypeText} · ${scopeText} (dipindah ke Data Terhapus)`,
+          before_data: {
+            employment_status: empTypeText,
+            year: st.year,
+            is_all_years: Boolean(st.is_all_years || st.year == null),
+            mode: st.mode,
+          },
           target_ref: st.id,
-        })
+        });
+      }
     )
   );
 
@@ -723,7 +798,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Penilaian',
           action_type: 'DELETE',
-          summary: `Menghapus instrumen Penilaian "${a.name}"`,
+          summary: `Menghapus instrumen Penilaian "${a.name}" (dipindah ke Data Terhapus)`,
           before_data: { initial: a.initial, name: a.name },
           target_ref: a.id,
         })
@@ -761,7 +836,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Grup Asesment',
           action_type: 'DELETE',
-          summary: `Menghapus Grup Asesment "${ga.name}"`,
+          summary: `Menghapus Grup Asesment "${ga.name}" (dipindah ke Data Terhapus)`,
           before_data: { name: ga.name },
           target_ref: ga.id,
         })
@@ -815,7 +890,7 @@ export function buildAutoAuditLogs(
         makeBaseEntry(actor, prev, {
           module_name: 'Penilaian Terjadwal',
           action_type: 'DELETE',
-          summary: `Menghapus jadwal periode ${sch.period_label}`,
+          summary: `Menghapus jadwal periode ${sch.period_label} (dipindah ke Data Terhapus)`,
           before_data: { period_label: sch.period_label },
           target_ref: sch.id,
           store_id: sch.target_store_id || sch.mass_assessor_store_id,
@@ -961,6 +1036,26 @@ export function buildAutoAuditLogs(
       () => null
     )
   );
+
+  // 15. Newly Trashed Sub-Items (staged sub-item deletions inside builders)
+  const prevTrashIds = new Set((prev.deleted_records || []).map((d) => d.id));
+  for (const d of next.deleted_records || []) {
+    if (!prevTrashIds.has(d.id) && d.record_scope === 'sub_item') {
+      logs.push(
+        makeBaseEntry(actor, next, {
+          module_name: d.module_name,
+          action_type: 'DELETE',
+          summary: `Menghapus sub-item "${d.item_label}"${
+            d.parent_label ? ` pada ${d.parent_label}` : ''
+          } (dipindah ke Data Terhapus)`,
+          before_data: d.payload,
+          target_ref: d.entity_key,
+          store_id: d.store_id,
+          area_id: d.area_id,
+        })
+      );
+    }
+  }
 
   return logs;
 }

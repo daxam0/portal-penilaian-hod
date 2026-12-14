@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarPlus,
   CheckCircle2,
@@ -22,10 +22,12 @@ import {
   formatPositionLabel,
   formatStoreLabel,
   getEmploymentStatusOptions,
+  hasActiveParallelRole,
 } from '../utils/formatters';
 import type {
   AssessmentAssignment,
   AssessmentQuestionAnswer,
+  Employee,
   EmploymentStatus,
   MonthlyMonitoringResult,
   ScheduledAssessment,
@@ -34,12 +36,14 @@ import {
   canUserViewAssessorNames,
   getRubricScale,
   getVisibleStoreIdsForUser,
+  matchEmployeeRolePair,
   normalizePresenceScore,
   pickRandomAssessors,
   resolveAssignedQuestions,
   scoreAssignment,
 } from '../utils/scoringEngine';
 import { exportSchedulesToExcel } from '../utils/excelExport';
+import { softDeleteMainEntity } from '../utils/trashVault';
 import { stripHtmlToPlainText } from '../utils/richText';
 import { RichTextContent } from '../components/RichText';
 import {
@@ -60,13 +64,36 @@ import {
 
 type SubTab = 'schedules' | 'my-tasks' | 'refresh-monitoring';
 
+const SCHEDULED_TAB_KEY = 'portal_penilaian_tab_scheduled';
+
 export const ScheduledAssessmentsPage: React.FC = () => {
   const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
-  const [subTab, setSubTab] = useState<SubTab>(
-    currentUser?.role === 'User' ? 'my-tasks' : 'schedules'
-  );
+  const [subTab, setSubTab] = useState<SubTab>(() => {
+    if (currentUser?.role === 'User') return 'my-tasks';
+    try {
+      const saved = window.localStorage.getItem(SCHEDULED_TAB_KEY);
+      if (
+        saved === 'schedules' ||
+        saved === 'my-tasks' ||
+        saved === 'refresh-monitoring'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'schedules';
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SCHEDULED_TAB_KEY, subTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [subTab]);
   const [createOpen, setCreateOpen] = useState(false);
 
   // Schedule Form State
@@ -93,6 +120,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   const [selfStatusFilter, setSelfStatusFilter] = useState<string>('ALL');
   const [selfStoreFilter, setSelfStoreFilter] = useState<string>('ALL');
   const [selfPositionFilter, setSelfPositionFilter] = useState<string>('ALL');
+  const [targetRoleContext, setTargetRoleContext] = useState<'official' | 'parallel'>('official');
   const [deleteScheduleTarget, setDeleteScheduleTarget] =
     useState<ScheduledAssessment | null>(null);
 
@@ -303,6 +331,73 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     (a) => a.id === (selectedAssessmentId || availableAssessments[0]?.id)
   );
 
+  const detectDefaultTargetContext = (
+    emp?: Employee,
+    asm?: typeof activeAssessmentObj
+  ): 'official' | 'parallel' => {
+    if (!emp || !hasActiveParallelRole(emp)) return 'official';
+    if (!asm) return 'official';
+    const parallelTypeLower = (emp.parallel_role_type || '').trim().toLowerCase();
+    const ag = db.assessment_groups.find((g) => g.id === asm.assessment_group_id);
+    const hay = `${asm.name} ${ag?.name || ''}`.toLowerCase();
+    if (parallelTypeLower && hay.includes(parallelTypeLower)) {
+      return 'parallel';
+    }
+    const blockPosIds = new Set(
+      asm.question_blocks.flatMap((b) =>
+        b.position_ids?.length ? b.position_ids : b.position_id ? [b.position_id] : []
+      )
+    );
+    if (
+      blockPosIds.size > 0 &&
+      emp.parallel_position_id &&
+      blockPosIds.has(emp.parallel_position_id) &&
+      !blockPosIds.has(emp.position_id)
+    ) {
+      return 'parallel';
+    }
+    return 'official';
+  };
+
+  const selectedTargetEmpObj = db.employees.find((e) => e.nip === targetEmployeeNip);
+  const selectedTargetHasParallel = hasActiveParallelRole(selectedTargetEmpObj);
+
+  const renderTargetContextSelector = () => {
+    if (!selectedTargetEmpObj || !selectedTargetHasParallel) return null;
+    const officialPos = db.positions.find((p) => p.id === selectedTargetEmpObj.position_id);
+    const parallelPos = db.positions.find(
+      (p) => p.id === selectedTargetEmpObj.parallel_position_id
+    );
+    return (
+      <div className="rounded-lg border border-orange-200 bg-orange-50/50 p-3 space-y-1.5">
+        <label className="block text-xs font-semibold text-slate-800">
+          Konteks Penilaian Target (Karyawan dengan Peran Paralel)
+        </label>
+        <select
+          value={targetRoleContext}
+          onChange={(e) =>
+            setTargetRoleContext(e.target.value as 'official' | 'parallel')
+          }
+          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
+        >
+          <option value="official">
+            Peran Resmi: {selectedTargetEmpObj.employment_status} ·{' '}
+            {officialPos ? formatPositionLabel(officialPos) : selectedTargetEmpObj.position_id}
+          </option>
+          <option value="parallel">
+            Peran Paralel: {selectedTargetEmpObj.parallel_role_type} ·{' '}
+            {parallelPos
+              ? formatPositionLabel(parallelPos)
+              : selectedTargetEmpObj.parallel_position_id}
+          </option>
+        </select>
+        <p className="text-[11px] text-slate-600">
+          Menentukan butir soal posisi, pencocokan Standar Penilaian, serta tampilan konteks di Dashboard &amp; Grup Asesment.
+        </p>
+      </div>
+    );
+  };
+
   const openCreateModal = () => {
     const firstAsm = availableAssessments[0];
     if (!firstAsm) {
@@ -331,6 +426,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
       );
     setTargetEmployeeNip(firstUser?.nip || '');
+    setTargetRoleContext(detectDefaultTargetContext(firstUser, firstAsm));
     setTargetStatus(getEmploymentStatusOptions(db)[0] || '');
     setSelectedAssessorNips([]);
     setSelfTargetMode('individual');
@@ -354,27 +450,61 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       : undefined;
 
     let resolvedSelfSingleNip: string | undefined;
+    let resolvedSingleTargetStatus: EmploymentStatus | undefined;
+    let resolvedSingleTargetPosId: string | undefined;
+
+    const resolveSingleContext = (emp: Employee) => {
+      if (targetRoleContext === 'parallel' && hasActiveParallelRole(emp)) {
+        return {
+          positionId: emp.parallel_position_id!,
+          status: emp.parallel_role_type as EmploymentStatus,
+        };
+      }
+      return {
+        positionId: emp.position_id,
+        status: emp.employment_status,
+      };
+    };
 
     if (mode === 'Self Asesment') {
-      const selfTargets =
-        selfTargetMode === 'individual'
-          ? db.employees.filter(
-              (em) =>
-                em.is_active &&
-                em.nip === targetEmployeeNip &&
-                (!visibleStoreIds || visibleStoreIds.includes(em.store_id))
-            )
-          : db.employees.filter(
-              (em) =>
-                em.is_active &&
-                (!visibleStoreIds || visibleStoreIds.includes(em.store_id)) &&
-                (selfStatusFilter === 'ALL' ||
-                  em.employment_status === selfStatusFilter) &&
-                (selfStoreFilter === 'ALL' || em.store_id === selfStoreFilter) &&
-                (selfPositionFilter === 'ALL' || em.position_id === selfPositionFilter)
-            );
+      const selfMatchedEntries: {
+        emp: Employee;
+        positionId: string;
+        status: EmploymentStatus;
+      }[] = [];
 
-      if (selfTargets.length === 0) {
+      if (selfTargetMode === 'individual') {
+        const emp = db.employees.find(
+          (em) =>
+            em.is_active &&
+            em.nip === targetEmployeeNip &&
+            (!visibleStoreIds || visibleStoreIds.includes(em.store_id))
+        );
+        if (emp) {
+          const ctx = resolveSingleContext(emp);
+          selfMatchedEntries.push({ emp, ...ctx });
+        }
+      } else {
+        for (const em of db.employees) {
+          if (!em.is_active) continue;
+          if (visibleStoreIds && !visibleStoreIds.includes(em.store_id)) continue;
+          if (selfStoreFilter !== 'ALL' && em.store_id !== selfStoreFilter) continue;
+          const matchedPair = matchEmployeeRolePair(
+            em,
+            selfStatusFilter === 'ALL' ? undefined : selfStatusFilter,
+            selfPositionFilter === 'ALL' ? undefined : selfPositionFilter
+          );
+          if (matchedPair) {
+            selfMatchedEntries.push({
+              emp: em,
+              positionId: matchedPair.position_id,
+              status: matchedPair.status,
+            });
+          }
+        }
+      }
+
+      if (selfMatchedEntries.length === 0) {
         showToast(
           'Peserta Tidak Ditemukan',
           'Pilih minimal 1 karyawan aktif untuk menerima tugas Self Asesment.',
@@ -383,26 +513,29 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         return;
       }
 
-      if (selfTargets.length === 1) {
-        resolvedSelfSingleNip = selfTargets[0].nip;
+      if (selfMatchedEntries.length === 1) {
+        resolvedSelfSingleNip = selfMatchedEntries[0].emp.nip;
+        resolvedSingleTargetStatus = selfMatchedEntries[0].status;
+        resolvedSingleTargetPosId = selfMatchedEntries[0].positionId;
       }
 
-      for (const targetEmp of selfTargets) {
+      for (const item of selfMatchedEntries) {
         generatedAssignments.push({
           id: newUuid(),
           scheduled_assessment_id: newScheduleId,
           assessment_id: activeAssessmentObj.id,
-          target_employee_nip: targetEmp.nip,
-          assessor_nip: targetEmp.nip,
+          target_employee_nip: item.emp.nip,
+          assessor_nip: item.emp.nip,
           assigned_question_ids: resolveAssignedQuestions(
             activeAssessmentObj,
-            targetEmp.position_id,
+            item.positionId,
             db.questions
           ),
           status: 'pending',
           answers: [],
-          target_position_id_snapshot: targetEmp.position_id,
-          target_store_id_snapshot: targetEmp.store_id,
+          target_position_id_snapshot: item.positionId,
+          target_store_id_snapshot: item.emp.store_id,
+          target_employment_status_snapshot: item.status,
         });
       }
     } else if (mode === 'Penilai Spesifik') {
@@ -428,6 +561,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         );
         return;
       }
+      const ctx = resolveSingleContext(targetEmp);
+      resolvedSingleTargetStatus = ctx.status;
+      resolvedSingleTargetPosId = ctx.positionId;
+
       for (const assessorNip of activeAssessorNips) {
         generatedAssignments.push({
           id: newUuid(),
@@ -437,13 +574,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           assessor_nip: assessorNip,
           assigned_question_ids: resolveAssignedQuestions(
             activeAssessmentObj,
-            targetEmp?.position_id || '',
+            ctx.positionId,
             db.questions
           ),
           status: 'pending',
           answers: [],
-          target_position_id_snapshot: targetEmp.position_id,
+          target_position_id_snapshot: ctx.positionId,
           target_store_id_snapshot: targetEmp.store_id,
+          target_employment_status_snapshot: ctx.status,
         });
       }
     } else if (mode === 'Penilai Random sesuai Komposisi') {
@@ -455,13 +593,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         );
         return;
       }
-      const targets = db.employees.filter(
-        (em) =>
-          em.is_active &&
-          em.employment_status === targetStatus &&
-          em.store_id === targetStoreId &&
-          em.position_id === targetPositionId
-      );
+      const targets = db.employees.filter((em) => {
+        if (!em.is_active || em.store_id !== targetStoreId) return false;
+        return Boolean(matchEmployeeRolePair(em, targetStatus, targetPositionId));
+      });
       if (targets.length === 0) {
         showToast(
           'Target Tidak Ditemukan',
@@ -473,9 +608,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       for (const targetEmp of targets) {
         const picked = pickRandomAssessors(
           targetEmp,
-          { target_store_id: targetStoreId },
+          { target_store_id: targetStoreId, target_position_id: targetPositionId },
           activeAssessmentObj,
-          db
+          db,
+          targetPositionId
         );
         for (const assessor of picked) {
           generatedAssignments.push({
@@ -486,13 +622,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             assessor_nip: assessor.nip,
             assigned_question_ids: resolveAssignedQuestions(
               activeAssessmentObj,
-              targetEmp.position_id,
+              targetPositionId,
               db.questions
             ),
             status: 'pending',
             answers: [],
-            target_position_id_snapshot: targetEmp.position_id,
+            target_position_id_snapshot: targetPositionId,
             target_store_id_snapshot: targetEmp.store_id,
+            target_employment_status_snapshot: targetStatus,
           });
         }
       }
@@ -508,6 +645,9 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         );
         return;
       }
+      const ctx = resolveSingleContext(targetEmp);
+      resolvedSingleTargetStatus = ctx.status;
+      resolvedSingleTargetPosId = ctx.positionId;
       const massAssessors = db.employees.filter(
         (em) =>
           em.is_active &&
@@ -523,13 +663,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           assessor_nip: assessor.nip,
           assigned_question_ids: resolveAssignedQuestions(
             activeAssessmentObj,
-            targetEmp?.position_id || '',
+            ctx.positionId,
             db.questions
           ),
           status: 'pending',
           answers: [],
-          target_position_id_snapshot: targetEmp.position_id,
+          target_position_id_snapshot: ctx.positionId,
           target_store_id_snapshot: targetEmp.store_id,
+          target_employment_status_snapshot: ctx.status,
         });
       }
     }
@@ -552,11 +693,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       target_employment_status:
         mode === 'Penilai Random sesuai Komposisi'
           ? targetStatus
-          : mode === 'Self Asesment' &&
-              selfTargetMode === 'bulk' &&
-              selfStatusFilter !== 'ALL'
-            ? (selfStatusFilter as EmploymentStatus)
-            : undefined,
+          : mode === 'Penilai Spesifik' || mode === 'Penilai Massal per Penempatan'
+            ? resolvedSingleTargetStatus
+            : mode === 'Self Asesment' && selfTargetMode === 'individual'
+              ? resolvedSingleTargetStatus
+              : mode === 'Self Asesment' &&
+                  selfTargetMode === 'bulk' &&
+                  selfStatusFilter !== 'ALL'
+                ? (selfStatusFilter as EmploymentStatus)
+                : undefined,
       target_store_id:
         mode === 'Penilai Random sesuai Komposisi'
           ? targetStoreId
@@ -568,11 +713,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       target_position_id:
         mode === 'Penilai Random sesuai Komposisi'
           ? targetPositionId
-          : mode === 'Self Asesment' &&
-              selfTargetMode === 'bulk' &&
-              selfPositionFilter !== 'ALL'
-            ? selfPositionFilter
-            : undefined,
+          : mode === 'Penilai Spesifik' || mode === 'Penilai Massal per Penempatan'
+            ? resolvedSingleTargetPosId
+            : mode === 'Self Asesment' && selfTargetMode === 'individual'
+              ? resolvedSingleTargetPosId
+              : mode === 'Self Asesment' &&
+                  selfTargetMode === 'bulk' &&
+                  selfPositionFilter !== 'ALL'
+                ? selfPositionFilter
+                : undefined,
       include_presence:
         mode === 'Penilai Random sesuai Komposisi' || mode === 'Self Asesment'
           ? includePresence
@@ -608,22 +757,13 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   const handleConfirmDeleteSchedule = () => {
     if (!deleteScheduleTarget) return;
     const targetId = deleteScheduleTarget.id;
-    mutateDb((prev) => ({
-      ...prev,
-      scheduled_assessments: prev.scheduled_assessments.filter(
-        (s) => s.id !== targetId
-      ),
-      assessment_assignments: prev.assessment_assignments.filter(
-        (a) => a.scheduled_assessment_id !== targetId
-      ),
-      store_presence_entries: prev.store_presence_entries.filter(
-        (p) => p.scheduled_assessment_id !== targetId
-      ),
-    }));
+    mutateDb((prev) =>
+      softDeleteMainEntity(prev, 'scheduled_assessment', targetId, currentUser)
+    );
     setDeleteScheduleTarget(null);
     showToast(
-      'Jadwal Dihapus',
-      'Jadwal penilaian dan daftar penugasan terkait telah dihapus.',
+      'Dipindahkan ke Data Terhapus',
+      'Jadwal penilaian beserta penugasan & presensi terkait dipindah ke Data Terhapus dan dapat di-Restore.',
       'info'
     );
   };
@@ -802,6 +942,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 a.target_position_id_snapshot || targetEmp?.position_id || '',
               target_store_id_snapshot:
                 a.target_store_id_snapshot || targetEmp?.store_id || '',
+              target_employment_status_snapshot:
+                a.target_employment_status_snapshot ||
+                targetEmp?.employment_status ||
+                '',
             }
           : a
       ),
@@ -938,6 +1082,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   a.target_position_id_snapshot || targetEmp?.position_id || '',
                 target_store_id_snapshot:
                   a.target_store_id_snapshot || targetEmp?.store_id || '',
+                target_employment_status_snapshot:
+                  a.target_employment_status_snapshot ||
+                  targetEmp?.employment_status ||
+                  '',
               }
             : a
         ),
@@ -1140,16 +1288,28 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 onResetFilters={schedulesTable.resetFilters}
               />
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[1080px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-3 font-semibold">Instrumen &amp; Periode</th>
-                      <th className="px-4 py-3 font-semibold">Mode Penjadwalan</th>
-                      <th className="px-4 py-3 font-semibold">Target &amp; Toko</th>
-                      <th className="px-4 py-3 font-semibold">Rentang Tanggal</th>
-                      <th className="px-4 py-3 font-semibold text-right">Progres Tugas</th>
-                      <th className="px-4 py-3 font-semibold text-right">Presensi</th>
-                      <th className="px-4 py-3 font-semibold text-right">Matriks Penilai</th>
+                      <th className="min-w-[230px] px-4 py-3 font-semibold">
+                        Instrumen &amp; Periode
+                      </th>
+                      <th className="min-w-[130px] px-4 py-3 font-semibold whitespace-nowrap">
+                        Mode Penjadwalan
+                      </th>
+                      <th className="min-w-[240px] px-4 py-3 font-semibold">Target &amp; Toko</th>
+                      <th className="min-w-[165px] px-4 py-3 font-semibold whitespace-nowrap">
+                        Rentang Tanggal
+                      </th>
+                      <th className="min-w-[110px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                        Progres Tugas
+                      </th>
+                      <th className="min-w-[95px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                        Presensi
+                      </th>
+                      <th className="min-w-[115px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                        Matriks Penilai
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1526,6 +1686,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   setSelectedAssessmentId(nextId);
                   setStageLabel(nextAsm?.stage_options?.[0] || '');
                   setSelectedAssessorNips([]);
+                  const targetEmp = db.employees.find(
+                    (em) => em.nip === targetEmployeeNip
+                  );
+                  setTargetRoleContext(
+                    detectDefaultTargetContext(targetEmp, nextAsm)
+                  );
                 }}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
                 required
@@ -1617,7 +1783,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 </label>
                 <select
                   value={targetEmployeeNip}
-                  onChange={(e) => setTargetEmployeeNip(e.target.value)}
+                  onChange={(e) => {
+                    const nip = e.target.value;
+                    setTargetEmployeeNip(nip);
+                    const nextEmp = db.employees.find((em) => em.nip === nip);
+                    setTargetRoleContext(
+                      detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                    );
+                  }}
                   className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
                   required
                 >
@@ -1639,6 +1812,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   })()}
                 </select>
               </div>
+              {renderTargetContextSelector()}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Pilih Penilai ({selectedAssessorNips.length}/
@@ -1799,7 +1973,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   </label>
                   <select
                     value={targetEmployeeNip}
-                    onChange={(e) => setTargetEmployeeNip(e.target.value)}
+                    onChange={(e) => {
+                      const nip = e.target.value;
+                      setTargetEmployeeNip(nip);
+                      const nextEmp = db.employees.find((em) => em.nip === nip);
+                      setTargetRoleContext(
+                        detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                      );
+                    }}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
                   >
                     {(() => {
@@ -1841,6 +2022,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   </select>
                 </div>
               </div>
+              {renderTargetContextSelector()}
               <p className="text-[11px] text-slate-500">
                 Seluruh karyawan aktif di toko terpilih (selain karyawan target) akan otomatis ditugaskan sebagai penilai.
               </p>
@@ -1881,33 +2063,43 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               </div>
 
               {selfTargetMode === 'individual' ? (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Peserta Self Asesment
-                  </label>
-                  <select
-                    value={targetEmployeeNip}
-                    onChange={(e) => setTargetEmployeeNip(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                    required
-                  >
-                    {(() => {
-                      const activeTargets = db.employees.filter(
-                        (e) =>
-                          e.is_active &&
-                          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
-                      );
-                      if (activeTargets.length === 0) {
-                        return <option value="">-- Tidak ada karyawan aktif --</option>;
-                      }
-                      return activeTargets.map((e) => (
-                        <option key={e.nip} value={e.nip}>
-                          {e.name}
-                          {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} (NIP {e.nip})
-                        </option>
-                      ));
-                    })()}
-                  </select>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Peserta Self Asesment
+                    </label>
+                    <select
+                      value={targetEmployeeNip}
+                      onChange={(e) => {
+                        const nip = e.target.value;
+                        setTargetEmployeeNip(nip);
+                        const nextEmp = db.employees.find((em) => em.nip === nip);
+                        setTargetRoleContext(
+                          detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                        );
+                      }}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                      required
+                    >
+                      {(() => {
+                        const activeTargets = db.employees.filter(
+                          (e) =>
+                            e.is_active &&
+                            (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
+                        );
+                        if (activeTargets.length === 0) {
+                          return <option value="">-- Tidak ada karyawan aktif --</option>;
+                        }
+                        return activeTargets.map((e) => (
+                          <option key={e.nip} value={e.nip}>
+                            {e.name}
+                            {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} (NIP {e.nip})
+                          </option>
+                        ));
+                      })()}
+                    </select>
+                  </div>
+                  {renderTargetContextSelector()}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -1970,16 +2162,22 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   </div>
                   <p className="text-[11px] font-medium text-orange-800">
                     {(() => {
-                      const matchedCount = db.employees.filter(
-                        (em) =>
-                          em.is_active &&
-                          (!visibleStoreIds || visibleStoreIds.includes(em.store_id)) &&
-                          (selfStatusFilter === 'ALL' ||
-                            em.employment_status === selfStatusFilter) &&
-                          (selfStoreFilter === 'ALL' || em.store_id === selfStoreFilter) &&
-                          (selfPositionFilter === 'ALL' ||
-                            em.position_id === selfPositionFilter)
-                      ).length;
+                      const matchedCount = db.employees.filter((em) => {
+                        if (!em.is_active) return false;
+                        if (visibleStoreIds && !visibleStoreIds.includes(em.store_id)) {
+                          return false;
+                        }
+                        if (selfStoreFilter !== 'ALL' && em.store_id !== selfStoreFilter) {
+                          return false;
+                        }
+                        return Boolean(
+                          matchEmployeeRolePair(
+                            em,
+                            selfStatusFilter === 'ALL' ? undefined : selfStatusFilter,
+                            selfPositionFilter === 'ALL' ? undefined : selfPositionFilter
+                          )
+                        );
+                      }).length;
                       return `${matchedCount} karyawan aktif cocok dengan filter ini dan akan menerima tugas di tab Tugas Penilaian Saya.`;
                     })()}
                   </p>
@@ -2752,13 +2950,13 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                         </div>
 
                         <div className="overflow-x-auto">
-                          <table className="w-full border-collapse text-left text-xs">
+                          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
                             <thead className="border-b border-slate-200 bg-slate-50/60 text-slate-600">
                               <tr>
-                                <th className="sticky left-0 z-10 bg-slate-50 px-3.5 py-2.5 font-semibold whitespace-nowrap border-r border-slate-200">
+                                <th className="min-w-[190px] bg-slate-50 px-3.5 py-2.5 font-semibold whitespace-nowrap border-r border-slate-200">
                                   Nama Karyawan
                                 </th>
-                                <th className="px-3 py-2.5 font-semibold text-center whitespace-nowrap border-r border-slate-200">
+                                <th className="min-w-[80px] px-3 py-2.5 font-semibold text-center whitespace-nowrap border-r border-slate-200">
                                   Aktual
                                 </th>
                                 {slotColumns.map((colIdx) => (
@@ -2779,7 +2977,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
 
                                 return (
                                   <tr key={row.targetNip} className="hover:bg-slate-50/50">
-                                    <td className="sticky left-0 z-10 bg-white px-3.5 py-2.5 border-r border-slate-200 min-w-[180px]">
+                                    <td className="bg-white px-3.5 py-2.5 border-r border-slate-200 min-w-[190px]">
                                       <p className="font-semibold text-slate-900 leading-snug">
                                         {displayEmpName}
                                       </p>
@@ -3250,7 +3448,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               } · ${deleteScheduleTarget.period_label}`
             : undefined
         }
-        description="Seluruh tugas penilai dan catatan presensi yang terhubung pada jadwal ini akan ikut terhapus."
+        description="Jadwal penilaian beserta seluruh tugas penilai dan catatan presensi yang terhubung akan dipindahkan ke Data Terhapus (Riwayat Perubahan) dan dapat dipulihkan oleh SuperAdmin."
       />
     </div>
   );

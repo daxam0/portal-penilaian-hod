@@ -3,6 +3,7 @@ import { Edit2, ListChecks, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
+import { softDeleteMainEntity } from '../utils/trashVault';
 import type { QuestionGroup } from '../types';
 import {
   Card,
@@ -20,7 +21,7 @@ import {
 } from '../components/TableControls';
 
 export const QuestionGroupsPage: React.FC = () => {
-  const { db, mutateDb } = useApp();
+  const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -113,11 +114,14 @@ export const QuestionGroupsPage: React.FC = () => {
 
   const handleConfirmDelete = () => {
     if (!deleteTarget) return;
-    mutateDb((prev) => ({
-      ...prev,
-      question_groups: prev.question_groups.filter((qg) => qg.id !== deleteTarget.id),
-    }));
-    showToast('Dihapus', `Kelompok Pertanyaan "${deleteTarget.name}" telah dihapus.`, 'info');
+    const targetId = deleteTarget.id;
+    const targetName = deleteTarget.name;
+    mutateDb((prev) => softDeleteMainEntity(prev, 'question_group', targetId, currentUser));
+    showToast(
+      'Dipindahkan ke Data Terhapus',
+      `Kelompok Pertanyaan "${targetName}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
+      'info'
+    );
   };
 
   return (
@@ -157,13 +161,15 @@ export const QuestionGroupsPage: React.FC = () => {
             onResetFilters={table.resetFilters}
           />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[720px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Nama Grup Soal</th>
-                  <th className="px-4 py-3 font-semibold">Catatan</th>
-                  <th className="px-4 py-3 font-semibold">Mode Leveling</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[240px] px-4 py-3 font-semibold">Nama Grup Soal</th>
+                  <th className="min-w-[190px] w-[28%] px-4 py-3 font-semibold">Catatan</th>
+                  <th className="min-w-[180px] w-48 px-4 py-3 font-semibold">Mode Leveling</th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -171,10 +177,14 @@ export const QuestionGroupsPage: React.FC = () => {
                   <EmptyTableRow colSpan={4} onReset={table.resetAll} />
                 ) : (
                   table.paginatedItems.map((qg) => (
-                    <tr key={qg.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">{qg.name}</td>
-                      <td className="px-4 py-3 text-slate-600">{qg.notes}</td>
-                      <td className="px-4 py-3 text-slate-700">
+                    <tr key={qg.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
+                        {qg.name}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 break-words">
+                        {qg.notes}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700 break-words">
                         {qg.is_leveled ? 'Berlevel (Mudah/Sedang/Susah)' : 'Tanpa Level'}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">

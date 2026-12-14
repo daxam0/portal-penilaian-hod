@@ -148,7 +148,7 @@ export const ConfirmDeleteModal: React.FC<{
   onConfirm,
   title = 'Konfirmasi Hapus Data',
   itemName,
-  description = 'Data yang dihapus akan hilang secara permanen dari database dan tidak dapat dikembalikan.',
+  description = 'Data yang dihapus tidak langsung hilang permanen, melainkan dipindahkan ke penampung Data Terhapus di menu Riwayat Perubahan dan masih dapat dipulihkan (Restore).',
 }) => {
   if (!open) return null;
 
@@ -166,7 +166,7 @@ export const ConfirmDeleteModal: React.FC<{
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-bold text-slate-900">{title}</h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Mohon pastikan kembali sebelum menghapus.
+              Mohon pastikan kembali sebelum memindahkan ke Data Terhapus.
             </p>
           </div>
           <button
@@ -205,11 +205,123 @@ export const ConfirmDeleteModal: React.FC<{
             }}
             className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
           >
-            Ya, Hapus
+            Ya, Pindahkan ke Sampah
           </button>
         </div>
       </div>
     </div>
   );
 };
+
+export const ConfirmPermanentDeleteModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+  itemName?: string;
+  moduleName?: string;
+  relatedSummary?: string;
+}> = ({ open, onClose, onConfirm, itemName, moduleName, relatedSummary }) => {
+  const [typedConfirm, setTypedConfirm] = React.useState('');
+
+  React.useEffect(() => {
+    if (!open) {
+      setTypedConfirm('');
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const isMatched = typedConfirm.trim() === 'HAPUS';
+
+  return (
+    <div
+      className="no-print fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="w-full max-w-md rounded-xl border border-red-300 bg-white shadow-2xl overflow-hidden">
+        <div className="flex items-start gap-3.5 border-b border-red-100 bg-red-50 px-6 py-4">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-white text-red-600">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold text-red-950">
+              Konfirmasi Hapus Permanen
+            </h2>
+            <p className="mt-0.5 text-xs text-red-700">
+              Tindakan ini tidak dapat dibatalkan atau di-Restore kembali.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-red-400 hover:bg-white hover:text-red-700 cursor-pointer"
+            aria-label="Tutup konfirmasi hapus permanen"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="px-6 py-5 space-y-4">
+          {itemName && (
+            <div className="rounded-lg border border-red-200 bg-red-50/40 px-3.5 py-2.5 space-y-1">
+              {moduleName && (
+                <p className="text-[11px] font-semibold text-red-700">{moduleName}</p>
+              )}
+              <p className="text-sm font-bold text-slate-900 break-words">{itemName}</p>
+              {relatedSummary && (
+                <p className="text-[11px] text-slate-600 break-words">{relatedSummary}</p>
+              )}
+            </div>
+          )}
+
+          <p className="text-xs leading-relaxed text-slate-600">
+            Data akan dihapus secara permanen dari penampung Data Terhapus serta database
+            Supabase. Jika data ini masih ingin disimpan untuk arsip, klik{' '}
+            <strong className="font-semibold text-slate-800">Batal</strong> dan gunakan
+            tombol <strong className="font-semibold text-emerald-700">Restore</strong>.
+          </p>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+              Ketik <span className="font-mono font-bold text-red-600">HAPUS</span> untuk
+              melanjutkan:
+            </label>
+            <input
+              type="text"
+              value={typedConfirm}
+              onChange={(e) => setTypedConfirm(e.target.value)}
+              placeholder="Ketik HAPUS"
+              autoFocus
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase tracking-wider text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-200"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 bg-slate-50/70 px-6 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={!isMatched}
+            onClick={() => {
+              if (!isMatched) return;
+              onConfirm();
+              onClose();
+            }}
+            className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          >
+            Hapus Permanen
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 

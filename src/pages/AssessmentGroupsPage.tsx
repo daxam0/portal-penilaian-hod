@@ -3,6 +3,7 @@ import { Edit2, FolderKanban, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
+import { softDeleteMainEntity } from '../utils/trashVault';
 import type { AssessmentGroup } from '../types';
 import {
   Card,
@@ -19,7 +20,7 @@ import {
 } from '../components/TableControls';
 
 export const AssessmentGroupsPage: React.FC = () => {
-  const { db, mutateDb } = useApp();
+  const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -83,11 +84,14 @@ export const AssessmentGroupsPage: React.FC = () => {
 
   const handleConfirmDelete = () => {
     if (!deleteTarget) return;
-    mutateDb((prev) => ({
-      ...prev,
-      assessment_groups: prev.assessment_groups.filter((ag) => ag.id !== deleteTarget.id),
-    }));
-    showToast('Dihapus', `Kelompok Penilaian "${deleteTarget.name}" dihapus.`, 'info');
+    const targetId = deleteTarget.id;
+    const targetName = deleteTarget.name;
+    mutateDb((prev) => softDeleteMainEntity(prev, 'assessment_group', targetId, currentUser));
+    showToast(
+      'Dipindahkan ke Data Terhapus',
+      `Kelompok Penilaian "${targetName}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
+      'info'
+    );
   };
 
   return (
@@ -123,12 +127,14 @@ export const AssessmentGroupsPage: React.FC = () => {
             searchPlaceholder="Cari nama kelompok atau catatan..."
           />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Nama Kelompok</th>
-                  <th className="px-4 py-3 font-semibold">Catatan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[280px] px-4 py-3 font-semibold">Nama Kelompok</th>
+                  <th className="min-w-[200px] w-[32%] px-4 py-3 font-semibold">Catatan</th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -136,9 +142,13 @@ export const AssessmentGroupsPage: React.FC = () => {
                   <EmptyTableRow colSpan={3} onReset={table.resetAll} />
                 ) : (
                   table.paginatedItems.map((ag) => (
-                    <tr key={ag.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">{ag.name}</td>
-                      <td className="px-4 py-3 text-slate-600">{ag.notes}</td>
+                    <tr key={ag.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
+                        {ag.name}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 break-words">
+                        {ag.notes}
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button

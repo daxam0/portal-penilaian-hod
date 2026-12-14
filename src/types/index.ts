@@ -4,6 +4,10 @@ export type EmploymentStatus = string;
 
 export type InternshipType = 'Training' | 'Magang' | '';
 
+export type ParallelRoleType = 'Magang' | 'PLT' | '';
+
+export type EmployeeRoleTrackCategory = 'Utama' | 'Magang' | 'PLT';
+
 export type QuestionType =
   | 'Pilihan Ganda'
   | 'Essay'
@@ -78,6 +82,10 @@ export interface Employee {
   position_id: string;
   employment_status: EmploymentStatus;
   internship_type: InternshipType;
+  parallel_role_type?: ParallelRoleType;
+  parallel_position_id?: string;
+  parallel_start_date?: string; // YYYY-MM-DD
+  parallel_end_date?: string; // YYYY-MM-DD (empty = still ongoing)
   join_date: string; // YYYY-MM-DD
   birth_date: string; // YYYY-MM-DD (default password yyyymmdd)
   store_id: string;
@@ -87,6 +95,18 @@ export interface Employee {
   role: UserRole;
   is_active: boolean;
   custom_password?: string; // for demo mode password update
+}
+
+export interface EmployeeRoleTrack {
+  id: string;
+  employee_nip: string;
+  track_category: EmployeeRoleTrackCategory;
+  employment_status: EmploymentStatus;
+  position_id?: string;
+  store_id?: string;
+  start_date: string; // YYYY-MM-DD
+  end_date?: string | null; // YYYY-MM-DD or null/'' when ongoing
+  notes?: string;
 }
 
 export interface EmployeeHandlingStore {
@@ -178,7 +198,9 @@ export interface AssessmentStandard {
   id: string;
   assessment_group_id: string;
   position_id: string;
-  year: number;
+  employment_status?: string; // '' or undefined = Semua Jenis Karyawan
+  year: number | null;
+  is_all_years?: boolean;
   mode: StandardMode;
   passing_score?: number;
   intervals: StandardInterval[];
@@ -187,7 +209,9 @@ export interface AssessmentStandard {
 export interface AssessmentQuestionBlock {
   id: string;
   question_group_id: string;
-  position_id: string;
+  position_ids: string[];
+  /** @deprecated legacy single position fallback */
+  position_id?: string;
   question_count: number;
   is_random: boolean;
   selected_question_ids: string[];
@@ -199,9 +223,13 @@ export interface AssessmentQuestionBlock {
 export interface AssessorCompositionRule {
   id: string;
   assessor_employment_status: EmploymentStatus;
-  assessor_store_id: string; // 'ALL' or specific store_id
-  assessor_position_id: string; // 'ALL' or specific position_id
-  target_position_ids: string[];
+  assessor_store_ids: string[]; // empty or ['ALL'] = Semua Toko, otherwise specific store IDs
+  assessor_position_ids: string[]; // multi-select assessor position IDs ("Jabatan Penilai")
+  target_position_ids: string[]; // single evaluated/target position ID ("Menilai Jabatan", 1 item)
+  /** @deprecated legacy single store fallback */
+  assessor_store_id?: string;
+  /** @deprecated legacy single position fallback */
+  assessor_position_id?: string;
 }
 
 export interface Assessment {
@@ -322,6 +350,7 @@ export interface AssessmentAssignment {
   answers: AssessmentQuestionAnswer[];
   target_position_id_snapshot?: string;
   target_store_id_snapshot?: string;
+  target_employment_status_snapshot?: EmploymentStatus;
 }
 
 export interface StorePresenceEntry {
@@ -375,12 +404,56 @@ export type ActivityActionType =
   | 'CREATE'
   | 'UPDATE'
   | 'DELETE'
+  | 'RESTORE'
+  | 'PERMANENT_DELETE'
   | 'SUBMIT'
   | 'GANTI_PENILAI'
   | 'MUTASI_TOKO'
   | 'BAGIKAN_HASIL'
   | 'PRESENSI'
   | 'MONITORING';
+
+export type TrashEntityType =
+  | 'area'
+  | 'store'
+  | 'position'
+  | 'employment_status'
+  | 'presence_rubric'
+  | 'employee'
+  | 'answer_option'
+  | 'question_group'
+  | 'question'
+  | 'assessment_group'
+  | 'assessment_standard'
+  | 'assessment'
+  | 'group_assessment'
+  | 'scheduled_assessment'
+  | 'assessment_stage_option'
+  | 'assessment_question_block'
+  | 'assessment_assessor_rule'
+  | 'question_custom_option'
+  | 'assessment_standard_interval'
+  | 'group_assessment_component'
+  | 'employee_role_track';
+
+export interface DeletedRecordEntry {
+  id: string;
+  entity_type: TrashEntityType;
+  record_scope: 'main' | 'sub_item';
+  entity_key: string;
+  module_name: string;
+  item_label: string;
+  parent_ref?: string;
+  parent_label?: string;
+  related_summary?: string;
+  payload: Record<string, unknown>;
+  deleted_at: string;
+  deleted_by_nip: string;
+  deleted_by_name: string;
+  deleted_by_role: string;
+  store_id?: string;
+  area_id?: string;
+}
 
 export interface ActivityLogEntry {
   id: string;
@@ -417,6 +490,7 @@ export interface AppDatabaseState {
   positions: Position[];
   employment_statuses: EmploymentStatusConfig[];
   employees: Employee[];
+  employee_role_tracks: EmployeeRoleTrack[];
   employee_handling_stores: EmployeeHandlingStore[];
   presence_rubrics: PresenceRubric[];
   assessor_visibility_configs: AssessorVisibilityConfig;
@@ -432,5 +506,6 @@ export interface AppDatabaseState {
   store_presence_entries: StorePresenceEntry[];
   assessment_share_logs: AssessmentShareLog[];
   employee_refresh_programs: EmployeeRefreshProgram[];
+  deleted_records: DeletedRecordEntry[];
   activity_logs: ActivityLogEntry[];
 }

@@ -14,15 +14,19 @@ import type {
   AssessorCompositionRule,
   AssessorVisibilityConfig,
   CustomOptionScoringMode,
+  DeletedRecordEntry,
   Employee,
   EmployeeHandlingStore,
   EmployeeRefreshProgram,
+  EmployeeRoleTrack,
+  EmployeeRoleTrackCategory,
   EmploymentStatus,
   EmploymentStatusConfig,
   GroupAssessment,
   GroupAssessmentComponent,
   InternshipType,
   MonthlyMonitoringResult,
+  ParallelRoleType,
   Position,
   PresenceRubric,
   PresenceScoreScale,
@@ -38,6 +42,7 @@ import type {
   ScheduledAssessment,
   Store,
   StorePresenceEntry,
+  TrashEntityType,
   UserRole,
 } from '../types';
 import { asUuidOrNull, isUuid, newUuid } from '../utils/uuid';
@@ -144,6 +149,7 @@ export const EMPTY_DATABASE_STATE: AppDatabaseState = {
   positions: [],
   employment_statuses: [],
   employees: [],
+  employee_role_tracks: [],
   employee_handling_stores: [],
   presence_rubrics: [],
   assessor_visibility_configs: EMPTY_VISIBILITY_CONFIG,
@@ -159,6 +165,7 @@ export const EMPTY_DATABASE_STATE: AppDatabaseState = {
   store_presence_entries: [],
   assessment_share_logs: [],
   employee_refresh_programs: [],
+  deleted_records: [],
   activity_logs: [],
 };
 
@@ -261,6 +268,11 @@ export function mapEmploymentStatusRow(
 }
 
 export function mapEmployeeRow(row: Record<string, unknown>): Employee {
+  const rawParallelType = String(row.parallel_role_type ?? '').trim();
+  const parallel_role_type: ParallelRoleType =
+    rawParallelType === 'Magang' || rawParallelType === 'PLT'
+      ? rawParallelType
+      : '';
   return {
     nip: String(row.nip ?? row.id ?? ''),
     name: String(row.full_name ?? row.name ?? row.nama ?? row.email ?? 'Karyawan'),
@@ -268,6 +280,16 @@ export function mapEmployeeRow(row: Record<string, unknown>): Employee {
     position_id: String(row.position_id ?? ''),
     employment_status: normalizeEmploymentStatus(row.employment_status),
     internship_type: normalizeInternship(row.internship_type),
+    parallel_role_type,
+    parallel_position_id: row.parallel_position_id
+      ? String(row.parallel_position_id)
+      : '',
+    parallel_start_date: row.parallel_start_date
+      ? String(row.parallel_start_date).slice(0, 10)
+      : '',
+    parallel_end_date: row.parallel_end_date
+      ? String(row.parallel_end_date).slice(0, 10)
+      : '',
     join_date: String(row.join_date ?? '2026-01-01').slice(0, 10),
     birth_date: String(row.birth_date ?? '1995-01-01').slice(0, 10),
     store_id: String(row.store_id ?? ''),
@@ -291,6 +313,7 @@ const SUPABASE_TABLES = [
   'positions',
   'employment_statuses',
   'employees',
+  'employee_role_tracks',
   'employee_handling_stores',
   'attendance_score_rules',
   'assessor_visibility_configs',
@@ -312,6 +335,7 @@ const SUPABASE_TABLES = [
   'shared_assessment_results',
   'employee_refresh_programs',
   'employee_refresh_monthly_logs',
+  'deleted_records',
   'activity_logs',
 ] as const;
 
@@ -359,39 +383,129 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
     return ((res.data || []) as Record<string, unknown>[]);
   };
 
-  const areas = getRows('areas').map(mapAreaRow);
-  const stores = getRows('stores').map(mapStoreRow);
-  const positions = getRows('positions').map(mapPositionRow);
-  const employment_statuses = getRows('employment_statuses').map(mapEmploymentStatusRow);
-  const employees = getRows('employees').map(mapEmployeeRow);
+  const deleted_records: DeletedRecordEntry[] = getRows('deleted_records')
+    .map((d) => ({
+      id: String(d.id ?? ''),
+      entity_type: String(d.entity_type ?? 'area') as TrashEntityType,
+      record_scope: (d.record_scope === 'sub_item' ? 'sub_item' : 'main') as
+        | 'main'
+        | 'sub_item',
+      entity_key: String(d.entity_key ?? ''),
+      module_name: String(d.module_name ?? ''),
+      item_label: String(d.item_label ?? ''),
+      parent_ref: d.parent_ref ? String(d.parent_ref) : '',
+      parent_label: d.parent_label ? String(d.parent_label) : '',
+      related_summary: d.related_summary ? String(d.related_summary) : '',
+      payload:
+        d.payload && typeof d.payload === 'object'
+          ? (d.payload as Record<string, unknown>)
+          : {},
+      deleted_at: String(d.deleted_at ?? new Date().toISOString()),
+      deleted_by_nip: String(d.deleted_by_nip ?? ''),
+      deleted_by_name: String(d.deleted_by_name ?? ''),
+      deleted_by_role: String(d.deleted_by_role ?? ''),
+      store_id: d.store_id ? String(d.store_id) : '',
+      area_id: d.area_id ? String(d.area_id) : '',
+    }))
+    .sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+
+  const trashedMainKeys = new Map<string, Set<string>>();
+  for (const dr of deleted_records) {
+    if (dr.record_scope !== 'main' || !dr.entity_key) continue;
+    if (!trashedMainKeys.has(dr.entity_type)) {
+      trashedMainKeys.set(dr.entity_type, new Set());
+    }
+    trashedMainKeys.get(dr.entity_type)!.add(dr.entity_key);
+  }
+  const isActiveRow = (
+    row: Record<string, unknown>,
+    entityType: TrashEntityType,
+    keyOverride?: string
+  ): boolean => {
+    if (row.deleted_at != null && String(row.deleted_at).trim() !== '') {
+      return false;
+    }
+    const key = keyOverride ?? String(row.id ?? '');
+    return !(trashedMainKeys.get(entityType)?.has(key) ?? false);
+  };
+
+  const areas = getRows('areas')
+    .filter((r) => isActiveRow(r, 'area'))
+    .map(mapAreaRow);
+  const stores = getRows('stores')
+    .filter((r) => isActiveRow(r, 'store'))
+    .map(mapStoreRow);
+  const positions = getRows('positions')
+    .filter((r) => isActiveRow(r, 'position'))
+    .map(mapPositionRow);
+  const employment_statuses = getRows('employment_statuses')
+    .filter((r) => isActiveRow(r, 'employment_status'))
+    .map(mapEmploymentStatusRow);
+  const employees = getRows('employees')
+    .filter((r) => isActiveRow(r, 'employee', String(r.nip ?? r.id ?? '')))
+    .map(mapEmployeeRow);
+
+  const activeEmployeeNips = new Set(employees.map((e) => e.nip));
+  const trashedTrackKeys = new Set(
+    deleted_records
+      .filter((dr) => dr.entity_type === 'employee_role_track' && dr.entity_key)
+      .map((dr) => dr.entity_key)
+  );
+  const employee_role_tracks: EmployeeRoleTrack[] = getRows('employee_role_tracks')
+    .filter((r) => {
+      if (r.deleted_at != null && String(r.deleted_at).trim() !== '') return false;
+      const id = String(r.id ?? '');
+      return !trashedTrackKeys.has(id);
+    })
+    .map((r) => {
+      const rawCat = String(r.track_category ?? 'Utama').trim();
+      const track_category: EmployeeRoleTrackCategory =
+        rawCat === 'Magang' || rawCat === 'PLT' ? rawCat : 'Utama';
+      return {
+        id: String(r.id ?? ''),
+        employee_nip: String(r.employee_nip ?? ''),
+        track_category,
+        employment_status: normalizeEmploymentStatus(r.employment_status),
+        position_id: r.position_id ? String(r.position_id) : '',
+        store_id: r.store_id ? String(r.store_id) : '',
+        start_date: String(r.start_date ?? '2026-01-01').slice(0, 10),
+        end_date: r.end_date ? String(r.end_date).slice(0, 10) : null,
+        notes: String(r.notes ?? ''),
+      };
+    })
+    .filter((t) => activeEmployeeNips.has(t.employee_nip));
 
   const employee_handling_stores: EmployeeHandlingStore[] = getRows(
     'employee_handling_stores'
-  ).map((r) => ({
-    id: String(r.id ?? ''),
-    employee_nip: String(r.employee_nip ?? ''),
-    store_id: String(r.store_id ?? ''),
-  }));
-
-  const presence_rubrics: PresenceRubric[] = getRows('attendance_score_rules').map((r) => {
-    const score = Number(r.score_value ?? 0);
-    const scale: PresenceScoreScale =
-      r.score_scale === '1-4' || r.score_scale === '0-100'
-        ? r.score_scale
-        : score > 0 && score <= 4
-          ? '1-4'
-          : '0-100';
-    return {
+  )
+    .map((r) => ({
       id: String(r.id ?? ''),
-      name: String(r.label ?? ''),
-      max_late_count: Number(r.max_late_count ?? 0),
-      max_unexcused_absence: Number(r.max_unexcused_absent ?? 0),
-      month_range_label: r.evaluation_months ? `${r.evaluation_months} Bulan` : '',
-      score,
-      score_scale: scale,
-      notes: String(r.description ?? ''),
-    };
-  });
+      employee_nip: String(r.employee_nip ?? ''),
+      store_id: String(r.store_id ?? ''),
+    }))
+    .filter((h) => activeEmployeeNips.has(h.employee_nip));
+
+  const presence_rubrics: PresenceRubric[] = getRows('attendance_score_rules')
+    .filter((r) => isActiveRow(r, 'presence_rubric'))
+    .map((r) => {
+      const score = Number(r.score_value ?? 0);
+      const scale: PresenceScoreScale =
+        r.score_scale === '1-4' || r.score_scale === '0-100'
+          ? r.score_scale
+          : score > 0 && score <= 4
+            ? '1-4'
+            : '0-100';
+      return {
+        id: String(r.id ?? ''),
+        name: String(r.label ?? ''),
+        max_late_count: Number(r.max_late_count ?? 0),
+        max_unexcused_absence: Number(r.max_unexcused_absent ?? 0),
+        month_range_label: r.evaluation_months ? `${r.evaluation_months} Bulan` : '',
+        score,
+        score_scale: scale,
+        notes: String(r.description ?? ''),
+      };
+    });
 
   const visRow = getRows('assessor_visibility_configs')[0];
   const assessor_visibility_configs: AssessorVisibilityConfig = visRow
@@ -418,122 +532,190 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       }
     : { ...EMPTY_VISIBILITY_CONFIG };
 
-  const answer_options: AnswerOption[] = getRows('answer_options').map((r) => ({
-    id: String(r.id ?? ''),
-    description: String(r.description ?? ''),
-    notes: String(r.notes ?? ''),
-    score: Number(r.score_value ?? 0),
-  }));
-
-  const question_groups: QuestionGroup[] = getRows('question_groups').map((r) => ({
-    id: String(r.id ?? ''),
-    name: String(r.name ?? ''),
-    notes: String(r.notes ?? ''),
-    is_leveled: Boolean(r.is_leveled),
-  }));
-
-  const questions: Question[] = getRows('questions').map((r) => {
-    const rawSource = String(r.answer_source ?? 'master');
-    const answer_source: QuestionAnswerSource =
-      rawSource === 'custom' ? 'custom' : 'master';
-    const rawScoringMode = String(r.custom_scoring_mode ?? 'score');
-    const custom_scoring_mode: CustomOptionScoringMode =
-      rawScoringMode === 'key' ? 'key' : 'score';
-    const custom_options: QuestionCustomOption[] = Array.isArray(r.custom_options)
-      ? (r.custom_options as Record<string, unknown>[]).map((co, idx) => ({
-          id: String(co.id ?? `opt_${idx}`),
-          label: String(co.label ?? ''),
-          is_correct: Boolean(co.is_correct),
-          score: Number(co.score ?? 0),
-        }))
-      : [];
-
-    return {
+  const answer_options: AnswerOption[] = getRows('answer_options')
+    .filter((r) => isActiveRow(r, 'answer_option'))
+    .map((r) => ({
       id: String(r.id ?? ''),
-      question_group_id: String(r.question_group_id ?? ''),
-      title: String(r.title ?? ''),
-      description: String(r.description_html ?? ''),
-      type: String(r.question_type ?? 'Pilihan Ganda') as QuestionType,
-      is_leveled: Boolean(r.use_leveling),
-      level: r.difficulty_level ? (String(r.difficulty_level) as QuestionLevel) : undefined,
+      description: String(r.description ?? ''),
       notes: String(r.notes ?? ''),
-      answer_option_ids: Array.isArray(r.answer_option_ids)
-        ? (r.answer_option_ids as string[])
-        : [],
-      position_ids: Array.isArray(r.target_position_ids)
-        ? (r.target_position_ids as string[])
-        : [],
-      answer_source,
-      custom_scoring_mode,
-      custom_correct_score: Number(r.custom_correct_score ?? 100),
-      custom_options,
-    };
-  });
+      score: Number(r.score_value ?? 0),
+    }));
 
-  const assessment_groups: AssessmentGroup[] = getRows('assessment_groups').map((r) => ({
-    id: String(r.id ?? ''),
-    name: String(r.name ?? ''),
-    notes: String(r.notes ?? ''),
-  }));
-
-  const assessment_standards: AssessmentStandard[] = getRows('assessment_standards').map(
-    (r) => ({
+  const question_groups: QuestionGroup[] = getRows('question_groups')
+    .filter((r) => isActiveRow(r, 'question_group'))
+    .map((r) => ({
       id: String(r.id ?? ''),
-      assessment_group_id: String(r.assessment_group_id ?? ''),
-      position_id: String(r.position_id ?? ''),
-      year: Number(r.period_year ?? new Date().getFullYear()),
-      mode: (r.standard_mode === 'Matriks Interval'
-        ? 'Matriks Interval'
-        : 'Batas Aman') as AssessmentStandard['mode'],
-      passing_score: r.passing_score != null ? Number(r.passing_score) : undefined,
-      intervals: Array.isArray(r.matrix_intervals)
-        ? (r.matrix_intervals as AssessmentStandard['intervals'])
-        : [],
-    })
-  );
+      name: String(r.name ?? ''),
+      notes: String(r.notes ?? ''),
+      is_leveled: Boolean(r.is_leveled),
+    }));
+
+  const questions: Question[] = getRows('questions')
+    .filter((r) => isActiveRow(r, 'question'))
+    .map((r) => {
+      const rawSource = String(r.answer_source ?? 'master');
+      const answer_source: QuestionAnswerSource =
+        rawSource === 'custom' ? 'custom' : 'master';
+      const rawScoringMode = String(r.custom_scoring_mode ?? 'score');
+      const custom_scoring_mode: CustomOptionScoringMode =
+        rawScoringMode === 'key' ? 'key' : 'score';
+      const custom_options: QuestionCustomOption[] = Array.isArray(r.custom_options)
+        ? (r.custom_options as Record<string, unknown>[]).map((co, idx) => ({
+            id: String(co.id ?? `opt_${idx}`),
+            label: String(co.label ?? ''),
+            is_correct: Boolean(co.is_correct),
+            score: Number(co.score ?? 0),
+          }))
+        : [];
+
+      return {
+        id: String(r.id ?? ''),
+        question_group_id: String(r.question_group_id ?? ''),
+        title: String(r.title ?? ''),
+        description: String(r.description_html ?? ''),
+        type: String(r.question_type ?? 'Pilihan Ganda') as QuestionType,
+        is_leveled: Boolean(r.use_leveling),
+        level: r.difficulty_level ? (String(r.difficulty_level) as QuestionLevel) : undefined,
+        notes: String(r.notes ?? ''),
+        answer_option_ids: Array.isArray(r.answer_option_ids)
+          ? (r.answer_option_ids as string[])
+          : [],
+        position_ids: Array.isArray(r.target_position_ids)
+          ? (r.target_position_ids as string[])
+          : [],
+        answer_source,
+        custom_scoring_mode,
+        custom_correct_score: Number(r.custom_correct_score ?? 100),
+        custom_options,
+      };
+    });
+
+  const assessment_groups: AssessmentGroup[] = getRows('assessment_groups')
+    .filter((r) => isActiveRow(r, 'assessment_group'))
+    .map((r) => ({
+      id: String(r.id ?? ''),
+      name: String(r.name ?? ''),
+      notes: String(r.notes ?? ''),
+    }));
+
+  const assessment_standards: AssessmentStandard[] = getRows('assessment_standards')
+    .filter((r) => isActiveRow(r, 'assessment_standard'))
+    .map((r) => {
+      const rawYear = r.period_year;
+      const parsedYear =
+        rawYear !== null &&
+        rawYear !== undefined &&
+        String(rawYear).trim() !== '' &&
+        Number.isFinite(Number(rawYear))
+          ? Number(rawYear)
+          : null;
+      const isAllYears = r.is_all_years === true || parsedYear === null;
+      return {
+        id: String(r.id ?? ''),
+        assessment_group_id: String(r.assessment_group_id ?? ''),
+        position_id: String(r.position_id ?? ''),
+        employment_status: String(r.employment_status ?? '').trim(),
+        year: isAllYears ? null : parsedYear,
+        is_all_years: isAllYears,
+        mode: (r.standard_mode === 'Matriks Interval'
+          ? 'Matriks Interval'
+          : 'Batas Aman') as AssessmentStandard['mode'],
+        passing_score: r.passing_score != null ? Number(r.passing_score) : undefined,
+        intervals: Array.isArray(r.matrix_intervals)
+          ? (r.matrix_intervals as AssessmentStandard['intervals'])
+          : [],
+      };
+    });
 
   // Assemble assessments + question blocks + assessor rules
   const blockRows = getRows('assessment_question_blocks');
   const ruleRows = getRows('assessment_assessor_rules');
 
-  const assessments: Assessment[] = getRows('assessments').map((r) => {
+  const assessments: Assessment[] = getRows('assessments')
+    .filter((r) => isActiveRow(r, 'assessment'))
+    .map((r) => {
     const aId = String(r.id ?? '');
     const question_blocks: AssessmentQuestionBlock[] = blockRows
       .filter((b) => String(b.assessment_id) === aId)
-      .map((b) => ({
-        id: String(b.id ?? ''),
-        question_group_id: String(b.question_group_id ?? ''),
-        position_id: Array.isArray(b.target_position_ids)
-          ? String(b.target_position_ids[0] ?? '')
-          : '',
-        question_count: Number(b.display_count ?? 1),
-        is_random: Boolean(b.is_random),
-        selected_question_ids: Array.isArray(b.selected_question_ids)
-          ? (b.selected_question_ids as string[])
-          : [],
-        easy_count: Number(b.easy_count ?? 0),
-        medium_count: Number(b.medium_count ?? 0),
-        hard_count: Number(b.hard_count ?? 0),
-      }));
+      .map((b) => {
+        const targetPosIds = Array.isArray(b.target_position_ids)
+          ? (b.target_position_ids as string[]).map(String).filter(Boolean)
+          : [];
+        return {
+          id: String(b.id ?? ''),
+          question_group_id: String(b.question_group_id ?? ''),
+          position_ids: targetPosIds,
+          position_id: targetPosIds[0] || '',
+          question_count: Number(b.display_count ?? 1),
+          is_random: Boolean(b.is_random),
+          selected_question_ids: Array.isArray(b.selected_question_ids)
+            ? (b.selected_question_ids as string[])
+            : [],
+          easy_count: Number(b.easy_count ?? 0),
+          medium_count: Number(b.medium_count ?? 0),
+          hard_count: Number(b.hard_count ?? 0),
+        };
+      });
 
-    const assessor_rules: AssessorCompositionRule[] = ruleRows
-      .filter((ar) => String(ar.assessment_id) === aId)
-      .map((ar) => ({
-        id: String(ar.id ?? ''),
-        assessor_employment_status: normalizeEmploymentStatus(
-          Array.isArray(ar.assessor_emp_types) ? ar.assessor_emp_types[0] : ''
-        ),
-        assessor_store_id:
-          Array.isArray(ar.assessor_store_ids) && ar.assessor_store_ids.length > 0
-            ? String(ar.assessor_store_ids[0])
-            : 'ALL',
-        assessor_position_id: ar.assessor_position_id
-          ? String(ar.assessor_position_id)
-          : 'ALL',
-        target_position_ids: Array.isArray(ar.target_position_ids)
-          ? (ar.target_position_ids as string[])
-          : [],
-      }));
+    const assessmentRuleRows = ruleRows.filter((ar) => String(ar.assessment_id) === aId);
+    const assessor_rules: AssessorCompositionRule[] = [];
+    const legacyRuleMap = new Map<string, AssessorCompositionRule>();
+
+    for (const ar of assessmentRuleRows) {
+      const empStatus = normalizeEmploymentStatus(
+        Array.isArray(ar.assessor_emp_types) ? ar.assessor_emp_types[0] : ''
+      );
+      const rawStoreIds = Array.isArray(ar.assessor_store_ids)
+        ? (ar.assessor_store_ids as string[]).map(String).filter(Boolean)
+        : [];
+      const storeIds = rawStoreIds.length > 0 ? rawStoreIds : ['ALL'];
+      const targetPosIds = Array.isArray(ar.target_position_ids)
+        ? (ar.target_position_ids as string[]).map(String).filter(Boolean)
+        : [];
+      const multiPosIds = Array.isArray(ar.assessor_position_ids)
+        ? (ar.assessor_position_ids as string[]).map(String).filter(Boolean)
+        : [];
+      const singlePosId = ar.assessor_position_id ? String(ar.assessor_position_id) : '';
+
+      if (multiPosIds.length > 0) {
+        assessor_rules.push({
+          id: String(ar.id ?? ''),
+          assessor_employment_status: empStatus,
+          assessor_store_ids: storeIds,
+          assessor_position_ids: multiPosIds,
+          target_position_ids: targetPosIds,
+          assessor_store_id: storeIds[0] || 'ALL',
+          assessor_position_id: multiPosIds.length === 1 ? multiPosIds[0] : 'ALL',
+        });
+      } else {
+        const sigKey = `${empStatus}__${[...storeIds].sort().join(',')}__${[...targetPosIds].sort().join(',')}`;
+        const existing = legacyRuleMap.get(sigKey);
+        const nextPositions = singlePosId ? [singlePosId] : [];
+        if (existing) {
+          for (const pid of nextPositions) {
+            if (!existing.assessor_position_ids.includes(pid)) {
+              existing.assessor_position_ids.push(pid);
+            }
+          }
+          existing.assessor_position_id =
+            existing.assessor_position_ids.length === 1
+              ? existing.assessor_position_ids[0]
+              : 'ALL';
+        } else {
+          const rule: AssessorCompositionRule = {
+            id: String(ar.id ?? ''),
+            assessor_employment_status: empStatus,
+            assessor_store_ids: storeIds,
+            assessor_position_ids: nextPositions,
+            target_position_ids: targetPosIds,
+            assessor_store_id: storeIds[0] || 'ALL',
+            assessor_position_id: nextPositions.length === 1 ? nextPositions[0] : 'ALL',
+          };
+          legacyRuleMap.set(sigKey, rule);
+          assessor_rules.push(rule);
+        }
+      }
+    }
 
     return {
       id: aId,
@@ -561,7 +743,9 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
   const compRows = getRows('grup_asesment_components');
   const roadmapRows = getRows('grup_asesment_refresh_roadmaps');
 
-  const group_assessments: GroupAssessment[] = getRows('grup_asesments').map((r) => {
+  const group_assessments: GroupAssessment[] = getRows('grup_asesments')
+    .filter((r) => isActiveRow(r, 'group_assessment'))
+    .map((r) => {
     const gaId = String(r.id ?? '');
     const components: GroupAssessmentComponent[] = compRows
       .filter((c) => String(c.grup_asesment_id) === gaId)
@@ -632,9 +816,17 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
   });
 
   // Assemble scheduled_assessments + targets + assignments + answers
-  const schedRows = getRows('scheduled_assessments');
-  const targetRows = getRows('scheduled_assessment_targets');
-  const assignRows = getRows('scheduled_assessment_assignments');
+  const schedRows = getRows('scheduled_assessments').filter((s) =>
+    isActiveRow(s, 'scheduled_assessment')
+  );
+  const activeSchedIds = new Set(schedRows.map((s) => String(s.id ?? '')));
+  const targetRows = getRows('scheduled_assessment_targets').filter((t) =>
+    activeSchedIds.has(String(t.scheduled_assessment_id ?? ''))
+  );
+  const activeTargetIds = new Set(targetRows.map((t) => String(t.id ?? '')));
+  const assignRows = getRows('scheduled_assessment_assignments').filter((a) =>
+    activeTargetIds.has(String(a.scheduled_target_id ?? ''))
+  );
   const answerRows = getRows('assessment_answers');
 
   const targetById = new Map<string, Record<string, unknown>>();
@@ -686,6 +878,11 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         ? String(a.target_store_id_snapshot)
         : target?.target_store_id_snapshot
           ? String(target.target_store_id_snapshot)
+          : undefined,
+      target_employment_status_snapshot: a.target_employment_status_snapshot
+        ? normalizeEmploymentStatus(a.target_employment_status_snapshot)
+        : target?.target_employment_status_snapshot
+          ? normalizeEmploymentStatus(target.target_employment_status_snapshot)
           : undefined,
     };
   });
@@ -796,7 +993,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
   const assessment_share_logs = Array.from(shareMap.values());
 
   // Refresh programs + monthly logs
-  const progRows = getRows('employee_refresh_programs');
+  const progRows = getRows('employee_refresh_programs').filter((p) => !p.deleted_at);
   const logRows = getRows('employee_refresh_monthly_logs');
   const employee_refresh_programs: EmployeeRefreshProgram[] = progRows.map((p) => {
     const pId = String(p.id ?? '');
@@ -883,6 +1080,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       positions,
       employment_statuses,
       employees,
+      employee_role_tracks,
       employee_handling_stores,
       presence_rubrics,
       assessor_visibility_configs,
@@ -898,6 +1096,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       store_presence_entries,
       assessment_share_logs,
       employee_refresh_programs,
+      deleted_records,
       activity_logs,
     },
     missingTables,
@@ -970,7 +1169,9 @@ export async function syncDatabaseDiffToSupabase(
         return;
       }
       if (
-        table === 'activity_logs' &&
+        (table === 'activity_logs' ||
+          table === 'deleted_records' ||
+          table === 'employee_role_tracks') &&
         (error.code === '42P01' ||
           error.code === 'PGRST205' ||
           lower.includes('could not find the table') ||
@@ -985,7 +1186,74 @@ export async function syncDatabaseDiffToSupabase(
   const runDelete = async (table: string, col: string, ids: string[]) => {
     if (ids.length === 0) return;
     const { error } = await supabase!.from(table).delete().in(col, ids);
-    if (error) errors.push(`${table} (hapus): ${error.message}`);
+    if (error) {
+      const lower = (error.message || '').toLowerCase();
+      if (
+        (table === 'deleted_records' || table === 'employee_role_tracks') &&
+        (error.code === '42P01' ||
+          error.code === 'PGRST205' ||
+          lower.includes('could not find the table') ||
+          lower.includes('does not exist'))
+      ) {
+        return;
+      }
+      errors.push(`${table} (hapus): ${error.message}`);
+    }
+  };
+
+  const runSoftDelete = async (table: string, col: string, ids: string[]) => {
+    if (ids.length === 0) return;
+    const { error } = await supabase!
+      .from(table)
+      .update({ deleted_at: new Date().toISOString() })
+      .in(col, ids);
+    if (error) {
+      const lower = (error.message || '').toLowerCase();
+      if (
+        lower.includes('deleted_at') ||
+        lower.includes('column') ||
+        lower.includes('schema cache')
+      ) {
+        return;
+      }
+      errors.push(`${table} (soft-delete): ${error.message}`);
+    }
+  };
+
+  const nextTrashedKeysByType = new Map<TrashEntityType, Set<string>>();
+  for (const d of next.deleted_records || []) {
+    if (d.record_scope !== 'main' || !d.entity_key) continue;
+    if (!nextTrashedKeysByType.has(d.entity_type)) {
+      nextTrashedKeysByType.set(d.entity_type, new Set());
+    }
+    nextTrashedKeysByType.get(d.entity_type)!.add(d.entity_key);
+  }
+  const nextTrashIds = new Set((next.deleted_records || []).map((d) => d.id));
+
+  const resolveDeleteTargets = (
+    entityType: TrashEntityType,
+    removedFromActive: string[],
+    activeNextKeys: Set<string>,
+    uuidOnly = true
+  ): { softIds: string[]; hardIds: string[] } => {
+    const trashedNow = nextTrashedKeysByType.get(entityType) || new Set<string>();
+    const softIds = removedFromActive.filter(
+      (k) => trashedNow.has(k) && (!uuidOnly || isUuid(k))
+    );
+    const purgedFromTrash = (prev.deleted_records || [])
+      .filter(
+        (d) =>
+          d.record_scope === 'main' &&
+          d.entity_type === entityType &&
+          !nextTrashIds.has(d.id) &&
+          !activeNextKeys.has(d.entity_key)
+      )
+      .map((d) => d.entity_key);
+    const directHard = removedFromActive.filter((k) => !trashedNow.has(k));
+    const hardIds = Array.from(new Set([...purgedFromTrash, ...directHard])).filter(
+      (k) => !uuidOnly || isUuid(k)
+    );
+    return { softIds, hardIds };
   };
 
   // 1. areas
@@ -998,9 +1266,18 @@ export async function syncDatabaseDiffToSupabase(
         code: (a.code || '').trim(),
         name: a.name,
         description: a.description || '',
-      }))
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('areas', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'area',
+      deletedIds,
+      new Set(next.areas.map((x) => x.id))
+    );
+    await runSoftDelete('areas', 'id', softIds);
+    await runDelete('areas', 'id', hardIds);
   }
 
   // 2. stores
@@ -1014,9 +1291,18 @@ export async function syncDatabaseDiffToSupabase(
         name: s.name,
         area_id: asUuidOrNull(s.area_id),
         description: s.description || '',
-      }))
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('stores', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'store',
+      deletedIds,
+      new Set(next.stores.map((x) => x.id))
+    );
+    await runSoftDelete('stores', 'id', softIds);
+    await runDelete('stores', 'id', hardIds);
   }
 
   // 3. positions
@@ -1029,9 +1315,18 @@ export async function syncDatabaseDiffToSupabase(
         code: (p.code || '').trim(),
         name: p.name,
         description: p.description || '',
-      }))
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('positions', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'position',
+      deletedIds,
+      new Set(next.positions.map((x) => x.id))
+    );
+    await runSoftDelete('positions', 'id', softIds);
+    await runDelete('positions', 'id', hardIds);
   }
 
   // 3b. employment_statuses
@@ -1047,9 +1342,18 @@ export async function syncDatabaseDiffToSupabase(
         id: es.id,
         name: es.name,
         description: es.description || '',
-      }))
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('employment_statuses', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'employment_status',
+      deletedIds,
+      new Set(next.employment_statuses.map((x) => x.id))
+    );
+    await runSoftDelete('employment_statuses', 'id', softIds);
+    await runDelete('employment_statuses', 'id', hardIds);
   }
 
   // 4. employees
@@ -1057,28 +1361,114 @@ export async function syncDatabaseDiffToSupabase(
     const { upserts, deletedIds } = diffByKey(prev.employees, next.employees, (x) => x.nip);
     await runUpsert(
       'employees',
-      upserts.map((e) => ({
-        nip: e.nip.trim(),
-        full_name: e.name.trim(),
-        nickname: (e.nickname || '').trim() || null,
-        position_id: asUuidOrNull(e.position_id),
-        employment_status: e.employment_status.trim(),
-        internship_type:
-          e.internship_type === 'Training' || e.internship_type === 'Magang'
-            ? e.internship_type
+      upserts.map((e) => {
+        const isParallelAllowed =
+          e.employment_status.trim().toLowerCase() === 'karyawan' &&
+          (e.parallel_role_type === 'Magang' || e.parallel_role_type === 'PLT');
+        return {
+          nip: e.nip.trim(),
+          full_name: e.name.trim(),
+          nickname: (e.nickname || '').trim() || null,
+          position_id: asUuidOrNull(e.position_id),
+          employment_status: e.employment_status.trim(),
+          internship_type:
+            e.internship_type === 'Training' || e.internship_type === 'Magang'
+              ? e.internship_type
+              : null,
+          parallel_role_type: isParallelAllowed ? e.parallel_role_type : '',
+          parallel_position_id: isParallelAllowed
+            ? asUuidOrNull(e.parallel_position_id)
             : null,
-        join_date: e.join_date || new Date().toISOString().slice(0, 10),
-        birth_date: e.birth_date || '1995-01-01',
-        store_id: asUuidOrNull(e.store_id),
-        area_id: asUuidOrNull(e.area_id),
-        phone: (e.phone || '').trim() || null,
-        email: e.email.trim(),
-        user_role: e.role,
-        is_active: e.is_active,
-      })),
-      'nip'
+          parallel_start_date:
+            isParallelAllowed && e.parallel_start_date ? e.parallel_start_date : null,
+          parallel_end_date:
+            isParallelAllowed && e.parallel_end_date ? e.parallel_end_date : null,
+          join_date: e.join_date || new Date().toISOString().slice(0, 10),
+          birth_date: e.birth_date || '1995-01-01',
+          store_id: asUuidOrNull(e.store_id),
+          area_id: asUuidOrNull(e.area_id),
+          phone: (e.phone || '').trim() || null,
+          email: e.email.trim(),
+          user_role: e.role,
+          is_active: e.is_active,
+          deleted_at: null,
+        };
+      }),
+      'nip',
+      [
+        'parallel_role_type',
+        'parallel_position_id',
+        'parallel_start_date',
+        'parallel_end_date',
+        'deleted_at',
+      ]
     );
-    await runDelete('employees', 'nip', deletedIds);
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'employee',
+      deletedIds,
+      new Set(next.employees.map((x) => x.nip)),
+      false
+    );
+    await runSoftDelete('employees', 'nip', softIds);
+    await runDelete('employees', 'nip', hardIds);
+  }
+
+  // 4b. employee_role_tracks
+  {
+    const { upserts, deletedIds } = diffByKey(
+      prev.employee_role_tracks || [],
+      next.employee_role_tracks || [],
+      (x) => x.id
+    );
+    await runUpsert(
+      'employee_role_tracks',
+      upserts.map((t) => ({
+        id: t.id,
+        employee_nip: t.employee_nip,
+        track_category: t.track_category,
+        employment_status: t.employment_status.trim(),
+        position_id: asUuidOrNull(t.position_id),
+        store_id: asUuidOrNull(t.store_id),
+        start_date: t.start_date || new Date().toISOString().slice(0, 10),
+        end_date: t.end_date || null,
+        notes: (t.notes || '').trim(),
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
+    );
+    const trashedTrackIdsNow = new Set<string>();
+    for (const dr of next.deleted_records || []) {
+      if (dr.entity_type === 'employee_role_track' && dr.entity_key) {
+        trashedTrackIdsNow.add(dr.entity_key);
+      } else if (dr.entity_type === 'employee' && Array.isArray(dr.payload?.role_tracks)) {
+        for (const rt of dr.payload.role_tracks as EmployeeRoleTrack[]) {
+          if (rt?.id) trashedTrackIdsNow.add(rt.id);
+        }
+      }
+    }
+    const activeTrackIds = new Set((next.employee_role_tracks || []).map((t) => t.id));
+    const purgedTrackIds: string[] = [];
+    for (const dr of prev.deleted_records || []) {
+      if (!nextTrashIds.has(dr.id)) {
+        if (dr.entity_type === 'employee_role_track' && dr.entity_key && !activeTrackIds.has(dr.entity_key)) {
+          purgedTrackIds.push(dr.entity_key);
+        } else if (dr.entity_type === 'employee' && Array.isArray(dr.payload?.role_tracks)) {
+          for (const rt of dr.payload.role_tracks as EmployeeRoleTrack[]) {
+            if (rt?.id && !activeTrackIds.has(rt.id)) purgedTrackIds.push(rt.id);
+          }
+        }
+      }
+    }
+    const softTrackIds = deletedIds.filter((id) => trashedTrackIdsNow.has(id));
+    const hardTrackIds = Array.from(
+      new Set([
+        ...purgedTrackIds,
+        ...deletedIds.filter((id) => !trashedTrackIdsNow.has(id)),
+      ])
+    );
+    await runSoftDelete('employee_role_tracks', 'id', softTrackIds);
+    await runDelete('employee_role_tracks', 'id', hardTrackIds);
   }
 
   // 5. employee_handling_stores
@@ -1117,11 +1507,18 @@ export async function syncDatabaseDiffToSupabase(
         score_value: r.score,
         score_scale: r.score_scale || '0-100',
         description: r.notes || '',
+        deleted_at: null,
       })),
       'id',
-      ['score_scale']
+      ['score_scale', 'deleted_at']
     );
-    await runDelete('attendance_score_rules', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'presence_rubric',
+      deletedIds,
+      new Set(next.presence_rubrics.map((x) => x.id))
+    );
+    await runSoftDelete('attendance_score_rules', 'id', softIds);
+    await runDelete('attendance_score_rules', 'id', hardIds);
   }
 
   // 7. assessor_visibility_configs
@@ -1159,9 +1556,18 @@ export async function syncDatabaseDiffToSupabase(
         description: o.description,
         notes: o.notes || '',
         score_value: o.score,
-      }))
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('answer_options', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'answer_option',
+      deletedIds,
+      new Set(next.answer_options.map((x) => x.id))
+    );
+    await runSoftDelete('answer_options', 'id', softIds);
+    await runDelete('answer_options', 'id', hardIds);
   }
 
   // 9. question_groups
@@ -1178,9 +1584,18 @@ export async function syncDatabaseDiffToSupabase(
         name: qg.name,
         notes: qg.notes || '',
         is_leveled: qg.is_leveled,
-      }))
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('question_groups', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'question_group',
+      deletedIds,
+      new Set(next.question_groups.map((x) => x.id))
+    );
+    await runSoftDelete('question_groups', 'id', softIds);
+    await runDelete('question_groups', 'id', hardIds);
   }
 
   // 10. questions
@@ -1203,11 +1618,24 @@ export async function syncDatabaseDiffToSupabase(
         custom_scoring_mode: q.custom_scoring_mode || 'score',
         custom_correct_score: q.custom_correct_score ?? 100,
         custom_options: Array.isArray(q.custom_options) ? q.custom_options : [],
+        deleted_at: null,
       })),
       'id',
-      ['answer_source', 'custom_scoring_mode', 'custom_correct_score', 'custom_options']
+      [
+        'answer_source',
+        'custom_scoring_mode',
+        'custom_correct_score',
+        'custom_options',
+        'deleted_at',
+      ]
     );
-    await runDelete('questions', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'question',
+      deletedIds,
+      new Set(next.questions.map((x) => x.id))
+    );
+    await runSoftDelete('questions', 'id', softIds);
+    await runDelete('questions', 'id', hardIds);
   }
 
   // 11. assessment_groups
@@ -1219,9 +1647,22 @@ export async function syncDatabaseDiffToSupabase(
     );
     await runUpsert(
       'assessment_groups',
-      upserts.map((ag) => ({ id: ag.id, name: ag.name, notes: ag.notes || '' }))
+      upserts.map((ag) => ({
+        id: ag.id,
+        name: ag.name,
+        notes: ag.notes || '',
+        deleted_at: null,
+      })),
+      'id',
+      ['deleted_at']
     );
-    await runDelete('assessment_groups', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'assessment_group',
+      deletedIds,
+      new Set(next.assessment_groups.map((x) => x.id))
+    );
+    await runSoftDelete('assessment_groups', 'id', softIds);
+    await runDelete('assessment_groups', 'id', hardIds);
   }
 
   // 12. assessment_standards
@@ -1233,17 +1674,33 @@ export async function syncDatabaseDiffToSupabase(
     );
     await runUpsert(
       'assessment_standards',
-      upserts.map((st) => ({
-        id: st.id,
-        assessment_group_id: asUuidOrNull(st.assessment_group_id),
-        position_id: asUuidOrNull(st.position_id),
-        period_year: st.year,
-        standard_mode: st.mode,
-        passing_score: st.passing_score ?? null,
-        matrix_intervals: st.intervals || [],
-      }))
+      upserts.map((st) => {
+        const isAllYears = Boolean(
+          st.is_all_years || st.year === null || st.year === undefined
+        );
+        return {
+          id: st.id,
+          assessment_group_id: asUuidOrNull(st.assessment_group_id),
+          position_id: asUuidOrNull(st.position_id),
+          employment_status: (st.employment_status || '').trim(),
+          period_year: isAllYears ? null : st.year,
+          is_all_years: isAllYears,
+          standard_mode: st.mode,
+          passing_score: st.passing_score ?? null,
+          matrix_intervals: st.intervals || [],
+          deleted_at: null,
+        };
+      }),
+      'id',
+      ['is_all_years', 'employment_status', 'deleted_at']
     );
-    await runDelete('assessment_standards', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'assessment_standard',
+      deletedIds,
+      new Set(next.assessment_standards.map((x) => x.id))
+    );
+    await runSoftDelete('assessment_standards', 'id', softIds);
+    await runDelete('assessment_standards', 'id', hardIds);
   }
 
   // 13. assessments + question blocks + assessor rules
@@ -1269,49 +1726,136 @@ export async function syncDatabaseDiffToSupabase(
           allow_cross_placement: a.allow_cross_placement_assessor,
           stage_options: a.stage_options || [],
           randomize_question_order: Boolean(a.randomize_question_order),
+          deleted_at: null,
         })),
         'id',
-        ['stage_options', 'randomize_question_order']
+        ['stage_options', 'randomize_question_order', 'deleted_at']
       );
       for (const a of upserts) {
         await supabase.from('assessment_question_blocks').delete().eq('assessment_id', a.id);
         await runUpsert(
           'assessment_question_blocks',
-          a.question_blocks.map((b) => ({
-            id: isUuid(b.id) ? b.id : newUuid(),
-            assessment_id: a.id,
-            question_group_id: asUuidOrNull(b.question_group_id),
-            target_position_ids: b.position_id && isUuid(b.position_id) ? [b.position_id] : [],
-            display_count: b.question_count,
-            is_random: b.is_random,
-            easy_count: b.easy_count || 0,
-            medium_count: b.medium_count || 0,
-            hard_count: b.hard_count || 0,
-            selected_question_ids: b.selected_question_ids.filter(isUuid),
-          }))
+          a.question_blocks.map((b) => {
+            const posList =
+              b.position_ids && b.position_ids.length > 0
+                ? b.position_ids
+                : b.position_id
+                  ? [b.position_id]
+                  : [];
+            return {
+              id: isUuid(b.id) ? b.id : newUuid(),
+              assessment_id: a.id,
+              question_group_id: asUuidOrNull(b.question_group_id),
+              target_position_ids: posList.filter(isUuid),
+              display_count: b.question_count,
+              is_random: b.is_random,
+              easy_count: b.easy_count || 0,
+              medium_count: b.medium_count || 0,
+              hard_count: b.hard_count || 0,
+              selected_question_ids: b.selected_question_ids.filter(isUuid),
+            };
+          })
         );
 
         await supabase.from('assessment_assessor_rules').delete().eq('assessment_id', a.id);
-        await runUpsert(
-          'assessment_assessor_rules',
-          a.assessor_rules.map((r) => ({
-            id: isUuid(r.id) ? r.id : newUuid(),
-            assessment_id: a.id,
-            assessor_emp_types: [r.assessor_employment_status],
-            assessor_store_ids:
-              r.assessor_store_id && r.assessor_store_id !== 'ALL' && isUuid(r.assessor_store_id)
-                ? [r.assessor_store_id]
-                : [],
-            assessor_position_id:
-              r.assessor_position_id && r.assessor_position_id !== 'ALL'
-                ? asUuidOrNull(r.assessor_position_id)
-                : null,
-            target_position_ids: r.target_position_ids.filter(isUuid),
-          }))
-        );
+        if (a.assessor_rules.length > 0) {
+          const primaryRuleRows = a.assessor_rules.map((r) => {
+            const rawStores =
+              r.assessor_store_ids && r.assessor_store_ids.length > 0
+                ? r.assessor_store_ids
+                : r.assessor_store_id
+                  ? [r.assessor_store_id]
+                  : [];
+            const storeUuids = rawStores.includes('ALL')
+              ? []
+              : rawStores.filter(isUuid);
+            const rawPos =
+              r.assessor_position_ids && r.assessor_position_ids.length > 0
+                ? r.assessor_position_ids
+                : r.assessor_position_id && r.assessor_position_id !== 'ALL'
+                  ? [r.assessor_position_id]
+                  : [];
+            const posUuids = rawPos.filter(isUuid);
+            return {
+              id: isUuid(r.id) ? r.id : newUuid(),
+              assessment_id: a.id,
+              assessor_emp_types: [r.assessor_employment_status],
+              assessor_store_ids: storeUuids,
+              assessor_position_id:
+                posUuids.length === 1 ? asUuidOrNull(posUuids[0]) : null,
+              assessor_position_ids: posUuids,
+              target_position_ids: r.target_position_ids.filter(isUuid),
+            };
+          });
+
+          const { error: ruleErr } = await supabase
+            .from('assessment_assessor_rules')
+            .upsert(primaryRuleRows, { onConflict: 'id' });
+
+          if (ruleErr) {
+            const msgLower = (ruleErr.message || '').toLowerCase();
+            if (
+              msgLower.includes('assessor_position_ids') ||
+              msgLower.includes('assessor_position_id') ||
+              msgLower.includes('not-null') ||
+              msgLower.includes('column') ||
+              msgLower.includes('schema cache')
+            ) {
+              const fallbackRows: Record<string, unknown>[] = [];
+              for (const r of a.assessor_rules) {
+                const rawStores =
+                  r.assessor_store_ids && r.assessor_store_ids.length > 0
+                    ? r.assessor_store_ids
+                    : r.assessor_store_id
+                      ? [r.assessor_store_id]
+                      : [];
+                const storeUuids = rawStores.includes('ALL')
+                  ? []
+                  : rawStores.filter(isUuid);
+                const rawPos =
+                  r.assessor_position_ids && r.assessor_position_ids.length > 0
+                    ? r.assessor_position_ids
+                    : r.assessor_position_id && r.assessor_position_id !== 'ALL'
+                      ? [r.assessor_position_id]
+                      : [];
+                const posUuids = rawPos.filter(isUuid);
+                if (posUuids.length === 0) {
+                  fallbackRows.push({
+                    id: isUuid(r.id) ? r.id : newUuid(),
+                    assessment_id: a.id,
+                    assessor_emp_types: [r.assessor_employment_status],
+                    assessor_store_ids: storeUuids,
+                    assessor_position_id: null,
+                    target_position_ids: r.target_position_ids.filter(isUuid),
+                  });
+                } else {
+                  posUuids.forEach((pid, pIdx) => {
+                    fallbackRows.push({
+                      id: pIdx === 0 && isUuid(r.id) ? r.id : newUuid(),
+                      assessment_id: a.id,
+                      assessor_emp_types: [r.assessor_employment_status],
+                      assessor_store_ids: storeUuids,
+                      assessor_position_id: asUuidOrNull(pid),
+                      target_position_ids: r.target_position_ids.filter(isUuid),
+                    });
+                  });
+                }
+              }
+              await runUpsert('assessment_assessor_rules', fallbackRows);
+            } else {
+              errors.push(`assessment_assessor_rules: ${ruleErr.message}`);
+            }
+          }
+        }
       }
     }
-    await runDelete('assessments', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'assessment',
+      deletedIds,
+      new Set(next.assessments.map((x) => x.id))
+    );
+    await runSoftDelete('assessments', 'id', softIds);
+    await runDelete('assessments', 'id', hardIds);
   }
 
   // 14. grup_asesments + components + refresh roadmaps
@@ -1341,7 +1885,10 @@ export async function syncDatabaseDiffToSupabase(
             recovery_min_score: ga.recovery_min_score,
           },
           refresh_duration_months: ga.program_duration_months,
-        }))
+          deleted_at: null,
+        })),
+        'id',
+        ['deleted_at']
       );
       for (const ga of upserts) {
         await supabase.from('grup_asesment_components').delete().eq('grup_asesment_id', ga.id);
@@ -1376,7 +1923,13 @@ export async function syncDatabaseDiffToSupabase(
         );
       }
     }
-    await runDelete('grup_asesments', 'id', deletedIds.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'group_assessment',
+      deletedIds,
+      new Set(next.group_assessments.map((x) => x.id))
+    );
+    await runSoftDelete('grup_asesments', 'id', softIds);
+    await runDelete('grup_asesments', 'id', hardIds);
   }
 
   // 15. scheduled_assessments + targets + assignments + answers + presence
@@ -1408,11 +1961,18 @@ export async function syncDatabaseDiffToSupabase(
         detail_notes: s.detail || '',
         stage_label: s.stage_label?.trim() ? s.stage_label.trim() : null,
         created_by_nip: s.created_by_nip === 'MASTER' ? null : s.created_by_nip,
+        deleted_at: null,
       })),
       'id',
-      ['stage_label']
+      ['stage_label', 'deleted_at']
     );
-    await runDelete('scheduled_assessments', 'id', schedDeleted.filter(isUuid));
+    const { softIds, hardIds } = resolveDeleteTargets(
+      'scheduled_assessment',
+      schedDeleted,
+      new Set(next.scheduled_assessments.map((x) => x.id))
+    );
+    await runSoftDelete('scheduled_assessments', 'id', softIds);
+    await runDelete('scheduled_assessments', 'id', hardIds);
   }
 
   // Sync scheduled_assessment_targets & scheduled_assessment_assignments & assessment_answers
@@ -1429,13 +1989,27 @@ export async function syncDatabaseDiffToSupabase(
     // Ensure targets exist for affected (scheduled_assessment_id, target_employee_nip) pairs
     const affectedPairs = new Map<
       string,
-      { schedId: string; targetNip: string; presence?: StorePresenceEntry }
+      {
+        schedId: string;
+        targetNip: string;
+        presence?: StorePresenceEntry;
+        posSnapshot?: string;
+        storeSnapshot?: string;
+        statusSnapshot?: string;
+      }
     >();
     for (const a of assignDiff.upserts) {
-      affectedPairs.set(`${a.scheduled_assessment_id}__${a.target_employee_nip}`, {
+      const key = `${a.scheduled_assessment_id}__${a.target_employee_nip}`;
+      const existing = affectedPairs.get(key) || {
         schedId: a.scheduled_assessment_id,
         targetNip: a.target_employee_nip,
-      });
+      };
+      if (a.target_position_id_snapshot) existing.posSnapshot = a.target_position_id_snapshot;
+      if (a.target_store_id_snapshot) existing.storeSnapshot = a.target_store_id_snapshot;
+      if (a.target_employment_status_snapshot) {
+        existing.statusSnapshot = a.target_employment_status_snapshot;
+      }
+      affectedPairs.set(key, existing);
     }
     for (const p of next.store_presence_entries) {
       const key = `${p.scheduled_assessment_id}__${p.target_employee_nip}`;
@@ -1468,6 +2042,15 @@ export async function syncDatabaseDiffToSupabase(
         scheduled_assessment_id: pair.schedId,
         target_nip: pair.targetNip,
       };
+      if (pair.posSnapshot) {
+        targetPayload.target_position_id_snapshot = pair.posSnapshot;
+      }
+      if (pair.storeSnapshot) {
+        targetPayload.target_store_id_snapshot = pair.storeSnapshot;
+      }
+      if (pair.statusSnapshot) {
+        targetPayload.target_employment_status_snapshot = pair.statusSnapshot;
+      }
       if (pair.presence) {
         targetPayload.attendance_score = pair.presence.presence_score;
         targetPayload.attendance_filled_by_nip =
@@ -1475,10 +2058,11 @@ export async function syncDatabaseDiffToSupabase(
         targetPayload.attendance_filled_at = pair.presence.filled_at;
       }
 
-      const { error } = await supabase
-        .from('scheduled_assessment_targets')
-        .upsert(targetPayload, { onConflict: 'id' });
-      if (error) errors.push(`scheduled_assessment_targets: ${error.message}`);
+      await runUpsert('scheduled_assessment_targets', [targetPayload], 'id', [
+        'target_position_id_snapshot',
+        'target_store_id_snapshot',
+        'target_employment_status_snapshot',
+      ]);
       targetIdByPair.set(pairKey, targetId);
     }
 
@@ -1511,10 +2095,16 @@ export async function syncDatabaseDiffToSupabase(
             submitted_at: a.submitted_at ?? null,
             target_position_id_snapshot: a.target_position_id_snapshot || null,
             target_store_id_snapshot: a.target_store_id_snapshot || null,
+            target_employment_status_snapshot:
+              a.target_employment_status_snapshot || null,
           },
         ],
         'id',
-        ['target_position_id_snapshot', 'target_store_id_snapshot']
+        [
+          'target_position_id_snapshot',
+          'target_store_id_snapshot',
+          'target_employment_status_snapshot',
+        ]
       );
 
       if (a.answers.length > 0) {
@@ -1541,10 +2131,17 @@ export async function syncDatabaseDiffToSupabase(
       }
     }
 
+    const softDeletedSchedIds =
+      nextTrashedKeysByType.get('scheduled_assessment') || new Set<string>();
+    const prevAssignById = new Map(prev.assessment_assignments.map((a) => [a.id, a]));
+    const hardDeletedAssignIds = assignDiff.deletedIds.filter((id) => {
+      const oldA = prevAssignById.get(id);
+      return oldA && !softDeletedSchedIds.has(oldA.scheduled_assessment_id) && isUuid(id);
+    });
     await runDelete(
       'scheduled_assessment_assignments',
       'id',
-      assignDiff.deletedIds.filter(isUuid)
+      hardDeletedAssignIds
     );
   }
 
@@ -1614,6 +2211,39 @@ export async function syncDatabaseDiffToSupabase(
       }
     }
     await runDelete('employee_refresh_programs', 'id', deletedIds.filter(isUuid));
+  }
+
+  // 17b. deleted_records (Trash Vault)
+  {
+    const { upserts, deletedIds } = diffByKey(
+      prev.deleted_records || [],
+      next.deleted_records || [],
+      (x) => x.id
+    );
+    if (upserts.length > 0) {
+      await runUpsert(
+        'deleted_records',
+        upserts.map((d) => ({
+          id: d.id,
+          entity_type: d.entity_type,
+          record_scope: d.record_scope,
+          entity_key: d.entity_key,
+          module_name: d.module_name,
+          item_label: d.item_label,
+          parent_ref: d.parent_ref || '',
+          parent_label: d.parent_label || '',
+          related_summary: d.related_summary || '',
+          payload: d.payload,
+          deleted_at: d.deleted_at,
+          deleted_by_nip: d.deleted_by_nip,
+          deleted_by_name: d.deleted_by_name,
+          deleted_by_role: d.deleted_by_role,
+          store_id: d.store_id || '',
+          area_id: d.area_id || '',
+        }))
+      );
+    }
+    await runDelete('deleted_records', 'id', deletedIds);
   }
 
   // 18. activity_logs

@@ -26,6 +26,7 @@ import type {
   Store,
 } from '../types';
 import { getRubricScale, normalizePresenceScore } from '../utils/scoringEngine';
+import { softDeleteMainEntity } from '../utils/trashVault';
 import { SUPABASE_SQL_SCHEMA } from '../data/supabaseSchema';
 import {
   Card,
@@ -47,6 +48,7 @@ import type { ConfigTab } from '../utils/routes';
 export const ConfigurationPage: React.FC = () => {
   const {
     db,
+    currentUser,
     mutateDb,
     connectionMode,
     missingTables,
@@ -492,12 +494,14 @@ export const ConfigurationPage: React.FC = () => {
               searchPlaceholder="Cari kode, nama area, keterangan..."
             />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Area</th>
-                  <th className="px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[260px] px-4 py-3 font-semibold">Area</th>
+                  <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -513,11 +517,13 @@ export const ConfigurationPage: React.FC = () => {
                   />
                 ) : (
                   areasTable.paginatedItems.map((a) => (
-                    <tr key={a.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">
+                    <tr key={a.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
                         {formatAreaLabel(a)}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{a.description}</td>
+                      <td className="px-4 py-3 text-slate-600 break-words">
+                        {a.description}
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex gap-1.5">
                           <button
@@ -586,13 +592,15 @@ export const ConfigurationPage: React.FC = () => {
               onResetFilters={storesTable.resetFilters}
             />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[740px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Toko</th>
-                  <th className="px-4 py-3 font-semibold">Area</th>
-                  <th className="px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[230px] px-4 py-3 font-semibold">Toko</th>
+                  <th className="min-w-[160px] w-[22%] px-4 py-3 font-semibold">Area</th>
+                  <th className="min-w-[190px] w-[28%] px-4 py-3 font-semibold">Keterangan</th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -608,17 +616,19 @@ export const ConfigurationPage: React.FC = () => {
                   />
                 ) : (
                   storesTable.paginatedItems.map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">
+                    <tr key={s.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
                         {formatStoreLabel(s)}
                       </td>
-                      <td className="px-4 py-3 text-slate-700">
+                      <td className="px-4 py-3 text-slate-700 break-words">
                         {(() => {
                           const area = db.areas.find((a) => a.id === s.area_id);
                           return area ? formatAreaLabel(area) : s.area_id;
                         })()}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{s.description}</td>
+                      <td className="px-4 py-3 text-slate-600 break-words">
+                        {s.description}
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex gap-1.5">
                           <button
@@ -685,12 +695,14 @@ export const ConfigurationPage: React.FC = () => {
               searchPlaceholder="Cari kode, posisi, keterangan..."
             />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Posisi</th>
-                  <th className="px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[260px] px-4 py-3 font-semibold">Posisi</th>
+                  <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -706,11 +718,13 @@ export const ConfigurationPage: React.FC = () => {
                   />
                 ) : (
                   positionsTable.paginatedItems.map((pos) => (
-                    <tr key={pos.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">
+                    <tr key={pos.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
                         {formatPositionLabel(pos)}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{pos.description}</td>
+                      <td className="px-4 py-3 text-slate-600 break-words">
+                        {pos.description}
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex gap-1.5">
                           <button
@@ -783,12 +797,14 @@ export const ConfigurationPage: React.FC = () => {
               searchPlaceholder="Cari status karyawan atau keterangan..."
             />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Status Karyawan</th>
-                  <th className="px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[260px] px-4 py-3 font-semibold">Status Karyawan</th>
+                  <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
+                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -804,11 +820,13 @@ export const ConfigurationPage: React.FC = () => {
                   <EmptyTableRow colSpan={3} onReset={empStatusesTable.resetAll} />
                 ) : (
                   empStatusesTable.paginatedItems.map((es) => (
-                    <tr key={es.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-semibold text-slate-900">
+                    <tr key={es.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
                         {es.name}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{es.description}</td>
+                      <td className="px-4 py-3 text-slate-600 break-words">
+                        {es.description}
+                      </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex gap-1.5">
                           <button
@@ -879,16 +897,26 @@ export const ConfigurationPage: React.FC = () => {
               onResetFilters={rubricsTable.resetFilters}
             />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[820px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Nama Rubrik</th>
-                  <th className="px-4 py-3 font-semibold text-right">Maks. Terlambat</th>
-                  <th className="px-4 py-3 font-semibold text-right">Maks. Tanpa Kabar</th>
-                  <th className="px-4 py-3 font-semibold">Rentang Bulan</th>
-                  <th className="px-4 py-3 font-semibold text-center">Skala</th>
-                  <th className="px-4 py-3 font-semibold text-right">Skor</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[230px] px-4 py-3 font-semibold">Nama Rubrik</th>
+                  <th className="min-w-[115px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Maks. Terlambat
+                  </th>
+                  <th className="min-w-[135px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Maks. Tanpa Kabar
+                  </th>
+                  <th className="min-w-[130px] px-4 py-3 font-semibold">Rentang Bulan</th>
+                  <th className="min-w-[80px] px-4 py-3 font-semibold text-center whitespace-nowrap">
+                    Skala
+                  </th>
+                  <th className="min-w-[80px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Skor
+                  </th>
+                  <th className="min-w-[100px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -906,8 +934,8 @@ export const ConfigurationPage: React.FC = () => {
                   rubricsTable.paginatedItems.map((r) => {
                     const scale = getRubricScale(r);
                     return (
-                    <tr key={r.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3">
+                    <tr key={r.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="px-4 py-3 whitespace-normal break-words">
                         <p className="font-semibold text-slate-900">{r.name}</p>
                         <p className="text-[11px] text-slate-500">{r.notes}</p>
                       </td>
@@ -1005,17 +1033,19 @@ export const ConfigurationPage: React.FC = () => {
                   searchPlaceholder="Cari kelompok penilaian..."
                 />
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full min-w-[620px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="px-3.5 py-2.5 font-semibold">Kelompok Penilaian</th>
-                        <th className="px-3 py-2.5 font-semibold text-center whitespace-nowrap">
+                        <th className="min-w-[200px] px-3.5 py-2.5 font-semibold">
+                          Kelompok Penilaian
+                        </th>
+                        <th className="min-w-[140px] px-3 py-2.5 font-semibold text-center whitespace-nowrap">
                           SuperUser Lihat Penilai
                         </th>
-                        <th className="px-3 py-2.5 font-semibold text-center whitespace-nowrap">
+                        <th className="min-w-[130px] px-3 py-2.5 font-semibold text-center whitespace-nowrap">
                           Admin Lihat Penilai
                         </th>
-                        <th className="px-3 py-2.5 font-semibold text-center whitespace-nowrap">
+                        <th className="min-w-[130px] px-3 py-2.5 font-semibold text-center whitespace-nowrap">
                           Admin Akses Skor
                         </th>
                       </tr>
@@ -1543,37 +1573,15 @@ export const ConfigurationPage: React.FC = () => {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => {
           if (!deleteTarget) return;
-          if (deleteTarget.type === 'area') {
-            mutateDb((p) => ({
-              ...p,
-              areas: p.areas.filter((x) => x.id !== deleteTarget.id),
-            }));
-          } else if (deleteTarget.type === 'store') {
-            mutateDb((p) => ({
-              ...p,
-              stores: p.stores.filter((x) => x.id !== deleteTarget.id),
-            }));
-          } else if (deleteTarget.type === 'position') {
-            mutateDb((p) => ({
-              ...p,
-              positions: p.positions.filter((x) => x.id !== deleteTarget.id),
-            }));
-          } else if (deleteTarget.type === 'employment_status') {
-            mutateDb((p) => ({
-              ...p,
-              employment_statuses: p.employment_statuses.filter(
-                (x) => x.id !== deleteTarget.id
-              ),
-            }));
-          } else if (deleteTarget.type === 'presence_rubric') {
-            mutateDb((p) => ({
-              ...p,
-              presence_rubrics: p.presence_rubrics.filter(
-                (x) => x.id !== deleteTarget.id
-              ),
-            }));
-          }
-          showToast('Data Dihapus', `"${deleteTarget.label}" telah dihapus.`, 'info');
+          const target = deleteTarget;
+          mutateDb((prev) =>
+            softDeleteMainEntity(prev, target.type, target.id, currentUser)
+          );
+          showToast(
+            'Dipindahkan ke Data Terhapus',
+            `"${target.label}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
+            'info'
+          );
         }}
         itemName={deleteTarget?.label}
       />

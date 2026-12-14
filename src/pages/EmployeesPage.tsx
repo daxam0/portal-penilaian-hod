@@ -3,6 +3,7 @@ import {
   Building2,
   Check,
   Edit2,
+  Eye,
   Plus,
   Search,
   Store as StoreIcon,
@@ -14,13 +15,18 @@ import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import {
   formatAreaLabel,
+  formatEmployeeParallelSummary,
   formatEmployeeStatusWithPosition,
   formatPositionLabel,
   formatStoreLabel,
   getEmploymentStatusOptions,
+  hasActiveParallelRole,
 } from '../utils/formatters';
+import { syncEmployeeTracksOnSave } from '../utils/employeeTracks';
 import { getVisibleStoreIdsForUser } from '../utils/scoringEngine';
-import type { Employee, EmploymentStatus, UserRole } from '../types';
+import { softDeleteMainEntity } from '../utils/trashVault';
+import type { Employee, EmploymentStatus, ParallelRoleType, UserRole } from '../types';
+import { EmployeeProfileTrackModal } from '../components/EmployeeProfileTrackModal';
 import {
   Card,
   ConfirmDeleteModal,
@@ -49,6 +55,10 @@ export const EmployeesPage: React.FC = () => {
     position_id: '',
     employment_status: '',
     internship_type: '',
+    parallel_role_type: '',
+    parallel_position_id: '',
+    parallel_start_date: '',
+    parallel_end_date: '',
     join_date: '2026-01-01',
     birth_date: '1998-01-01',
     store_id: '',
@@ -59,6 +69,11 @@ export const EmployeesPage: React.FC = () => {
     is_active: true,
   });
   const [handlingStoreIds, setHandlingStoreIds] = useState<string[]>([]);
+  const [trackEffectiveDate, setTrackEffectiveDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [autoSyncTrack, setAutoSyncTrack] = useState<boolean>(true);
+  const [profileModalNip, setProfileModalNip] = useState<string | null>(null);
 
   // Auto pop-up modal for Handling Store selection (SuperUser max 1, Admin multi-select)
   const [handlingModalOpen, setHandlingModalOpen] = useState(false);
@@ -134,10 +149,18 @@ export const EmployeesPage: React.FC = () => {
       if (filters.is_active === 'inactive' && emp.is_active) return false;
       if (filters.area_id && emp.area_id !== filters.area_id) return false;
       if (filters.store_id && emp.store_id !== filters.store_id) return false;
-      if (filters.position_id && emp.position_id !== filters.position_id) return false;
+      if (filters.position_id) {
+        const matchesOfficial = emp.position_id === filters.position_id;
+        const matchesParallel =
+          hasActiveParallelRole(emp) && emp.parallel_position_id === filters.position_id;
+        if (!matchesOfficial && !matchesParallel) return false;
+      }
 
       if (!searchLower) return true;
       const pos = db.positions.find((p) => p.id === emp.position_id);
+      const parallelPos = hasActiveParallelRole(emp)
+        ? db.positions.find((p) => p.id === emp.parallel_position_id)
+        : undefined;
       const store = db.stores.find((s) => s.id === emp.store_id);
       const area = db.areas.find((a) => a.id === emp.area_id);
       return (
@@ -147,6 +170,12 @@ export const EmployeesPage: React.FC = () => {
         emp.email.toLowerCase().includes(searchLower) ||
         (emp.phone || '').toLowerCase().includes(searchLower) ||
         (pos ? formatPositionLabel(pos) : '').toLowerCase().includes(searchLower) ||
+        (parallelPos
+          ? `${emp.parallel_role_type} ${formatPositionLabel(parallelPos)}`
+          : ''
+        )
+          .toLowerCase()
+          .includes(searchLower) ||
         (store ? formatStoreLabel(store) : '').toLowerCase().includes(searchLower) ||
         (area ? formatAreaLabel(area) : '').toLowerCase().includes(searchLower)
       );
@@ -189,6 +218,7 @@ export const EmployeesPage: React.FC = () => {
 
   const openEmpCreate = () => {
     const firstStore = placementStores[0] || db.stores[0];
+    const today = new Date().toISOString().slice(0, 10);
     setEditingEmpNip(null);
     setEmpState({
       nip: '',
@@ -197,7 +227,11 @@ export const EmployeesPage: React.FC = () => {
       position_id: db.positions[0]?.id || '',
       employment_status: employmentStatusOptions[0] || '',
       internship_type: '',
-      join_date: new Date().toISOString().slice(0, 10),
+      parallel_role_type: '',
+      parallel_position_id: '',
+      parallel_start_date: '',
+      parallel_end_date: '',
+      join_date: today,
       birth_date: '1998-05-17',
       store_id: firstStore?.id || '',
       area_id: firstStore?.area_id || db.areas[0]?.id || '',
@@ -207,6 +241,8 @@ export const EmployeesPage: React.FC = () => {
       is_active: true,
     });
     setHandlingStoreIds([]);
+    setTrackEffectiveDate(today);
+    setAutoSyncTrack(true);
     setEmpOpen(true);
   };
 
@@ -215,12 +251,18 @@ export const EmployeesPage: React.FC = () => {
     setEmpState({
       ...structuredClone(emp),
       nickname: emp.nickname || '',
+      parallel_role_type: emp.parallel_role_type || '',
+      parallel_position_id: emp.parallel_position_id || '',
+      parallel_start_date: emp.parallel_start_date || '',
+      parallel_end_date: emp.parallel_end_date || '',
     });
     setHandlingStoreIds(
       db.employee_handling_stores
         .filter((h) => h.employee_nip === emp.nip)
         .map((h) => h.store_id)
     );
+    setTrackEffectiveDate(new Date().toISOString().slice(0, 10));
+    setAutoSyncTrack(true);
     setEmpOpen(true);
   };
 
@@ -299,6 +341,43 @@ export const EmployeesPage: React.FC = () => {
       return;
     }
 
+    const isKaryawanStatus =
+      empState.employment_status.trim().toLowerCase() === 'karyawan';
+    const hasParallel =
+      isKaryawanStatus &&
+      (empState.parallel_role_type === 'Magang' ||
+        empState.parallel_role_type === 'PLT');
+
+    if (hasParallel && !empState.parallel_position_id) {
+      showToast(
+        'Validasi',
+        `Posisi ${empState.parallel_role_type} paralel wajib dipilih.`,
+        'error'
+      );
+      return;
+    }
+    if (hasParallel && !empState.parallel_start_date) {
+      showToast(
+        'Validasi',
+        `Tanggal mulai ${empState.parallel_role_type} paralel wajib diisi.`,
+        'error'
+      );
+      return;
+    }
+    if (
+      hasParallel &&
+      empState.parallel_end_date &&
+      empState.parallel_start_date &&
+      empState.parallel_end_date < empState.parallel_start_date
+    ) {
+      showToast(
+        'Validasi',
+        'Tanggal selesai penugasan paralel tidak boleh lebih awal dari tanggal mulai.',
+        'error'
+      );
+      return;
+    }
+
     const cleanEmp: Employee = {
       ...empState,
       nip: cleanNip,
@@ -306,6 +385,10 @@ export const EmployeesPage: React.FC = () => {
       nickname: (empState.nickname || '').trim(),
       email: empState.email.trim(),
       phone: empState.phone.trim(),
+      parallel_role_type: hasParallel ? empState.parallel_role_type : '',
+      parallel_position_id: hasParallel ? empState.parallel_position_id || '' : '',
+      parallel_start_date: hasParallel ? empState.parallel_start_date || '' : '',
+      parallel_end_date: hasParallel ? empState.parallel_end_date || '' : '',
     };
 
     const existingEmp = editingEmpNip
@@ -332,10 +415,21 @@ export const EmployeesPage: React.FC = () => {
         store_id: stId,
       }));
 
+      const nextTracks =
+        !existingEmp || autoSyncTrack
+          ? syncEmployeeTracksOnSave(
+              prev.employee_role_tracks || [],
+              existingEmp,
+              cleanEmp,
+              trackEffectiveDate
+            )
+          : prev.employee_role_tracks || [];
+
       return {
         ...prev,
         employees: nextEmployees,
         employee_handling_stores: [...filteredHandling, ...newHandling],
+        employee_role_tracks: nextTracks,
       };
     });
 
@@ -377,14 +471,12 @@ export const EmployeesPage: React.FC = () => {
     if (!deleteTarget) return;
     const targetNip = deleteTarget.nip;
     const targetName = deleteTarget.name;
-    mutateDb((prev) => ({
-      ...prev,
-      employees: prev.employees.filter((em) => em.nip !== targetNip),
-      employee_handling_stores: prev.employee_handling_stores.filter(
-        (h) => h.employee_nip !== targetNip
-      ),
-    }));
-    showToast('Karyawan Dihapus', `Data ${targetName} (NIP ${targetNip}) telah dihapus.`, 'info');
+    mutateDb((prev) => softDeleteMainEntity(prev, 'employee', targetNip, currentUser));
+    showToast(
+      'Dipindahkan ke Data Terhapus',
+      `Data ${targetName} (NIP ${targetNip}) dipindah ke Data Terhapus dan dapat di-Restore oleh SuperAdmin.`,
+      'info'
+    );
   };
 
   const filteredHandlingModalStores = handlingSelectableStores.filter((st) => {
@@ -427,7 +519,7 @@ export const EmployeesPage: React.FC = () => {
           onAction={openEmpCreate}
         />
       ) : (
-        <Card className="overflow-hidden">
+        <Card className="@container overflow-hidden">
           <TableToolbar
             leftContent={
               <h2 className="text-sm font-bold text-slate-900">
@@ -443,16 +535,22 @@ export const EmployeesPage: React.FC = () => {
             onResetFilters={employeesTable.resetFilters}
           />
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table className="w-full min-w-[820px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">NIP &amp; Nama</th>
-                  <th className="px-4 py-3 font-semibold">Posisi &amp; Status</th>
-                  <th className="px-4 py-3 font-semibold">Toko &amp; Area</th>
-                  <th className="px-4 py-3 font-semibold">Role &amp; Handling</th>
-                  <th className="px-4 py-3 font-semibold">Kontak</th>
-                  <th className="px-4 py-3 font-semibold">Status Aktif</th>
-                  <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                  <th className="min-w-[95px] px-4 py-3 font-semibold whitespace-nowrap">
+                    NIP
+                  </th>
+                  <th className="min-w-[170px] px-4 py-3 font-semibold">Nama</th>
+                  <th className="min-w-[170px] px-4 py-3 font-semibold">Posisi</th>
+                  <th className="min-w-[140px] px-4 py-3 font-semibold">Toko</th>
+                  <th className="min-w-[115px] px-4 py-3 font-semibold">Area</th>
+                  <th className="min-w-[105px] px-4 py-3 font-semibold whitespace-nowrap">
+                    Aktif
+                  </th>
+                  <th className="min-w-[95px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -465,14 +563,9 @@ export const EmployeesPage: React.FC = () => {
                 ) : (
                   employeesTable.paginatedItems.map((emp) => {
                     const pos = db.positions.find((p) => p.id === emp.position_id);
+                    const parallelText = formatEmployeeParallelSummary(emp, db.positions);
                     const store = db.stores.find((s) => s.id === emp.store_id);
                     const area = db.areas.find((a) => a.id === emp.area_id);
-                    const handled = db.employee_handling_stores
-                      .filter((h) => h.employee_nip === emp.nip)
-                      .map((h) => {
-                        const st = db.stores.find((s) => s.id === h.store_id);
-                        return st ? formatStoreLabel(st) : h.store_id;
-                      });
 
                     return (
                       <tr
@@ -483,52 +576,45 @@ export const EmployeesPage: React.FC = () => {
                             : 'bg-slate-50/60 opacity-75 hover:bg-slate-100/60'
                         }
                       >
+                        <td className="px-4 py-3 font-mono text-[11px] font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                          {emp.nip}
+                        </td>
                         <td className="px-4 py-3">
-                          <p className="font-semibold text-slate-900">
+                          <button
+                            type="button"
+                            onClick={() => setProfileModalNip(emp.nip)}
+                            className="text-left font-semibold text-slate-900 hover:text-orange-700 cursor-pointer break-words"
+                          >
                             {emp.name}
                             {emp.nickname?.trim() ? (
-                              <span className="ml-1.5 font-normal text-slate-500">
+                              <span className="ml-1 font-normal text-slate-500">
                                 ({emp.nickname.trim()})
                               </span>
                             ) : null}
-                          </p>
-                          <p className="font-mono text-[11px] text-slate-500 tabular-nums">
-                            NIP {emp.nip} · Lahir {emp.birth_date}
-                          </p>
+                          </button>
                         </td>
                         <td className="px-4 py-3">
-                          <p className="text-slate-800">
+                          <p className="text-slate-800 break-words">
                             {pos ? formatPositionLabel(pos) : emp.position_id}
                           </p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-[11px] text-slate-500 break-words">
                             {formatEmployeeStatusWithPosition(
                               emp.employment_status,
                               pos?.name
                             )}
+                            {parallelText ? (
+                              <span className="font-semibold text-orange-700">
+                                {' · '}
+                                {parallelText}
+                              </span>
+                            ) : null}
                           </p>
                         </td>
-                        <td className="px-4 py-3">
-                          <p className="text-slate-800">
-                            {store ? formatStoreLabel(store) : emp.store_id}
-                          </p>
-                          <p className="text-[11px] text-slate-500">
-                            {area ? formatAreaLabel(area) : ''}
-                          </p>
+                        <td className="px-4 py-3 text-slate-800 break-words">
+                          {store ? formatStoreLabel(store) : emp.store_id}
                         </td>
-                        <td className="px-4 py-3">
-                          <p className="font-semibold text-orange-700">{emp.role}</p>
-                          {handled.length > 0 && (
-                            <p
-                              className="text-[11px] text-slate-500 max-w-[200px] truncate"
-                              title={handled.join(', ')}
-                            >
-                              Handle: {handled.join(', ')}
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-[11px] text-slate-600">
-                          <p>{emp.email}</p>
-                          <p className="font-mono">{emp.phone}</p>
+                        <td className="px-4 py-3 text-slate-600 break-words">
+                          {area ? formatAreaLabel(area) : '—'}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
@@ -561,11 +647,23 @@ export const EmployeesPage: React.FC = () => {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              onClick={() => setProfileModalNip(emp.nip)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1.5 @4xl:px-2.5 @4xl:py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              title={`Detail & Track Record ${emp.name}`}
+                              aria-label={`Detail & Track Record ${emp.name}`}
+                            >
+                              <Eye className="h-3.5 w-3.5 text-slate-600" />
+                              <span className="hidden @4xl:inline">Detail</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => openEmpEdit(emp)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1.5 @4xl:px-2.5 @4xl:py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              title={`Ubah ${emp.name}`}
+                              aria-label={`Ubah ${emp.name}`}
                             >
                               <Edit2 className="h-3.5 w-3.5 text-orange-600" />
-                              Ubah
+                              <span className="hidden @4xl:inline">Ubah</span>
                             </button>
                             {emp.nip !== currentUser.nip && (
                               <button
@@ -669,13 +767,21 @@ export const EmployeesPage: React.FC = () => {
               <select
                 required
                 value={empState.employment_status}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextStatus = e.target.value as EmploymentStatus;
+                  const keepParallel = nextStatus.trim().toLowerCase() === 'karyawan';
                   setEmpState({
                     ...empState,
-                    employment_status: e.target.value as EmploymentStatus,
+                    employment_status: nextStatus,
                     internship_type: '',
-                  })
-                }
+                    parallel_role_type: keepParallel ? empState.parallel_role_type : '',
+                    parallel_position_id: keepParallel
+                      ? empState.parallel_position_id
+                      : '',
+                    parallel_start_date: keepParallel ? empState.parallel_start_date : '',
+                    parallel_end_date: keepParallel ? empState.parallel_end_date : '',
+                  });
+                }}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
               >
                 {employmentStatusOptions.length === 0 &&
@@ -800,6 +906,181 @@ export const EmployeesPage: React.FC = () => {
               />
             </div>
           </div>
+
+          {empState.employment_status.trim().toLowerCase() === 'karyawan' && (
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800">
+                    Penugasan Paralel Aktif (Magang / PLT)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Posisi resmi tetap tersimpan agar dapat menilai sesuai jabatan asli sambil menjalani Magang atau PLT.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={
+                    empState.parallel_role_type === 'Magang' ||
+                    empState.parallel_role_type === 'PLT'
+                  }
+                  onClick={() => {
+                    const currentlyOn =
+                      empState.parallel_role_type === 'Magang' ||
+                      empState.parallel_role_type === 'PLT';
+                    if (currentlyOn) {
+                      setEmpState({
+                        ...empState,
+                        parallel_role_type: '',
+                        parallel_position_id: '',
+                        parallel_start_date: '',
+                        parallel_end_date: '',
+                      });
+                    } else {
+                      const defaultPos =
+                        db.positions.find((p) => p.id !== empState.position_id)?.id ||
+                        db.positions[0]?.id ||
+                        '';
+                      setEmpState({
+                        ...empState,
+                        parallel_role_type: 'Magang',
+                        parallel_position_id: defaultPos,
+                        parallel_start_date:
+                          empState.parallel_start_date ||
+                          new Date().toISOString().slice(0, 10),
+                        parallel_end_date: '',
+                      });
+                    }
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    empState.parallel_role_type === 'Magang' ||
+                    empState.parallel_role_type === 'PLT'
+                      ? 'bg-orange-600'
+                      : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      empState.parallel_role_type === 'Magang' ||
+                      empState.parallel_role_type === 'PLT'
+                        ? 'translate-x-6'
+                        : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {(empState.parallel_role_type === 'Magang' ||
+                empState.parallel_role_type === 'PLT') && (
+                <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Jenis Penugasan Paralel *
+                    </label>
+                    <select
+                      value={empState.parallel_role_type}
+                      onChange={(e) =>
+                        setEmpState({
+                          ...empState,
+                          parallel_role_type: e.target.value as ParallelRoleType,
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+                    >
+                      <option value="Magang">Magang</option>
+                      <option value="PLT">PLT (Pelaksana Tugas)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Posisi {empState.parallel_role_type} *
+                    </label>
+                    <select
+                      value={empState.parallel_position_id || ''}
+                      onChange={(e) =>
+                        setEmpState({
+                          ...empState,
+                          parallel_position_id: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+                      required
+                    >
+                      <option value="">-- Pilih Posisi --</option>
+                      {db.positions.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {formatPositionLabel(p)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Dari Tanggal *
+                    </label>
+                    <input
+                      type="date"
+                      value={empState.parallel_start_date || ''}
+                      onChange={(e) =>
+                        setEmpState({
+                          ...empState,
+                          parallel_start_date: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Sampai Tanggal (Kosongkan jika masih aktif)
+                    </label>
+                    <input
+                      type="date"
+                      value={empState.parallel_end_date || ''}
+                      onChange={(e) =>
+                        setEmpState({
+                          ...empState,
+                          parallel_end_date: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {editingEmpNip && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSyncTrack}
+                  onChange={(e) => setAutoSyncTrack(e.target.checked)}
+                  className="accent-orange-600"
+                />
+                <span>
+                  Catat otomatis perubahan status/posisi/paralel ke Track Record
+                </span>
+              </label>
+              {autoSyncTrack && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    Tanggal Efektif:
+                  </span>
+                  <input
+                    type="date"
+                    value={trackEffectiveDate}
+                    onChange={(e) => setTrackEffectiveDate(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-mono"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
             <div>
@@ -985,7 +1266,21 @@ export const EmployeesPage: React.FC = () => {
         onConfirm={handleConfirmDeleteEmployee}
         title="Hapus Data Karyawan"
         itemName={deleteTarget ? `${deleteTarget.name} (NIP ${deleteTarget.nip})` : undefined}
-        description="Data karyawan beserta penugasan toko handling-nya akan dihapus permanen. Pastikan karyawan ini tidak lagi memiliki jadwal penilaian aktif."
+        description="Data karyawan beserta penugasan toko handling-nya akan dipindahkan ke penampung Data Terhapus di menu Riwayat Perubahan dan masih dapat di-Restore oleh SuperAdmin."
+      />
+
+      <EmployeeProfileTrackModal
+        employee={
+          profileModalNip
+            ? db.employees.find((e) => e.nip === profileModalNip) || null
+            : null
+        }
+        onClose={() => setProfileModalNip(null)}
+        canManage={true}
+        onEditEmployee={(emp) => {
+          setProfileModalNip(null);
+          openEmpEdit(emp);
+        }}
       />
     </div>
   );

@@ -11,7 +11,63 @@ import type {
   SanctionType,
   ScheduledAssessment,
 } from '../types';
-import { formatAreaLabel, formatPositionLabel, formatStoreLabel } from './formatters';
+import {
+  formatAreaLabel,
+  formatPositionLabel,
+  formatStoreLabel,
+  hasActiveParallelRole,
+} from './formatters';
+
+export interface EmployeeRolePair {
+  status: string;
+  position_id: string;
+  isParallel: boolean;
+}
+
+/**
+ * Returns active (status, position_id) identity pairs for an employee:
+ * 1) Official primary track
+ * 2) Active parallel track (Magang / PLT) if status is Karyawan
+ */
+export function getEmployeeActiveRolePairs(emp: Employee): EmployeeRolePair[] {
+  const pairs: EmployeeRolePair[] = [
+    {
+      status: emp.employment_status || '',
+      position_id: emp.position_id || '',
+      isParallel: false,
+    },
+  ];
+  if (hasActiveParallelRole(emp)) {
+    pairs.push({
+      status: emp.parallel_role_type || '',
+      position_id: emp.parallel_position_id || '',
+      isParallel: true,
+    });
+  }
+  return pairs;
+}
+
+/**
+ * Check whether any active role pair of an employee matches a status and/or position filter
+ * without cross-contaminating official status with parallel position.
+ */
+export function matchEmployeeRolePair(
+  emp: Employee,
+  statusFilter?: string,
+  positionFilter?: string
+): EmployeeRolePair | undefined {
+  const cleanStatus = (statusFilter || '').trim().toLowerCase();
+  const cleanPos = (positionFilter || '').trim();
+  return getEmployeeActiveRolePairs(emp).find((pair) => {
+    const statusOk =
+      !cleanStatus ||
+      cleanStatus === 'all' ||
+      pair.status.trim().toLowerCase() === cleanStatus;
+    const posOk =
+      !cleanPos || cleanPos === 'ALL' || pair.position_id === cleanPos;
+    return statusOk && posOk;
+  });
+}
 
 export interface StandaloneScoreRow {
   employee: Employee;
@@ -25,6 +81,7 @@ export interface StandaloneScoreRow {
   scheduleId: string;
   stageLabel?: string;
   effectivePositionId: string;
+  effectiveEmploymentStatus: string;
   periodLabel: string;
   year: number;
   quarter?: number;
@@ -55,6 +112,7 @@ export interface GroupAssessmentMatrixRow {
   employee: Employee;
   storeName: string;
   areaName: string;
+  effectivePositionId: string;
   positionName: string;
   groupAssessment: GroupAssessment;
   periodCells: Record<string, GroupPeriodCell>;
@@ -159,6 +217,66 @@ export function scoreAssignment(
     score: count > 0 ? Number((total / count).toFixed(2)) : null,
     pendingEssayCount,
   };
+}
+
+export function isAllYearsStandard(
+  standard: Pick<AssessmentStandard, 'year' | 'is_all_years'>
+): boolean {
+  return Boolean(
+    standard.is_all_years || standard.year === null || standard.year === undefined
+  );
+}
+
+export function resolveAssessmentStandard(
+  standards: AssessmentStandard[],
+  assessmentGroupId: string,
+  positionId: string,
+  scheduleYear: number,
+  employee?: Pick<Employee, 'employment_status' | 'internship_type'> | string
+): AssessmentStandard | undefined {
+  const empCandidates =
+    typeof employee === 'string'
+      ? [employee.trim().toLowerCase()].filter(Boolean)
+      : [
+          employee?.employment_status?.trim().toLowerCase() || '',
+          employee?.internship_type?.trim().toLowerCase() || '',
+        ].filter(Boolean);
+
+  const matchingScope = standards.filter(
+    (st) =>
+      st.assessment_group_id === assessmentGroupId && st.position_id === positionId
+  );
+
+  const isExactEmp = (st: AssessmentStandard) => {
+    const stdEmp = (st.employment_status || '').trim().toLowerCase();
+    return Boolean(stdEmp && empCandidates.includes(stdEmp));
+  };
+
+  const isAllEmp = (st: AssessmentStandard) =>
+    !(st.employment_status || '').trim();
+
+  // Prioritas 1: Jenis Karyawan spesifik + Tahun spesifik
+  if (empCandidates.length > 0) {
+    const p1 = matchingScope.find(
+      (st) => isExactEmp(st) && !isAllYearsStandard(st) && st.year === scheduleYear
+    );
+    if (p1) return p1;
+  }
+
+  // Prioritas 2: Semua Jenis Karyawan + Tahun spesifik
+  const p2 = matchingScope.find(
+    (st) => isAllEmp(st) && !isAllYearsStandard(st) && st.year === scheduleYear
+  );
+  if (p2) return p2;
+
+  // Prioritas 3: Jenis Karyawan spesifik + Semua Periode Tahun
+  if (empCandidates.length > 0) {
+    const p3 = matchingScope.find((st) => isExactEmp(st) && isAllYearsStandard(st));
+    if (p3) return p3;
+  }
+
+  // Prioritas 4 (Fallback umum): Semua Jenis Karyawan + Semua Periode Tahun
+  return matchingScope.find((st) => isAllEmp(st) && isAllYearsStandard(st));
 }
 
 export function evaluateStandard(
@@ -335,11 +453,18 @@ export function computeStandaloneRecap(
       schedule.target_position_id ||
       employee.position_id;
 
-    const standard = db.assessment_standards.find(
-      (st) =>
-        st.assessment_group_id === assessment.assessment_group_id &&
-        st.position_id === frozenPositionId &&
-        st.year === schedule.year
+    const frozenEmploymentStatus =
+      assignments.find((a) => a.target_employment_status_snapshot)
+        ?.target_employment_status_snapshot ||
+      schedule.target_employment_status ||
+      employee.employment_status;
+
+    const standard = resolveAssessmentStandard(
+      db.assessment_standards,
+      assessment.assessment_group_id,
+      frozenPositionId,
+      schedule.year,
+      frozenEmploymentStatus
     );
     const evalResult = evaluateStandard(finalScore, standard);
 
@@ -360,6 +485,7 @@ export function computeStandaloneRecap(
       scheduleId: schedule.id,
       stageLabel: schedule.stage_label?.trim() || undefined,
       effectivePositionId: frozenPositionId,
+      effectiveEmploymentStatus: frozenEmploymentStatus,
       periodLabel: schedule.period_label,
       year: schedule.year,
       quarter: schedule.quarter,
@@ -411,7 +537,16 @@ export function computeGroupAssessmentMatrix(
 
   const targetEmployees = db.employees.filter((emp) => {
     if (!emp.is_active) return false;
-    if (!ga.position_ids.includes(emp.position_id)) return false;
+    const matchesOfficial = ga.position_ids.includes(emp.position_id);
+    const matchesParallel =
+      hasActiveParallelRole(emp) &&
+      ga.position_ids.includes(emp.parallel_position_id || '');
+    const hasScopedScores = allStandalone.some(
+      (s) =>
+        s.employee.nip === emp.nip &&
+        ga.position_ids.includes(s.effectivePositionId)
+    );
+    if (!matchesOfficial && !matchesParallel && !hasScopedScores) return false;
     if (currentUser.role === 'User') return emp.nip === currentUser.nip;
     if (visibleStoreIds && !visibleStoreIds.includes(emp.store_id)) return false;
     return true;
@@ -435,7 +570,11 @@ export function computeGroupAssessmentMatrix(
   const rows: GroupAssessmentMatrixRow[] = [];
 
   for (const emp of targetEmployees) {
-    const empScores = allStandalone.filter((s) => s.employee.nip === emp.nip);
+    const empScores = allStandalone.filter(
+      (s) =>
+        s.employee.nip === emp.nip &&
+        (ga.position_ids.length === 0 || ga.position_ids.includes(s.effectivePositionId))
+    );
     const periodCells: Record<string, GroupPeriodCell> = {};
 
     let triggerCount = 0;
@@ -608,13 +747,20 @@ export function computeGroupAssessmentMatrix(
 
     const store = db.stores.find((s) => s.id === emp.store_id);
     const area = db.areas.find((a) => a.id === emp.area_id);
-    const position = db.positions.find((p) => p.id === emp.position_id);
+    const matchedGroupPosId = ga.position_ids.includes(emp.position_id)
+      ? emp.position_id
+      : hasActiveParallelRole(emp) &&
+          ga.position_ids.includes(emp.parallel_position_id || '')
+        ? emp.parallel_position_id!
+        : empScores[0]?.effectivePositionId || emp.position_id;
+    const position = db.positions.find((p) => p.id === matchedGroupPosId);
 
     rows.push({
       employee: emp,
       storeName: store ? formatStoreLabel(store) : emp.store_id,
       areaName: area ? formatAreaLabel(area) : emp.area_id,
-      positionName: position ? formatPositionLabel(position) : emp.position_id,
+      effectivePositionId: matchedGroupPosId,
+      positionName: position ? formatPositionLabel(position) : matchedGroupPosId,
       groupAssessment: ga,
       periodCells,
       year1Average,
@@ -631,42 +777,196 @@ export function computeGroupAssessmentMatrix(
   return rows;
 }
 
+function shuffleCopy<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 /**
  * Resolve eligible random assessors for a target employee based on composition rules.
+ * Distributes quota proportionally across selected assessor positions and redirects any
+ * unfilled slot (e.g. when a position only contains the target employee) to the
+ * position with the most remaining eligible candidates in the store.
  */
 export function pickRandomAssessors(
   target: Employee,
-  schedule: Pick<ScheduledAssessment, 'target_store_id'>,
+  schedule: Pick<ScheduledAssessment, 'target_store_id' | 'target_position_id'>,
   assessment: AppDatabaseState['assessments'][number],
-  db: AppDatabaseState
+  db: AppDatabaseState,
+  targetPositionOverride?: string
 ): Employee[] {
-  const candidates = db.employees.filter((emp) => {
-    if (!emp.is_active || emp.nip === target.nip) return false;
+  const quota = Math.max(1, assessment.assessor_quota || 1);
+  const effectiveTargetStore = target.store_id || schedule.target_store_id || '';
+  const effectiveTargetPositionId =
+    targetPositionOverride || schedule.target_position_id || target.position_id;
+  const allPositionIds = db.positions.map((p) => p.id);
 
-    if (!assessment.allow_cross_placement_assessor && emp.store_id !== target.store_id) {
-      return false;
-    }
-
-    if (assessment.assessor_rules.length === 0) {
+  if (assessment.assessor_rules.length === 0) {
+    const fallbackCandidates = db.employees.filter((emp) => {
+      if (!emp.is_active || emp.nip === target.nip) return false;
+      if (!assessment.allow_cross_placement_assessor && emp.store_id !== effectiveTargetStore) {
+        return false;
+      }
       return emp.store_id === (schedule.target_store_id || target.store_id);
+    });
+    return shuffleCopy(fallbackCandidates).slice(0, quota);
+  }
+
+  const matchingRules = assessment.assessor_rules.filter(
+    (rule) =>
+      rule.target_position_ids.length === 0 ||
+      rule.target_position_ids.includes(effectiveTargetPositionId)
+  );
+
+  if (matchingRules.length === 0) return [];
+
+  const getRuleStores = (rule: AppDatabaseState['assessments'][number]['assessor_rules'][number]) => {
+    if (rule.assessor_store_ids && rule.assessor_store_ids.length > 0) {
+      return rule.assessor_store_ids;
+    }
+    return rule.assessor_store_id ? [rule.assessor_store_id] : ['ALL'];
+  };
+
+  const getRulePositions = (rule: AppDatabaseState['assessments'][number]['assessor_rules'][number]) => {
+    const raw =
+      rule.assessor_position_ids && rule.assessor_position_ids.length > 0
+        ? rule.assessor_position_ids
+        : rule.assessor_position_id && rule.assessor_position_id !== 'ALL'
+          ? [rule.assessor_position_id]
+          : [];
+    if (raw.length === 0 || raw.includes('ALL')) {
+      return allPositionIds;
+    }
+    return Array.from(new Set(raw));
+  };
+
+  // Evaluate each candidate's active (status, position_id) pairs independently
+  // so official roles (e.g. Karyawan SA) and active parallel roles (Magang KAS / PLT SPV)
+  // remain strictly isolated per rule.
+  const matchedPositionsByNip = new Map<string, string[]>();
+  const candidates: Employee[] = [];
+
+  for (const emp of db.employees) {
+    if (!emp.is_active || emp.nip === target.nip) continue;
+    if (!assessment.allow_cross_placement_assessor && emp.store_id !== effectiveTargetStore) {
+      continue;
     }
 
-    return assessment.assessor_rules.some((rule) => {
-      const statusMatch = rule.assessor_employment_status === emp.employment_status;
-      const storeMatch =
-        rule.assessor_store_id === 'ALL' || rule.assessor_store_id === emp.store_id;
-      const posMatch =
-        rule.assessor_position_id === 'ALL' ||
-        rule.assessor_position_id === emp.position_id;
-      const targetPosMatch =
-        rule.target_position_ids.length === 0 ||
-        rule.target_position_ids.includes(target.position_id);
-      return statusMatch && storeMatch && posMatch && targetPosMatch;
-    });
-  });
+    const rolePairs = getEmployeeActiveRolePairs(emp);
+    const qualifiedPosIds = new Set<string>();
 
-  const shuffled = [...candidates].sort(() => Math.random() - 0.5);
-  return shuffled.slice(0, Math.max(1, assessment.assessor_quota));
+    for (const rule of matchingRules) {
+      const ruleStores = getRuleStores(rule);
+      const storeMatch =
+        ruleStores.length === 0 ||
+        ruleStores.includes('ALL') ||
+        ruleStores.includes(emp.store_id);
+      if (!storeMatch) continue;
+
+      const rulePositions = getRulePositions(rule);
+      const cleanRuleStatus = (rule.assessor_employment_status || '').trim().toLowerCase();
+
+      for (const pair of rolePairs) {
+        const statusMatch =
+          !cleanRuleStatus || pair.status.trim().toLowerCase() === cleanRuleStatus;
+        const posMatch =
+          rulePositions.length === 0 || rulePositions.includes(pair.position_id);
+        if (statusMatch && posMatch && pair.position_id) {
+          qualifiedPosIds.add(pair.position_id);
+        }
+      }
+    }
+
+    if (qualifiedPosIds.size > 0) {
+      candidates.push(emp);
+      matchedPositionsByNip.set(emp.nip, Array.from(qualifiedPosIds));
+    }
+  }
+
+  if (candidates.length === 0) return [];
+
+  const configuredPosSet = new Set<string>();
+  for (const rule of matchingRules) {
+    for (const pid of getRulePositions(rule)) {
+      configuredPosSet.add(pid);
+    }
+  }
+  const configuredPosIds = Array.from(configuredPosSet);
+  if (configuredPosIds.length === 0) {
+    return shuffleCopy(candidates).slice(0, quota);
+  }
+
+  // Group and randomly shuffle eligible candidates by their matched position(s)
+  const buckets = new Map<string, Employee[]>();
+  for (const emp of candidates) {
+    const empMatchedPos = matchedPositionsByNip.get(emp.nip) || [emp.position_id];
+    for (const posId of empMatchedPos) {
+      const list = buckets.get(posId) || [];
+      list.push(emp);
+      buckets.set(posId, list);
+    }
+  }
+  for (const [posId, list] of buckets.entries()) {
+    buckets.set(posId, shuffleCopy(list));
+  }
+
+  const picked: Employee[] = [];
+  const pickedNips = new Set<string>();
+
+  const getAvailableForPos = (posId: string): Employee[] =>
+    (buckets.get(posId) || []).filter((emp) => !pickedNips.has(emp.nip));
+
+  // Stage 1: Initial proportional quota distribution across configured assessor positions
+  const baseCount = Math.floor(quota / configuredPosIds.length);
+  const remainder = quota % configuredPosIds.length;
+  const initialAlloc = new Map<string, number>();
+
+  for (const posId of configuredPosIds) {
+    initialAlloc.set(posId, baseCount);
+  }
+
+  if (remainder > 0) {
+    const rankedForRemainder = shuffleCopy(configuredPosIds).sort(
+      (a, b) => getAvailableForPos(b).length - getAvailableForPos(a).length
+    );
+    for (let i = 0; i < remainder; i++) {
+      const pid = rankedForRemainder[i];
+      initialAlloc.set(pid, (initialAlloc.get(pid) || 0) + 1);
+    }
+  }
+
+  // Stage 2: Draw up to initial allocation for each position
+  for (const posId of configuredPosIds) {
+    const targetSlots = initialAlloc.get(posId) || 0;
+    if (targetSlots <= 0) continue;
+    const pool = getAvailableForPos(posId);
+    for (let i = 0; i < Math.min(targetSlots, pool.length); i++) {
+      const chosen = pool[i];
+      picked.push(chosen);
+      pickedNips.add(chosen.nip);
+    }
+  }
+
+  // Stage 3: Reallocate any deficit (e.g. position with 0 available staff)
+  // to the assessor position with the most remaining eligible candidates
+  while (picked.length < quota) {
+    const rankedRemaining = shuffleCopy(configuredPosIds)
+      .map((posId) => ({ posId, available: getAvailableForPos(posId) }))
+      .filter((entry) => entry.available.length > 0)
+      .sort((a, b) => b.available.length - a.available.length);
+
+    if (rankedRemaining.length === 0) break;
+
+    const chosen = rankedRemaining[0].available[0];
+    picked.push(chosen);
+    pickedNips.add(chosen.nip);
+  }
+
+  return picked;
 }
 
 /**
@@ -680,7 +980,15 @@ export function resolveAssignedQuestions(
   const resultIds: string[] = [];
 
   for (const block of assessment.question_blocks) {
-    if (block.position_id && block.position_id !== targetPositionId) continue;
+    const blockPositionIds =
+      block.position_ids && block.position_ids.length > 0
+        ? block.position_ids
+        : block.position_id
+          ? [block.position_id]
+          : [];
+    if (blockPositionIds.length > 0 && !blockPositionIds.includes(targetPositionId)) {
+      continue;
+    }
 
     if (!block.is_random && block.selected_question_ids.length > 0) {
       resultIds.push(...block.selected_question_ids.slice(0, block.question_count));

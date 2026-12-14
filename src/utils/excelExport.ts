@@ -11,7 +11,7 @@ export function exportStandaloneToExcel(rows: StandaloneScoreRow[], filename = '
     Jabatan: r.positionName,
     Toko: r.storeName,
     Area: r.areaName,
-    Status: r.employee.employment_status,
+    Status: r.effectiveEmploymentStatus,
     'Kelompok Penilaian': r.assessmentGroupName,
     Penilaian: r.assessmentName,
     Periode: r.periodLabel,

@@ -18,8 +18,10 @@ import { formatPositionCode, formatPositionLabel } from '../utils/formatters';
 import { sanitizeRichTextHtml, stripHtmlToPlainText } from '../utils/richText';
 import { RichTextEditor } from '../components/RichText';
 import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
+import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import type {
   CustomOptionScoringMode,
+  DeletedRecordEntry,
   Question,
   QuestionAnswerSource,
   QuestionLevel,
@@ -50,7 +52,7 @@ interface QuestionFolderSection {
 }
 
 export const QuestionsPage: React.FC = () => {
-  const { db, mutateDb } = useApp();
+  const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -59,6 +61,7 @@ export const QuestionsPage: React.FC = () => {
   const [formMode, setFormMode] = useState<'create' | 'duplicate' | 'edit'>('create');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<Question | null>(null);
+  const [pendingSubTrash, setPendingSubTrash] = useState<DeletedRecordEntry[]>([]);
 
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [groupFormName, setGroupFormName] = useState('');
@@ -316,6 +319,7 @@ export const QuestionsPage: React.FC = () => {
         : undefined) || db.question_groups[0];
     setFormMode('create');
     setEditingId(null);
+    setPendingSubTrash([]);
     setFormState({
       id: newUuid(),
       question_group_id: targetGroup?.id || '',
@@ -338,6 +342,7 @@ export const QuestionsPage: React.FC = () => {
   const openEdit = (q: Question) => {
     setFormMode('edit');
     setEditingId(q.id);
+    setPendingSubTrash([]);
     const cloned = structuredClone(q);
     cloned.answer_source = cloned.answer_source || 'master';
     cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
@@ -350,6 +355,7 @@ export const QuestionsPage: React.FC = () => {
   const openDuplicate = (q: Question) => {
     setFormMode('duplicate');
     setEditingId(null);
+    setPendingSubTrash([]);
     const cloned = structuredClone(q);
     cloned.id = newUuid();
     cloned.answer_source = cloned.answer_source || 'master';
@@ -469,6 +475,10 @@ export const QuestionsPage: React.FC = () => {
         ...prev,
         question_groups: updatedGroups,
         questions: updatedQuestions,
+        deleted_records:
+          editingId && pendingSubTrash.length > 0
+            ? [...pendingSubTrash, ...(prev.deleted_records || [])]
+            : prev.deleted_records || [],
       };
     });
 
@@ -476,6 +486,7 @@ export const QuestionsPage: React.FC = () => {
       enterFolder(formState.question_group_id);
     }
 
+    setPendingSubTrash([]);
     setFormOpen(false);
     showToast(
       formMode === 'duplicate'
@@ -489,12 +500,33 @@ export const QuestionsPage: React.FC = () => {
     if (!deleteTarget) return;
     if (deleteTarget.kind === 'question') {
       const targetId = deleteTarget.question.id;
-      mutateDb((prev) => ({
-        ...prev,
-        questions: prev.questions.filter((q) => q.id !== targetId),
-      }));
-      showToast('Dihapus', 'Butir pertanyaan telah dihapus.', 'info');
+      mutateDb((prev) => softDeleteMainEntity(prev, 'question', targetId, currentUser));
+      showToast(
+        'Dipindahkan ke Data Terhapus',
+        'Butir pertanyaan dipindah ke Data Terhapus (Riwayat Perubahan).',
+        'info'
+      );
     } else if (deleteTarget.kind === 'custom-option' && formState) {
+      if (editingId) {
+        const savedQ = db.questions.find((q) => q.id === editingId);
+        const savedOpt = (savedQ?.custom_options || []).find(
+          (o) => o.id === deleteTarget.id
+        );
+        if (savedQ && savedOpt) {
+          const entry = buildTrashEntry(currentUser, {
+            entity_type: 'question_custom_option',
+            record_scope: 'sub_item',
+            entity_key: savedOpt.id,
+            module_name: 'Pertanyaan · Opsi Manual',
+            item_label: savedOpt.label || deleteTarget.label,
+            parent_ref: savedQ.id,
+            parent_label: stripHtmlToPlainText(savedQ.title) || '(Pertanyaan)',
+            related_summary: `Skor ${savedOpt.score}${savedOpt.is_correct ? ' · Kunci Benar' : ''}`,
+            payload: { record: savedOpt },
+          });
+          setPendingSubTrash((prev) => [entry, ...prev]);
+        }
+      }
       setFormState({
         ...formState,
         custom_options: (formState.custom_options || []).filter(
@@ -529,14 +561,14 @@ export const QuestionsPage: React.FC = () => {
     const targetFolderId = questionGroup ? questionGroup.id : '__orphaned__';
 
     return (
-      <tr key={q.id} className="hover:bg-slate-50/70">
+      <tr key={q.id} className="hover:bg-slate-50/70 align-top">
         <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
           {rowNumber}
         </td>
-        <td className="px-4 py-3 max-w-md">
+        <td className="min-w-[280px] px-4 py-3 whitespace-normal break-words">
           <p className="font-semibold text-slate-900">{plainTitle}</p>
           {plainDescription && (
-            <p className="mt-0.5 text-[11px] text-slate-500 line-clamp-2">
+            <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed whitespace-normal break-words">
               {plainDescription}
             </p>
           )}
@@ -759,22 +791,22 @@ export const QuestionsPage: React.FC = () => {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[820px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold w-12 text-center">
+                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
                         No
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[280px] px-4 py-2.5 font-semibold">
                         Judul &amp; Deskripsi Soal
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[170px] px-4 py-2.5 font-semibold whitespace-nowrap">
                         Tipe &amp; Level
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[140px] px-4 py-2.5 font-semibold">
                         Jabatan Target
                       </th>
-                      <th className="px-4 py-2.5 font-semibold text-right">
+                      <th className="min-w-[160px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Aksi
                       </th>
                     </tr>
@@ -942,25 +974,25 @@ export const QuestionsPage: React.FC = () => {
               )}
 
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[990px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold w-12 text-center">
+                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
                         No
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[280px] px-4 py-2.5 font-semibold">
                         Judul &amp; Deskripsi Soal
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[170px] px-4 py-2.5 font-semibold">
                         Kelompok
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[170px] px-4 py-2.5 font-semibold whitespace-nowrap">
                         Tipe &amp; Level
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[140px] px-4 py-2.5 font-semibold">
                         Jabatan Target
                       </th>
-                      <th className="px-4 py-2.5 font-semibold text-right">
+                      <th className="min-w-[160px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Aksi
                       </th>
                     </tr>
@@ -1511,8 +1543,8 @@ export const QuestionsPage: React.FC = () => {
         }
         description={
           deleteTarget?.kind === 'question'
-            ? 'Pertanyaan yang dihapus tidak akan muncul pada penjadwalan baru.'
-            : 'Opsi jawaban ini akan dihapus dari daftar opsi manual soal.'
+            ? 'Pertanyaan yang dihapus akan dipindahkan ke Data Terhapus (Riwayat Perubahan) dan masih dapat dipulihkan (Restore).'
+            : 'Opsi jawaban ini akan dihapus dari draf soal dan tercatat ke Data Terhapus saat perubahan disimpan.'
         }
       />
     </div>

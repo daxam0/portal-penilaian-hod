@@ -25,6 +25,7 @@ import type { MenuId } from '../types';
 import { MENU_ROUTES } from '../utils/routes';
 import { PWAInstallButton } from './PWAInstallButton';
 import { OfflineIndicator } from './OfflineIndicator';
+import { EmployeeProfileTrackModal } from './EmployeeProfileTrackModal';
 import { Modal } from './UIPrimitives';
 import { getVisibleStoreIdsForUser } from '../utils/scoringEngine';
 import { formatStoreLabel } from '../utils/formatters';
@@ -77,6 +78,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   });
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [profileTrackOpen, setProfileTrackOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -312,6 +314,19 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </div>
 
                 <div className="py-1">
+                  {currentUser.nip !== 'MASTER' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setProfileTrackOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <History className="h-4 w-4 text-slate-400" />
+                      <span>Profil &amp; Track Record Saya</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -408,7 +423,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         {/* Main Content Area */}
         <div className="flex flex-1 flex-col min-w-0 pb-20 md:pb-0">
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+          <main className="flex-1 w-full p-4 sm:p-6 lg:p-8">
             {tableErrors.length > 0 && (
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -612,6 +627,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </Modal>
 
       <OfflineIndicator />
+
+      {profileTrackOpen && currentUser.nip !== 'MASTER' && (
+        <EmployeeProfileTrackModal
+          employee={
+            db.employees.find((e) => e.nip === currentUser.nip) || currentUser
+          }
+          onClose={() => setProfileTrackOpen(false)}
+          canManage={currentUser.role === 'SuperAdmin'}
+        />
+      )}
     </div>
   );
 };

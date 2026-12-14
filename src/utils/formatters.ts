@@ -1,4 +1,4 @@
-import type { AppDatabaseState, Area, Position, Store } from '../types';
+import type { AppDatabaseState, Area, Employee, Position, Store } from '../types';
 
 function formatCodeNameLabel(
   codeRaw?: string | null,
@@ -86,6 +86,33 @@ export function formatEmployeeStatusWithPosition(
     return `${st} ${pos}`;
   }
   return st;
+}
+
+/**
+ * Check whether an official Karyawan employee currently holds an active parallel Magang or PLT assignment.
+ */
+export function hasActiveParallelRole(
+  emp?: Pick<Employee, 'employment_status' | 'parallel_role_type' | 'parallel_position_id'> | null
+): boolean {
+  if (!emp) return false;
+  return (
+    (emp.employment_status || '').trim().toLowerCase() === 'karyawan' &&
+    (emp.parallel_role_type === 'Magang' || emp.parallel_role_type === 'PLT') &&
+    Boolean((emp.parallel_position_id || '').trim())
+  );
+}
+
+/**
+ * Concise parallel assignment label, e.g. "Sedang Magang: KSR - Kasir" or "Sedang PLT: SPV - Supervisor".
+ */
+export function formatEmployeeParallelSummary(
+  emp: Pick<Employee, 'employment_status' | 'parallel_role_type' | 'parallel_position_id'>,
+  positions: Position[]
+): string {
+  if (!hasActiveParallelRole(emp)) return '';
+  const pos = positions.find((p) => p.id === emp.parallel_position_id);
+  const posLabel = pos ? formatPositionLabel(pos) : emp.parallel_position_id || '';
+  return `Sedang ${emp.parallel_role_type}: ${posLabel}`;
 }
 
 /**

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -37,6 +37,7 @@ import { newUuid } from '../utils/uuid';
 import { RichTextContent } from '../components/RichText';
 import {
   formatAreaLabel,
+  formatEmployeeParallelSummary,
   formatEmployeeStatusWithPosition,
   formatPositionLabel,
   formatStoreLabel,
@@ -74,11 +75,31 @@ type CompareModeType = 'employees' | 'stores' | 'periods';
 
 const DONUT_COLORS = ['#EA580C', '#16A34A', '#DC2626'];
 
+const DASHBOARD_TAB_KEY = 'portal_penilaian_tab_dashboard';
+
 export const DashboardPage: React.FC = () => {
   const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [activeTab, setActiveTab] = useState<DashboardTab>(() => {
+    try {
+      const saved = window.localStorage.getItem(DASHBOARD_TAB_KEY);
+      if (saved === 'overview' || saved === 'standalone' || saved === 'group-matrix') {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'overview';
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DASHBOARD_TAB_KEY, activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab]);
 
   // Selected Group Assessment ID for Tab 3
   const [selectedGaId, setSelectedGaId] = useState(
@@ -274,7 +295,7 @@ export const DashboardPage: React.FC = () => {
       }
       if (
         appliedFilters.employment_status &&
-        r.employee.employment_status !== appliedFilters.employment_status
+        r.effectiveEmploymentStatus !== appliedFilters.employment_status
       ) {
         return false;
       }
@@ -299,6 +320,7 @@ export const DashboardPage: React.FC = () => {
         r.employee.name,
         r.employee.nickname || '',
         r.employee.nip,
+        r.effectiveEmploymentStatus,
         r.employee.employment_status,
         r.storeName,
         r.positionName,
@@ -475,7 +497,7 @@ export const DashboardPage: React.FC = () => {
       if (dashStoreId !== 'ALL' && r.employee.store_id !== dashStoreId) return false;
       if (dashEmployeeNip !== 'ALL' && r.employee.nip !== dashEmployeeNip)
         return false;
-      if (dashPositionId !== 'ALL' && r.employee.position_id !== dashPositionId)
+      if (dashPositionId !== 'ALL' && r.effectivePositionId !== dashPositionId)
         return false;
       return true;
     });
@@ -807,17 +829,33 @@ export const DashboardPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full min-w-[960px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="px-4 py-3 font-semibold">Penilaian &amp; Kelompok</th>
-                        <th className="px-4 py-3 font-semibold">Periode &amp; Tahap</th>
-                        <th className="px-4 py-3 font-semibold">Posisi Saat Penilaian</th>
-                        <th className="px-4 py-3 font-semibold text-right">Kuesioner</th>
-                        <th className="px-4 py-3 font-semibold text-right">Presensi</th>
-                        <th className="px-4 py-3 font-semibold text-right">Skor Akhir</th>
-                        <th className="px-4 py-3 font-semibold">Status Kelulusan</th>
-                        <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                        <th className="min-w-[210px] px-4 py-3 font-semibold">
+                          Penilaian &amp; Kelompok
+                        </th>
+                        <th className="min-w-[140px] px-4 py-3 font-semibold">
+                          Periode &amp; Tahap
+                        </th>
+                        <th className="min-w-[170px] px-4 py-3 font-semibold">
+                          Posisi Saat Penilaian
+                        </th>
+                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Kuesioner
+                        </th>
+                        <th className="min-w-[85px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Presensi
+                        </th>
+                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Skor Akhir
+                        </th>
+                        <th className="min-w-[155px] px-4 py-3 font-semibold">
+                          Status Kelulusan
+                        </th>
+                        <th className="min-w-[125px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Aksi
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -842,7 +880,12 @@ export const DashboardPage: React.FC = () => {
                               </p>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-slate-700">{row.positionName}</td>
+                          <td className="px-4 py-3 text-slate-700">
+                            <p className="text-slate-800">{row.positionName}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {row.effectiveEmploymentStatus}
+                            </p>
+                          </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
                             {row.questionnaireScore}
                           </td>
@@ -1265,18 +1308,32 @@ export const DashboardPage: React.FC = () => {
                   onResetFilters={standaloneTable.resetFilters}
                 />
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full min-w-[1140px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="px-4 py-3 font-semibold text-center">Rank</th>
-                        <th className="px-4 py-3 font-semibold">Karyawan</th>
-                        <th className="px-4 py-3 font-semibold">Toko / Posisi</th>
-                        <th className="px-4 py-3 font-semibold">Penilaian & Periode</th>
-                        <th className="px-4 py-3 font-semibold text-right">Kuesioner</th>
-                        <th className="px-4 py-3 font-semibold text-right">Presensi</th>
-                        <th className="px-4 py-3 font-semibold text-right">Skor Akhir</th>
-                        <th className="px-4 py-3 font-semibold">Status Kelulusan</th>
-                        <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                        <th className="min-w-[60px] px-4 py-3 font-semibold text-center whitespace-nowrap">
+                          Rank
+                        </th>
+                        <th className="min-w-[180px] px-4 py-3 font-semibold">Karyawan</th>
+                        <th className="min-w-[170px] px-4 py-3 font-semibold">Toko / Posisi</th>
+                        <th className="min-w-[200px] px-4 py-3 font-semibold">
+                          Penilaian &amp; Periode
+                        </th>
+                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Kuesioner
+                        </th>
+                        <th className="min-w-[85px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Presensi
+                        </th>
+                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Skor Akhir
+                        </th>
+                        <th className="min-w-[165px] px-4 py-3 font-semibold">
+                          Status Kelulusan
+                        </th>
+                        <th className="min-w-[150px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                          Aksi
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1296,7 +1353,7 @@ export const DashboardPage: React.FC = () => {
                                 {row.employee.name}
                               </p>
                               <p className="text-[11px] font-mono text-slate-500 tabular-nums">
-                                NIP {row.employee.nip} · {row.employee.employment_status}
+                                NIP {row.employee.nip} · {row.effectiveEmploymentStatus}
                               </p>
                             </td>
                             <td className="px-4 py-3">
@@ -1420,30 +1477,38 @@ export const DashboardPage: React.FC = () => {
                   onResetFilters={groupMatrixTable.resetFilters}
                 />
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full min-w-[1120px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="px-4 py-3 font-semibold">Karyawan & Toko</th>
+                        <th className="min-w-[200px] px-4 py-3 font-semibold">
+                          Karyawan &amp; Toko
+                        </th>
                         {groupPeriods.map((p) => (
                           <th
                             key={p}
-                            className="px-3 py-3 font-semibold text-right whitespace-nowrap"
+                            className="min-w-[85px] px-3 py-3 font-semibold text-right whitespace-nowrap"
                           >
                             {p}
                           </th>
                         ))}
-                        <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
+                        <th className="min-w-[80px] px-3 py-3 font-semibold text-right whitespace-nowrap">
                           Thn ke-1
                         </th>
-                        <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
+                        <th className="min-w-[80px] px-3 py-3 font-semibold text-right whitespace-nowrap">
                           Thn ke-2
                         </th>
-                        <th className="px-3 py-3 font-semibold text-right whitespace-nowrap">
+                        <th className="min-w-[90px] px-3 py-3 font-semibold text-right whitespace-nowrap">
                           Skor Siklus
                         </th>
-                        <th className="px-4 py-3 font-semibold">Status Trigger & Pemulihan</th>
-                        <th className="px-4 py-3 font-semibold">Log Monitoring Bulanan</th>
-                        <th className="px-4 py-3 font-semibold">Rekomendasi Otomatis</th>
+                        <th className="min-w-[200px] px-4 py-3 font-semibold">
+                          Status Trigger &amp; Pemulihan
+                        </th>
+                        <th className="min-w-[240px] px-4 py-3 font-semibold">
+                          Log Monitoring Bulanan
+                        </th>
+                        <th className="min-w-[180px] px-4 py-3 font-semibold">
+                          Rekomendasi Otomatis
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1506,7 +1571,7 @@ export const DashboardPage: React.FC = () => {
                                 <SemanticStatusText tone="success" label={row.recoveryStatus} />
                               )}
                             </td>
-                            <td className="px-4 py-3 max-w-[240px] text-[11px] text-slate-600">
+                            <td className="min-w-[240px] px-4 py-3 text-[11px] text-slate-600 whitespace-normal break-words leading-relaxed">
                               {row.monthlyLogsSummary}
                             </td>
                             <td className="px-4 py-3">
@@ -1956,7 +2021,11 @@ export const DashboardPage: React.FC = () => {
                   const pos = db.positions.find(
                     (p) => p.id === printTargetEmp.position_id
                   );
-                  return `${pos ? formatPositionLabel(pos) : printTargetEmp.position_id} · ${formatEmployeeStatusWithPosition(printTargetEmp.employment_status, pos?.name)}`;
+                  const parallelText = formatEmployeeParallelSummary(
+                    printTargetEmp,
+                    db.positions
+                  );
+                  return `${pos ? formatPositionLabel(pos) : printTargetEmp.position_id} · ${formatEmployeeStatusWithPosition(printTargetEmp.employment_status, pos?.name)}${parallelText ? ` · ${parallelText}` : ''}`;
                 })()}
               </p>
             </div>
@@ -1982,7 +2051,7 @@ export const DashboardPage: React.FC = () => {
                   {r.stageLabel ? ` (${r.stageLabel})` : ''}
                 </td>
                 <td className="border border-slate-300 px-3 py-2">
-                  {r.assessmentName} ({r.positionName})
+                  {r.assessmentName} ({r.effectiveEmploymentStatus} · {r.positionName})
                 </td>
                 <td className="border border-slate-300 px-3 py-2 text-right font-mono">
                   {r.questionnaireScore}

@@ -22,11 +22,17 @@ import {
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { stripHtmlToPlainText } from '../utils/richText';
+import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import type {
   Assessment,
   AssessmentSchedulingMode,
+  DeletedRecordEntry,
   EmploymentStatus,
 } from '../types';
+import {
+  MultiSelectDropdown,
+  type MultiSelectOption,
+} from '../components/MultiSelectDropdown';
 import {
   Card,
   ConfirmDeleteModal,
@@ -53,7 +59,7 @@ interface AssessmentFolderSection {
 }
 
 export const AssessmentsPage: React.FC = () => {
-  const { db, mutateDb } = useApp();
+  const { db, currentUser, mutateDb } = useApp();
   const { showToast } = useToast();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -62,6 +68,7 @@ export const AssessmentsPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<Assessment | null>(null);
   const [stageDraft, setStageDraft] = useState('');
+  const [pendingSubTrash, setPendingSubTrash] = useState<DeletedRecordEntry[]>([]);
 
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [groupFormName, setGroupFormName] = useState('');
@@ -231,6 +238,26 @@ export const AssessmentsPage: React.FC = () => {
     [db.assessment_groups]
   );
 
+  const positionOptions = useMemo<MultiSelectOption[]>(
+    () =>
+      db.positions.map((p) => ({
+        value: p.id,
+        label: formatPositionLabel(p),
+      })),
+    [db.positions]
+  );
+
+  const storeLocationOptions = useMemo<MultiSelectOption[]>(
+    () => [
+      { value: 'ALL', label: 'Semua Toko', meta: 'Seluruh cabang' },
+      ...db.stores.map((s) => ({
+        value: s.id,
+        label: formatStoreLabel(s),
+      })),
+    ],
+    [db.stores]
+  );
+
   const globalTable = useTableState(db.assessments, { filterFn: matchAssessment });
 
   const folderAssessments = useMemo(() => {
@@ -336,6 +363,7 @@ export const AssessmentsPage: React.FC = () => {
         {
           id: newUuid(),
           question_group_id: firstQg,
+          position_ids: firstPos ? [firstPos] : [],
           position_id: firstPos,
           question_count: 2,
           is_random: true,
@@ -350,14 +378,53 @@ export const AssessmentsPage: React.FC = () => {
       randomize_question_order: false,
     });
     setStageDraft('');
+    setPendingSubTrash([]);
     setFormOpen(true);
   };
 
   const openEdit = (asm: Assessment) => {
     setEditingId(asm.id);
+    setPendingSubTrash([]);
     const cloned = structuredClone(asm);
     cloned.stage_options = cloned.stage_options ? [...cloned.stage_options] : [];
     cloned.randomize_question_order = Boolean(cloned.randomize_question_order);
+    cloned.question_blocks = cloned.question_blocks.map((b) => {
+      const posIds =
+        b.position_ids && b.position_ids.length > 0
+          ? [...b.position_ids]
+          : b.position_id
+            ? [b.position_id]
+            : [];
+      return {
+        ...b,
+        position_ids: posIds,
+        position_id: posIds[0] || '',
+      };
+    });
+    cloned.assessor_rules = cloned.assessor_rules.map((r) => {
+      const storeIds =
+        r.assessor_store_ids && r.assessor_store_ids.length > 0
+          ? [...r.assessor_store_ids]
+          : r.assessor_store_id
+            ? [r.assessor_store_id]
+            : ['ALL'];
+      const posIds =
+        r.assessor_position_ids && r.assessor_position_ids.length > 0
+          ? [...r.assessor_position_ids]
+          : r.assessor_position_id === 'ALL'
+            ? db.positions.map((p) => p.id)
+            : r.assessor_position_id
+              ? [r.assessor_position_id]
+              : [];
+      return {
+        ...r,
+        assessor_store_ids: storeIds,
+        assessor_position_ids: posIds,
+        target_position_ids: [...(r.target_position_ids || [])],
+        assessor_store_id: storeIds.includes('ALL') ? 'ALL' : storeIds[0] || 'ALL',
+        assessor_position_id: posIds.length === 1 ? posIds[0] : 'ALL',
+      };
+    });
     setFormState(cloned);
     setStageDraft('');
     setFormOpen(true);
@@ -394,6 +461,14 @@ export const AssessmentsPage: React.FC = () => {
     // Validate Question Blocks
     for (const block of formState.question_blocks) {
       const qg = db.question_groups.find((g) => g.id === block.question_group_id);
+      if (!block.position_ids || block.position_ids.length === 0) {
+        showToast(
+          'Validasi Jabatan Blok Soal',
+          `Pilih minimal 1 Jabatan Target untuk blok "${qg?.name || 'Kelompok Pertanyaan'}".`,
+          'error'
+        );
+        return;
+      }
       if (!block.is_random) {
         if (block.selected_question_ids.length !== block.question_count) {
           showToast(
@@ -416,27 +491,81 @@ export const AssessmentsPage: React.FC = () => {
       }
     }
 
-    if (
-      formState.scheduling_mode === 'Penilai Random sesuai Komposisi' &&
-      formState.assessor_rules.some((r) => !r.assessor_employment_status.trim())
-    ) {
-      showToast(
-        'Aturan Penilai Belum Lengkap',
-        'Status Karyawan penilai wajib dipilih (tambahkan dulu di Konfigurasi -> Status Karyawan).',
-        'error'
-      );
-      return;
+    if (formState.scheduling_mode === 'Penilai Random sesuai Komposisi') {
+      for (let i = 0; i < formState.assessor_rules.length; i++) {
+        const r = formState.assessor_rules[i];
+        if (!r.assessor_employment_status.trim()) {
+          showToast(
+            'Aturan Penilai Belum Lengkap',
+            `Tipe Karyawan Penilai pada Aturan #${i + 1} wajib dipilih.`,
+            'error'
+          );
+          return;
+        }
+        if (!r.assessor_store_ids || r.assessor_store_ids.length === 0) {
+          showToast(
+            'Aturan Penilai Belum Lengkap',
+            `Lokasi Penilai pada Aturan #${i + 1} wajib dipilih minimal 1 toko atau Semua Toko.`,
+            'error'
+          );
+          return;
+        }
+        if (!r.assessor_position_ids || r.assessor_position_ids.length === 0) {
+          showToast(
+            'Aturan Penilai Belum Lengkap',
+            `Jabatan Penilai pada Aturan #${i + 1} wajib dipilih minimal 1 jabatan.`,
+            'error'
+          );
+          return;
+        }
+        if (!r.target_position_ids || r.target_position_ids.length === 0 || !r.target_position_ids[0]) {
+          showToast(
+            'Aturan Penilai Belum Lengkap',
+            `Menilai Jabatan (Posisi yang Dinilai) pada Aturan #${i + 1} wajib dipilih (1 posisi).`,
+            'error'
+          );
+          return;
+        }
+      }
     }
+
+    const syncedQuestionBlocks = formState.question_blocks.map((b) => ({
+      ...b,
+      position_ids: b.position_ids || [],
+      position_id: b.position_ids?.[0] || '',
+    }));
+
+    const syncedAssessorRules = formState.assessor_rules.map((r) => {
+      const storeIds =
+        r.assessor_store_ids && r.assessor_store_ids.length > 0
+          ? r.assessor_store_ids
+          : ['ALL'];
+      const posIds = r.assessor_position_ids || [];
+      const singleTargetPosId = r.target_position_ids?.[0] || '';
+      return {
+        ...r,
+        assessor_store_ids: storeIds,
+        assessor_position_ids: posIds,
+        target_position_ids: singleTargetPosId ? [singleTargetPosId] : [],
+        assessor_store_id: storeIds.includes('ALL') ? 'ALL' : storeIds[0] || 'ALL',
+        assessor_position_id: posIds.length === 1 ? posIds[0] : 'ALL',
+      };
+    });
 
     const normalizedFormState: Assessment =
       formState.scheduling_mode === 'Self Asesment'
         ? {
             ...formState,
+            question_blocks: syncedQuestionBlocks,
             assessor_quota: 1,
             allow_cross_placement_assessor: false,
             assessor_rules: [],
           }
-        : formState;
+        : {
+            ...formState,
+            question_blocks: syncedQuestionBlocks,
+            assessor_rules: syncedAssessorRules,
+          };
 
     mutateDb((prev) => {
       if (editingId) {
@@ -445,6 +574,10 @@ export const AssessmentsPage: React.FC = () => {
           assessments: prev.assessments.map((a) =>
             a.id === editingId ? normalizedFormState : a
           ),
+          deleted_records:
+            pendingSubTrash.length > 0
+              ? [...pendingSubTrash, ...(prev.deleted_records || [])]
+              : prev.deleted_records || [],
         };
       }
       return {
@@ -460,6 +593,7 @@ export const AssessmentsPage: React.FC = () => {
       enterFolder(normalizedFormState.assessment_group_id);
     }
 
+    setPendingSubTrash([]);
     setFormOpen(false);
     showToast(
       editingId ? 'Penilaian Diperbarui' : 'Penilaian Dibuat',
@@ -472,16 +606,31 @@ export const AssessmentsPage: React.FC = () => {
 
     if (deleteTarget.kind === 'assessment') {
       const targetId = deleteTarget.item.id;
-      mutateDb((prev) => ({
-        ...prev,
-        assessments: prev.assessments.filter((a) => a.id !== targetId),
-      }));
+      const targetName = deleteTarget.item.name;
+      mutateDb((prev) => softDeleteMainEntity(prev, 'assessment', targetId, currentUser));
       showToast(
-        'Penilaian Dihapus',
-        `Instrumen "${deleteTarget.item.name}" telah dihapus.`,
+        'Dipindahkan ke Data Terhapus',
+        `Instrumen "${targetName}" dipindah ke Data Terhapus (Riwayat Perubahan).`,
         'info'
       );
     } else if (deleteTarget.kind === 'stage' && formState) {
+      const stageVal = (formState.stage_options || [])[deleteTarget.index];
+      if (editingId && stageVal) {
+        const savedAsm = db.assessments.find((a) => a.id === editingId);
+        if (savedAsm && (savedAsm.stage_options || []).includes(stageVal)) {
+          const entry = buildTrashEntry(currentUser, {
+            entity_type: 'assessment_stage_option',
+            record_scope: 'sub_item',
+            entity_key: `${savedAsm.id}::stage::${stageVal}`,
+            module_name: 'Penilaian · Tahap Penilaian',
+            item_label: stageVal,
+            parent_ref: savedAsm.id,
+            parent_label: `${savedAsm.name} (${savedAsm.initial})`,
+            payload: { value: stageVal },
+          });
+          setPendingSubTrash((prev) => [entry, ...prev]);
+        }
+      }
       setFormState({
         ...formState,
         stage_options: (formState.stage_options || []).filter(
@@ -489,6 +638,28 @@ export const AssessmentsPage: React.FC = () => {
         ),
       });
     } else if (deleteTarget.kind === 'block' && formState) {
+      if (editingId) {
+        const savedAsm = db.assessments.find((a) => a.id === editingId);
+        const savedBlock = savedAsm?.question_blocks.find(
+          (b) => b.id === deleteTarget.id
+        );
+        if (savedAsm && savedBlock) {
+          const entry = buildTrashEntry(currentUser, {
+            entity_type: 'assessment_question_block',
+            record_scope: 'sub_item',
+            entity_key: savedBlock.id,
+            module_name: 'Penilaian · Blok Soal',
+            item_label: deleteTarget.label,
+            parent_ref: savedAsm.id,
+            parent_label: `${savedAsm.name} (${savedAsm.initial})`,
+            related_summary: `${savedBlock.question_count} soal · ${
+              savedBlock.is_random ? 'Random' : 'Manual'
+            }`,
+            payload: { record: savedBlock },
+          });
+          setPendingSubTrash((prev) => [entry, ...prev]);
+        }
+      }
       setFormState({
         ...formState,
         question_blocks: formState.question_blocks.filter(
@@ -496,6 +667,26 @@ export const AssessmentsPage: React.FC = () => {
         ),
       });
     } else if (deleteTarget.kind === 'rule' && formState) {
+      if (editingId) {
+        const savedAsm = db.assessments.find((a) => a.id === editingId);
+        const savedRule = savedAsm?.assessor_rules.find(
+          (r) => r.id === deleteTarget.id
+        );
+        if (savedAsm && savedRule) {
+          const entry = buildTrashEntry(currentUser, {
+            entity_type: 'assessment_assessor_rule',
+            record_scope: 'sub_item',
+            entity_key: savedRule.id,
+            module_name: 'Penilaian · Aturan Penilai',
+            item_label: deleteTarget.label,
+            parent_ref: savedAsm.id,
+            parent_label: `${savedAsm.name} (${savedAsm.initial})`,
+            related_summary: `${savedRule.assessor_position_ids?.length || 1} posisi penilai`,
+            payload: { record: savedRule },
+          });
+          setPendingSubTrash((prev) => [entry, ...prev]);
+        }
+      }
       setFormState({
         ...formState,
         assessor_rules: formState.assessor_rules.filter(
@@ -516,11 +707,11 @@ export const AssessmentsPage: React.FC = () => {
     const targetFolderId = ag ? ag.id : '__orphaned__';
 
     return (
-      <tr key={asm.id} className="hover:bg-slate-50/70">
+      <tr key={asm.id} className="hover:bg-slate-50/70 align-top">
         <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
           {rowNumber}
         </td>
-        <td className="px-4 py-3">
+        <td className="min-w-[240px] px-4 py-3 whitespace-normal break-words">
           <p className="font-semibold text-slate-900">{asm.name}</p>
           <p className="text-[11px] font-mono text-slate-500">
             {asm.initial} · {asm.question_blocks.length} blok soal
@@ -739,19 +930,23 @@ export const AssessmentsPage: React.FC = () => {
           ) : (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[920px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold w-12 text-center">No</th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
+                      <th className="min-w-[240px] px-4 py-2.5 font-semibold">
                         Inisial &amp; Nama Penilaian
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">Tipe / Mode</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">
+                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
+                        Tipe / Mode
+                      </th>
+                      <th className="min-w-[110px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Kuota Penilai
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">Status &amp; Flags</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">Aksi</th>
+                      <th className="min-w-[200px] px-4 py-2.5 font-semibold">Status &amp; Flags</th>
+                      <th className="min-w-[210px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Aksi
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -915,20 +1110,24 @@ export const AssessmentsPage: React.FC = () => {
               )}
 
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full min-w-[1080px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold w-12 text-center">No</th>
-                      <th className="px-4 py-2.5 font-semibold">
+                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
+                      <th className="min-w-[240px] px-4 py-2.5 font-semibold">
                         Inisial &amp; Nama Penilaian
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">Kelompok</th>
-                      <th className="px-4 py-2.5 font-semibold">Tipe / Mode</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">
+                      <th className="min-w-[160px] px-4 py-2.5 font-semibold">Kelompok</th>
+                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
+                        Tipe / Mode
+                      </th>
+                      <th className="min-w-[110px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Kuota Penilai
                       </th>
-                      <th className="px-4 py-2.5 font-semibold">Status &amp; Flags</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">Aksi</th>
+                      <th className="min-w-[200px] px-4 py-2.5 font-semibold">Status &amp; Flags</th>
+                      <th className="min-w-[210px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                        Aksi
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1348,7 +1547,7 @@ export const AssessmentsPage: React.FC = () => {
 
             {/* Card 2: Kelompok Pertanyaan Penilaian (Multi-blok) */}
             <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900">
                   2. Kelompok Pertanyaan Penilaian
                 </h3>
@@ -1362,6 +1561,7 @@ export const AssessmentsPage: React.FC = () => {
                         {
                           id: newUuid(),
                           question_group_id: db.question_groups[0]?.id || '',
+                          position_ids: db.positions[0]?.id ? [db.positions[0].id] : [],
                           position_id: db.positions[0]?.id || '',
                           question_count: 1,
                           is_random: true,
@@ -1373,7 +1573,7 @@ export const AssessmentsPage: React.FC = () => {
                       ],
                     })
                   }
-                  className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
                 >
                   + Tambah Blok Soal
                 </button>
@@ -1386,51 +1586,48 @@ export const AssessmentsPage: React.FC = () => {
                 const groupQuestions = db.questions.filter(
                   (q) => q.question_group_id === block.question_group_id
                 );
+                const selectedBlockPositions =
+                  block.position_ids && block.position_ids.length > 0
+                    ? block.position_ids
+                    : block.position_id
+                      ? [block.position_id]
+                      : [];
 
                 return (
                   <div
                     key={block.id}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-3 text-xs"
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3 text-xs"
                   >
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-center">
-                      <select
-                        value={block.question_group_id}
-                        onChange={(e) => {
-                          const next = [...formState.question_blocks];
-                          next[idx] = {
-                            ...block,
-                            question_group_id: e.target.value,
-                            selected_question_ids: [],
-                          };
-                          setFormState({ ...formState, question_blocks: next });
-                        }}
-                        className="sm:col-span-4 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
-                      >
-                        {db.question_groups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name} ({g.is_leveled ? 'Berlevel' : 'Non-Level'})
-                          </option>
-                        ))}
-                      </select>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 items-end">
+                      <div className="sm:col-span-6">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Kelompok Pertanyaan
+                        </label>
+                        <select
+                          value={block.question_group_id}
+                          onChange={(e) => {
+                            const next = [...formState.question_blocks];
+                            next[idx] = {
+                              ...block,
+                              question_group_id: e.target.value,
+                              selected_question_ids: [],
+                            };
+                            setFormState({ ...formState, question_blocks: next });
+                          }}
+                          className="w-full h-10 rounded-lg border border-slate-200 bg-white px-2.5 py-2"
+                        >
+                          {db.question_groups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name} ({g.is_leveled ? 'Berlevel' : 'Non-Level'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-                      <select
-                        value={block.position_id}
-                        onChange={(e) => {
-                          const next = [...formState.question_blocks];
-                          next[idx] = { ...block, position_id: e.target.value };
-                          setFormState({ ...formState, question_blocks: next });
-                        }}
-                        className="sm:col-span-3 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
-                      >
-                        {db.positions.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {formatPositionLabel(p)}
-                          </option>
-                        ))}
-                      </select>
-
-                      <div className="sm:col-span-2 flex items-center gap-1">
-                        <span className="text-slate-500">Jml:</span>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Jumlah Soal
+                        </label>
                         <input
                           type="number"
                           min={1}
@@ -1443,40 +1640,69 @@ export const AssessmentsPage: React.FC = () => {
                             };
                             setFormState({ ...formState, question_blocks: next });
                           }}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono"
+                          className="w-full h-10 rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono tabular-nums"
                         />
                       </div>
 
-                      <label className="sm:col-span-2 flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={block.is_random}
-                          onChange={(e) => {
-                            const next = [...formState.question_blocks];
-                            next[idx] = { ...block, is_random: e.target.checked };
-                            setFormState({ ...formState, question_blocks: next });
-                          }}
-                          className="accent-orange-600"
-                        />
-                        Random
-                      </label>
+                      <div className="sm:col-span-2 flex h-10 items-center">
+                        <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={block.is_random}
+                            onChange={(e) => {
+                              const next = [...formState.question_blocks];
+                              next[idx] = { ...block, is_random: e.target.checked };
+                              setFormState({ ...formState, question_blocks: next });
+                            }}
+                            className="accent-orange-600 h-4 w-4"
+                          />
+                          Random
+                        </label>
+                      </div>
 
-                      {formState.question_blocks.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDeleteTarget({
-                              kind: 'block',
-                              id: block.id,
-                              label: `Blok Soal: ${qg?.name || block.question_group_id}`,
-                            })
-                          }
-                          className="sm:col-span-1 text-red-500 hover:text-red-700 justify-self-end cursor-pointer"
-                          title="Hapus blok soal"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
+                      <div className="sm:col-span-1 flex h-10 items-center justify-end">
+                        {formState.question_blocks.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                kind: 'block',
+                                id: block.id,
+                                label: `Blok Soal: ${qg?.name || block.question_group_id}`,
+                              })
+                            }
+                            className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                            title="Hapus blok soal"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Jabatan Target (Multi-Select) *
+                      </label>
+                      <MultiSelectDropdown
+                        options={positionOptions}
+                        selectedValues={selectedBlockPositions}
+                        onChange={(nextPosIds) => {
+                          const next = [...formState.question_blocks];
+                          next[idx] = {
+                            ...block,
+                            position_ids: nextPosIds,
+                            position_id: nextPosIds[0] || '',
+                          };
+                          setFormState({ ...formState, question_blocks: next });
+                        }}
+                        placeholder="Pilih satu atau lebih jabatan target..."
+                        searchPlaceholder="Cari kode atau nama jabatan..."
+                        emptyText="Belum ada data Master Jabatan."
+                        selectAllLabel="Pilih Semua Jabatan"
+                        clearAllLabel="Bersihkan"
+                        ariaLabel={`Jabatan Target Blok ${idx + 1}`}
+                      />
                     </div>
 
                     {block.is_random && qg?.is_leveled && (
@@ -1591,11 +1817,23 @@ export const AssessmentsPage: React.FC = () => {
 
             {/* Card 3: Aturan Penilai (untuk Penilai Random sesuai Komposisi) */}
             {formState.scheduling_mode === 'Penilai Random sesuai Komposisi' && (
-              <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    3. Aturan Komposisi Penilai
-                  </h3>
+              <div className="rounded-xl border border-slate-200 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      3. Aturan Komposisi Penilai
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                      Kuota target:{' '}
+                      <strong className="text-slate-700">
+                        {formState.assessor_quota} penilai
+                      </strong>
+                      <span aria-hidden="true"> · </span>
+                      <span>
+                        Pilih 1 posisi yang dinilai per blok aturan dengan satu atau lebih jabatan penilai; sisa kuota jabatan kosong dialihkan ke jabatan berkandidat terbanyak di toko.
+                      </span>
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() =>
@@ -1607,105 +1845,248 @@ export const AssessmentsPage: React.FC = () => {
                             id: newUuid(),
                             assessor_employment_status:
                               getEmploymentStatusOptions(db)[0] || '',
+                            assessor_store_ids: ['ALL'],
+                            assessor_position_ids: db.positions[0]?.id
+                              ? [db.positions[0].id]
+                              : [],
+                            target_position_ids: db.positions[0]?.id
+                              ? [db.positions[0].id]
+                              : [],
                             assessor_store_id: 'ALL',
-                            assessor_position_id: 'ALL',
-                            target_position_ids: db.positions[0]?.id ? [db.positions[0].id] : [],
+                            assessor_position_id: db.positions[0]?.id || 'ALL',
                           },
                         ],
                       })
                     }
-                    className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
                   >
                     + Tambah Aturan Penilai
                   </button>
                 </div>
 
-                {formState.assessor_rules.map((rule, idx) => (
-                  <div
-                    key={rule.id}
-                    className="grid grid-cols-1 gap-2 sm:grid-cols-12 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs items-center"
-                  >
-                    <select
-                      value={rule.assessor_employment_status}
-                      onChange={(e) => {
-                        const next = [...formState.assessor_rules];
-                        next[idx] = {
-                          ...rule,
-                          assessor_employment_status: e.target.value as EmploymentStatus,
-                        };
-                        setFormState({ ...formState, assessor_rules: next });
-                      }}
-                      className="sm:col-span-3 rounded border border-slate-200 bg-white px-2 py-1.5"
-                    >
-                      {getEmploymentStatusOptions(db).length === 0 &&
-                      !rule.assessor_employment_status ? (
-                        <option value="">-- Belum ada Status Karyawan --</option>
-                      ) : (
-                        Array.from(
-                          new Set([
-                            ...getEmploymentStatusOptions(db),
-                            ...(rule.assessor_employment_status
-                              ? [rule.assessor_employment_status]
-                              : []),
-                          ])
-                        ).map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))
-                      )}
-                    </select>
+                {formState.assessor_rules.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-5 text-center text-xs text-slate-500">
+                    Belum ada aturan komposisi penilai. Klik{' '}
+                    <strong>+ Tambah Aturan Penilai</strong> untuk menetapkan penilai per posisi yang dinilai.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {formState.assessor_rules.map((rule, idx) => {
+                      const currentStoreIds =
+                        rule.assessor_store_ids && rule.assessor_store_ids.length > 0
+                          ? rule.assessor_store_ids
+                          : rule.assessor_store_id
+                            ? [rule.assessor_store_id]
+                            : ['ALL'];
+                      const currentAssessorPosIds =
+                        rule.assessor_position_ids && rule.assessor_position_ids.length > 0
+                          ? rule.assessor_position_ids
+                          : rule.assessor_position_id && rule.assessor_position_id !== 'ALL'
+                            ? [rule.assessor_position_id]
+                            : [];
+                      const selectedTargetPositionId = rule.target_position_ids?.[0] || '';
+                      const targetPositionObj = selectedTargetPositionId
+                        ? db.positions.find((p) => p.id === selectedTargetPositionId)
+                        : undefined;
+                      const hasLegacyMultiTarget =
+                        (rule.target_position_ids?.length || 0) > 1;
 
-                    <select
-                      value={rule.assessor_store_id}
-                      onChange={(e) => {
-                        const next = [...formState.assessor_rules];
-                        next[idx] = { ...rule, assessor_store_id: e.target.value };
-                        setFormState({ ...formState, assessor_rules: next });
-                      }}
-                      className="sm:col-span-4 rounded border border-slate-200 bg-white px-2 py-1.5"
-                    >
-                      <option value="ALL">Semua Toko</option>
-                      {db.stores.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {formatStoreLabel(s)}
-                        </option>
-                      ))}
-                    </select>
+                      return (
+                        <div
+                          key={rule.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3 text-xs"
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
+                            <span className="font-semibold text-slate-700 tabular-nums">
+                              Aturan Penilai #{idx + 1}
+                              {targetPositionObj && (
+                                <span className="font-normal text-slate-500">
+                                  {' '}
+                                  · Menilai:{' '}
+                                  <strong className="font-semibold text-slate-800">
+                                    {formatPositionLabel(targetPositionObj)}
+                                  </strong>
+                                </span>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  kind: 'rule',
+                                  id: rule.id,
+                                  label: `Aturan Penilai #${idx + 1} (${rule.assessor_employment_status || 'Baru'})`,
+                                })
+                              }
+                              className="rounded-lg p-1 text-red-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                              title="Hapus aturan penilai"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
 
-                    <select
-                      value={rule.assessor_position_id}
-                      onChange={(e) => {
-                        const next = [...formState.assessor_rules];
-                        next[idx] = { ...rule, assessor_position_id: e.target.value };
-                        setFormState({ ...formState, assessor_rules: next });
-                      }}
-                      className="sm:col-span-4 rounded border border-slate-200 bg-white px-2 py-1.5"
-                    >
-                      <option value="ALL">Semua Jabatan</option>
-                      {db.positions.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {formatPositionLabel(p)}
-                        </option>
-                      ))}
-                    </select>
+                          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                Menilai Jabatan (Posisi yang Dinilai){' '}
+                                <span className="text-red-500">*</span>
+                              </label>
+                              <select
+                                value={selectedTargetPositionId}
+                                onChange={(e) => {
+                                  const nextTargetId = e.target.value;
+                                  const next = [...formState.assessor_rules];
+                                  next[idx] = {
+                                    ...rule,
+                                    target_position_ids: nextTargetId ? [nextTargetId] : [],
+                                  };
+                                  setFormState({ ...formState, assessor_rules: next });
+                                }}
+                                aria-label={`Menilai Jabatan (Posisi yang Dinilai) Aturan ${idx + 1}`}
+                                className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-100"
+                              >
+                                {positionOptions.length === 0 ? (
+                                  <option value="">-- Belum ada Master Jabatan --</option>
+                                ) : (
+                                  <>
+                                    <option value="">
+                                      -- Pilih 1 Posisi yang Dinilai --
+                                    </option>
+                                    {positionOptions.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </>
+                                )}
+                              </select>
+                              <p className="mt-1 text-[11px] text-slate-500">
+                                1 blok aturan hanya untuk 1 posisi target. Gunakan{' '}
+                                <span className="font-medium text-slate-700">
+                                  + Tambah Aturan Penilai
+                                </span>{' '}
+                                untuk posisi lainnya.
+                              </p>
+                              {hasLegacyMultiTarget && (
+                                <p className="mt-1 text-[11px] text-amber-700">
+                                  Data lama aturan ini berisi {rule.target_position_ids.length}{' '}
+                                  posisi; saat disimpan hanya 1 posisi terpilih di atas yang dipertahankan.
+                                </p>
+                              )}
+                            </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDeleteTarget({
-                          kind: 'rule',
-                          id: rule.id,
-                          label: `Aturan Penilai (${rule.assessor_employment_status || 'Baru'})`,
-                        })
-                      }
-                      className="sm:col-span-1 text-red-500 hover:text-red-700 justify-self-end cursor-pointer"
-                      title="Hapus aturan penilai"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                Jabatan Penilai (Orang yang Menilai){' '}
+                                <span className="text-red-500">*</span>
+                              </label>
+                              <MultiSelectDropdown
+                                options={positionOptions}
+                                selectedValues={currentAssessorPosIds}
+                                onChange={(nextPosIds) => {
+                                  const next = [...formState.assessor_rules];
+                                  next[idx] = {
+                                    ...rule,
+                                    assessor_position_ids: nextPosIds,
+                                    assessor_position_id:
+                                      nextPosIds.length === 1 ? nextPosIds[0] : 'ALL',
+                                  };
+                                  setFormState({ ...formState, assessor_rules: next });
+                                }}
+                                placeholder="Pilih satu atau lebih jabatan penilai..."
+                                searchPlaceholder="Cari kode atau nama jabatan..."
+                                emptyText="Belum ada data jabatan."
+                                selectAllLabel="Pilih Semua Jabatan"
+                                clearAllLabel="Bersihkan"
+                                ariaLabel={`Jabatan Penilai (Orang yang Menilai) Aturan ${idx + 1}`}
+                              />
+                              {currentAssessorPosIds.length > 0 && (
+                                <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                                  {currentAssessorPosIds.length} jabatan penilai dipilih · hasil acak tetap mengikuti kuota {formState.assessor_quota} penilai.
+                                </p>
+                              )}
+                            </div>
+
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                Tipe Karyawan Penilai <span className="text-red-500">*</span>
+                              </label>
+                              <select
+                                value={rule.assessor_employment_status}
+                                onChange={(e) => {
+                                  const next = [...formState.assessor_rules];
+                                  next[idx] = {
+                                    ...rule,
+                                    assessor_employment_status: e.target.value as EmploymentStatus,
+                                  };
+                                  setFormState({ ...formState, assessor_rules: next });
+                                }}
+                                className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                              >
+                                {getEmploymentStatusOptions(db).length === 0 &&
+                                !rule.assessor_employment_status ? (
+                                  <option value="">-- Belum ada Status Karyawan --</option>
+                                ) : (
+                                  Array.from(
+                                    new Set([
+                                      ...getEmploymentStatusOptions(db),
+                                      ...(rule.assessor_employment_status
+                                        ? [rule.assessor_employment_status]
+                                        : []),
+                                    ])
+                                  ).map((st) => (
+                                    <option key={st} value={st}>
+                                      {st}
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                Lokasi Penilai <span className="text-red-500">*</span>
+                              </label>
+                              <MultiSelectDropdown
+                                options={storeLocationOptions}
+                                selectedValues={currentStoreIds}
+                                onChange={(nextValues) => {
+                                  let resolved = nextValues;
+                                  if (
+                                    nextValues.includes('ALL') &&
+                                    !currentStoreIds.includes('ALL')
+                                  ) {
+                                    resolved = ['ALL'];
+                                  } else if (
+                                    currentStoreIds.includes('ALL') &&
+                                    nextValues.length > 1
+                                  ) {
+                                    resolved = nextValues.filter((v) => v !== 'ALL');
+                                  }
+                                  const next = [...formState.assessor_rules];
+                                  next[idx] = {
+                                    ...rule,
+                                    assessor_store_ids: resolved,
+                                    assessor_store_id: resolved.includes('ALL')
+                                      ? 'ALL'
+                                      : resolved[0] || 'ALL',
+                                  };
+                                  setFormState({ ...formState, assessor_rules: next });
+                                }}
+                                placeholder="Pilih Semua Toko atau lokasi tertentu..."
+                                searchPlaceholder="Cari kode atau nama toko..."
+                                emptyText="Belum ada data toko."
+                                selectAllLabel="Semua Toko"
+                                clearAllLabel="Bersihkan"
+                                ariaLabel={`Lokasi Penilai Aturan ${idx + 1}`}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
+                )}
               </div>
             )}
 
@@ -1750,8 +2131,8 @@ export const AssessmentsPage: React.FC = () => {
         }
         description={
           deleteTarget?.kind === 'assessment'
-            ? 'Instrumen penilaian yang dihapus tidak dapat dipulihkan lagi dari Master Penilaian.'
-            : 'Item ini akan dihapus dari draf formulir instrumen penilaian.'
+            ? 'Instrumen penilaian akan dipindahkan ke Data Terhapus di menu Riwayat Perubahan dan masih dapat dipulihkan (Restore).'
+            : 'Sub-item ini akan dihapus dari draf instrumen dan tercatat di Data Terhapus setelah Anda menekan Simpan Penilaian.'
         }
       />
     </div>
