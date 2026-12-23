@@ -73,14 +73,28 @@ export async function syncEmployeeAuthAccount(
       headers,
       body: JSON.stringify(payload),
     });
-    const data = (await res.json().catch(() => ({}))) as SyncEmployeeAuthResult;
+    const rawText = await res.text().catch(() => '');
+    let data: Partial<SyncEmployeeAuthResult> = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as Partial<SyncEmployeeAuthResult>;
+      } catch {
+        data = {};
+      }
+    }
     if (!res.ok) {
+      const textHint =
+        !data.error && rawText && !rawText.trimStart().startsWith('<')
+          ? ` — ${rawText.trim().slice(0, 140)}`
+          : '';
       return {
         ok: false,
-        error: data.error || `Gagal sinkronisasi akun Auth (HTTP ${res.status}).`,
+        error:
+          data.error ||
+          `Gagal sinkronisasi akun Auth (HTTP ${res.status})${textHint}.`,
       };
     }
-    return data;
+    return { ...data, ok: Boolean(data.ok) };
   } catch (err) {
     return {
       ok: false,
@@ -99,14 +113,28 @@ export async function syncAllEmployeeAuthAccounts(): Promise<SyncAllAuthResult> 
       method: 'POST',
       headers,
     });
-    const data = (await res.json().catch(() => ({}))) as SyncAllAuthResult;
+    const rawText = await res.text().catch(() => '');
+    let data: Partial<SyncAllAuthResult> = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as Partial<SyncAllAuthResult>;
+      } catch {
+        data = {};
+      }
+    }
     if (!res.ok) {
+      const textHint =
+        !data.error && rawText && !rawText.trimStart().startsWith('<')
+          ? ` — ${rawText.trim().slice(0, 140)}`
+          : '';
       return {
         ok: false,
-        error: data.error || `Gagal sinkronisasi massal Auth (HTTP ${res.status}).`,
+        error:
+          data.error ||
+          `Gagal sinkronisasi massal Auth (HTTP ${res.status})${textHint}.`,
       };
     }
-    return data;
+    return { ...data, ok: Boolean(data.ok) };
   } catch (err) {
     return {
       ok: false,

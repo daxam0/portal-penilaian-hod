@@ -249,7 +249,9 @@ export function handleHealth(
     return;
   }
   const supabaseUrl = (overrideSupabaseUrl || resolveEnvSupabaseUrl()).trim();
-  const hasAnon = Boolean(process.env.VITE_SUPABASE_ANON_KEY);
+  const hasAnon = Boolean(
+    process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY
+  );
   res.status(200).json({
     ok: true,
     supabaseConfigured: Boolean(supabaseUrl && hasAnon),
@@ -319,7 +321,8 @@ export async function handleCheckMaster(
     const masterEmail = (process.env.MASTER_ADMIN_EMAIL || '').trim();
     const supabaseUrl = overrideSupabaseUrl || resolveEnvSupabaseUrl();
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-    const anonKey = process.env.VITE_SUPABASE_ANON_KEY || '';
+    const anonKey =
+      process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '';
 
     if (!token || !masterEmail || !supabaseUrl || (!serviceKey && !anonKey)) {
       res.status(200).json({ isMaster: false });
@@ -361,7 +364,8 @@ export async function handleLookupNip(
 
     const supabaseUrl = overrideSupabaseUrl || resolveEnvSupabaseUrl();
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-    const anonKey = process.env.VITE_SUPABASE_ANON_KEY || '';
+    const anonKey =
+      process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '';
 
     if (!supabaseUrl || (!serviceKey && !anonKey)) {
       res.status(200).json({ mode: 'demo', email: null });

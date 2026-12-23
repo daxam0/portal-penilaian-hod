@@ -12,7 +12,7 @@ import {
   handleMasterLogin,
   handleSyncAllEmployees,
   handleSyncEmployee,
-} from './api/_lib/authCore';
+} from './api/_lib/authCore.js';
 
 dotenv.config();
 

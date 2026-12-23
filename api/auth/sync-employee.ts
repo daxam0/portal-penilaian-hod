@@ -1,5 +1,12 @@
-import { handleSyncEmployee, type ApiRequestLike, type ApiResponseLike } from '../_lib/authCore';
+import { handleSyncEmployee, type ApiRequestLike, type ApiResponseLike } from '../_lib/authCore.js';
 
-export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
-  return handleSyncEmployee(req, res);
+export default async function handler(req: ApiRequestLike, res: ApiResponseLike) {
+  try {
+    return await handleSyncEmployee(req, res);
+  } catch (err) {
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Terjadi kesalahan internal server.',
+    });
+  }
 }
