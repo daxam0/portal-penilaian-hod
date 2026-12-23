@@ -265,20 +265,20 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const toolbarBtnClass = (active: boolean) =>
     `inline-flex h-7 w-7 items-center justify-center rounded border text-xs transition-colors cursor-pointer ${
       active
-        ? 'border-orange-300 bg-orange-100 text-orange-700'
-        : 'border-transparent bg-transparent text-slate-600 hover:border-slate-200 hover:bg-white hover:text-slate-900'
+        ? 'border-orange-300 dark:border-orange-700 bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300'
+        : 'border-transparent bg-transparent text-slate-600 dark:text-slate-400 hover:border-slate-200 dark:hover:border-slate-700 hover:bg-white dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
     }`;
 
   return (
     <div
-      className={`rounded-lg border bg-white transition-shadow ${
+      className={`rounded-lg border bg-white dark:bg-slate-900 transition-shadow ${
         isFocused
           ? 'border-orange-500 ring-2 ring-orange-500/20'
-          : 'border-slate-200'
+          : 'border-slate-200 dark:border-slate-700'
       }`}
     >
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-1 rounded-t-lg border-b border-slate-200 bg-slate-50/90 px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-1 rounded-t-lg border-b border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/80 px-2 py-1.5">
         <div className="inline-flex items-center gap-0.5">
           <button
             type="button"
@@ -309,7 +309,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           </button>
         </div>
 
-        <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+        <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
 
         <div className="inline-flex items-center gap-0.5">
           <button
@@ -332,7 +332,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           </button>
         </div>
 
-        <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+        <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
 
         <div className="inline-flex items-center gap-0.5">
           <button
@@ -358,7 +358,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
       {/* Inline URL Popover Bar */}
       {linkBarOpen && (
-        <div className="border-b border-orange-100 bg-orange-50/70 px-2.5 py-2 space-y-1.5">
+        <div className="border-b border-orange-100 dark:border-orange-900/60 bg-orange-50/70 dark:bg-orange-950/30 px-2.5 py-2 space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <input
               type="url"
@@ -377,7 +377,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 }
               }}
               placeholder="https://contoh.com/panduan"
-              className="flex-1 min-w-[180px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-orange-500 focus:outline-none"
+              className="flex-1 min-w-[180px] rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
               autoFocus
             />
             <button
@@ -392,7 +392,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               <button
                 type="button"
                 onClick={handleRemoveLink}
-                className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-800/70 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                 title="Hapus tautan"
               >
                 <Unlink className="h-3 w-3" />
@@ -405,20 +405,20 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 setLinkBarOpen(false);
                 setLinkError('');
               }}
-              className="inline-flex items-center rounded border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              className="inline-flex items-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Tutup"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          {linkError && <p className="text-[11px] text-red-600">{linkError}</p>}
+          {linkError && <p className="text-[11px] text-red-600 dark:text-red-400">{linkError}</p>}
         </div>
       )}
 
       {/* Editable Content Area */}
       <div className="relative">
         {isEmpty && (
-          <div className="pointer-events-none absolute inset-x-3 top-2 text-sm text-slate-400 select-none">
+          <div className="pointer-events-none absolute inset-x-3 top-2 text-sm text-slate-400 dark:text-slate-500 select-none">
             {placeholder}
           </div>
         )}
@@ -440,7 +440,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           }}
           onKeyUp={updateToolbarState}
           onMouseUp={updateToolbarState}
-          className={`${minHeightClass} w-full px-3 py-2 text-sm text-slate-800 focus:outline-none [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5 [&_a]:text-orange-600 [&_a]:underline [&_a]:underline-offset-2`}
+          className={`${minHeightClass} w-full px-3 py-2 text-sm text-slate-800 dark:text-slate-200 focus:outline-none [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5 [&_a]:text-orange-600 dark:[&_a]:text-orange-400 [&_a]:underline [&_a]:underline-offset-2`}
         />
       </div>
     </div>
@@ -462,7 +462,7 @@ export const RichTextContent: React.FC<RichTextContentProps> = ({
   if (!sanitized) return null;
 
   const baseStyles =
-    'break-words [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5 [&_p]:mb-1 last:[&_p]:mb-0 [&_a]:text-orange-600 [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:text-orange-700';
+    'break-words [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-1 [&_li]:my-0.5 [&_p]:mb-1 last:[&_p]:mb-0 [&_a]:text-orange-600 dark:[&_a]:text-orange-400 [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:text-orange-700 dark:hover:[&_a]:text-orange-300';
 
   if (as === 'span') {
     return (

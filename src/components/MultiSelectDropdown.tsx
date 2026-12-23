@@ -18,6 +18,7 @@ interface MultiSelectDropdownProps {
   selectAllLabel?: string;
   clearAllLabel?: string;
   ariaLabel?: string;
+  maxSelections?: number;
 }
 
 export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
@@ -30,6 +31,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   selectAllLabel = 'Pilih Semua',
   clearAllLabel = 'Bersihkan',
   ariaLabel,
+  maxSelections,
 }) => {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -51,6 +53,8 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedSet = useMemo(() => new Set(selectedValues), [selectedValues]);
+  const hasMaxLimit = typeof maxSelections === 'number' && maxSelections > 0;
+  const isMaxReached = hasMaxLimit && selectedValues.length >= maxSelections;
 
   const selectedOptions = useMemo(
     () => options.filter((opt) => selectedSet.has(opt.value)),
@@ -135,16 +139,22 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
     if (selectedSet.has(val)) {
       onChange(selectedValues.filter((id) => id !== val));
     } else {
+      if (isMaxReached) return;
       onChange([...selectedValues, val]);
     }
   };
 
   const handleSelectAllFiltered = () => {
-    const next = new Set(selectedValues);
+    const next = [...selectedValues];
+    const nextSet = new Set(selectedValues);
     for (const opt of filteredOptions) {
-      next.add(opt.value);
+      if (hasMaxLimit && next.length >= maxSelections) break;
+      if (!nextSet.has(opt.value)) {
+        next.push(opt.value);
+        nextSet.add(opt.value);
+      }
     }
-    onChange(Array.from(next));
+    onChange(next);
   };
 
   const handleClear = (e?: React.MouseEvent) => {
@@ -169,10 +179,10 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
     <div className="space-y-1.5">
       <div
         ref={containerRef}
-        className={`flex items-stretch overflow-hidden rounded-lg border bg-white transition-colors ${
+        className={`flex items-stretch overflow-hidden rounded-lg border bg-white dark:bg-slate-900 transition-colors ${
           open
             ? 'border-orange-500 ring-2 ring-orange-500/20'
-            : 'border-slate-200 hover:border-slate-300'
+            : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
         }`}
       >
         <button
@@ -191,8 +201,8 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
           <span
             className={`min-w-0 flex-1 truncate ${
               selectedOptions.length === 0
-                ? 'text-slate-400'
-                : 'font-medium text-slate-800'
+                ? 'text-slate-400 dark:text-slate-500'
+                : 'font-medium text-slate-800 dark:text-slate-200'
             }`}
           >
             {summaryText}
@@ -200,13 +210,13 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
 
           <span className="inline-flex shrink-0 items-center gap-1.5">
             {selectedOptions.length > 0 && (
-              <span className="font-mono text-[11px] font-semibold text-orange-700 tabular-nums">
+              <span className="font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-400 tabular-nums">
                 ({selectedOptions.length})
               </span>
             )}
             <ChevronDown
-              className={`h-4 w-4 text-slate-400 transition-transform duration-150 ${
-                open ? 'rotate-180 text-orange-600' : ''
+              className={`h-4 w-4 text-slate-400 dark:text-slate-500 transition-transform duration-150 ${
+                open ? 'rotate-180 text-orange-600 dark:text-orange-400' : ''
               }`}
             />
           </span>
@@ -218,7 +228,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
             onClick={() => onChange([])}
             title="Kosongkan semua pilihan"
             aria-label="Kosongkan semua pilihan"
-            className="flex shrink-0 items-center justify-center border-l border-slate-200 px-2.5 text-slate-400 hover:bg-slate-50 hover:text-slate-700 cursor-pointer"
+            className="flex shrink-0 items-center justify-center border-l border-slate-200 dark:border-slate-700 px-2.5 text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -226,9 +236,9 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
       </div>
 
       {selectedOptions.length > 1 && (
-        <p className="text-[11px] leading-relaxed text-slate-500">
+        <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
           Terpilih:{' '}
-          <span className="text-slate-700">
+          <span className="text-slate-700 dark:text-slate-300">
             {selectedOptions
               .map((o) => (o.meta ? `${o.label} (${o.meta})` : o.label))
               .join(' · ')}
@@ -247,26 +257,26 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
               width: `${menuCoords.width}px`,
               maxHeight: `${menuCoords.maxHeight}px`,
             }}
-            className="z-[70] flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl"
+            className="z-[70] flex flex-col overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl"
             role="listbox"
             aria-multiselectable="true"
           >
-            <div className="border-b border-slate-100 bg-slate-50/70 p-2 space-y-1.5">
+            <div className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/70 p-2 space-y-1.5">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                 <input
                   ref={searchInputRef}
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={searchPlaceholder}
-                  className="h-8 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 text-xs text-slate-800 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none"
+                  className="h-8 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-7 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
                 />
                 {search && (
                   <button
                     type="button"
                     onClick={() => setSearch('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
                     aria-label="Hapus pencarian"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -276,24 +286,32 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
 
               {options.length > 0 && (
                 <div className="flex items-center justify-between px-1 text-[11px]">
-                  <span className="text-slate-500 tabular-nums">
+                  <span className="text-slate-500 dark:text-slate-400 tabular-nums">
                     {selectedOptions.length}/{options.length} dipilih
+                    {hasMaxLimit ? ` · Maks. ${maxSelections}` : ''}
                   </span>
                   <div className="inline-flex items-center gap-2.5">
                     <button
                       type="button"
+                      disabled={isMaxReached}
                       onClick={handleSelectAllFiltered}
-                      className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer"
+                      className={`font-semibold ${
+                        isMaxReached
+                          ? 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                          : 'text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer'
+                      }`}
                     >
-                      {selectAllLabel}
+                      {hasMaxLimit && options.length > maxSelections
+                        ? `Pilih Maks (${maxSelections})`
+                        : selectAllLabel}
                     </button>
-                    <span className="text-slate-300" aria-hidden="true">
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
                       |
                     </span>
                     <button
                       type="button"
                       onClick={() => handleClear()}
-                      className="font-semibold text-slate-500 hover:text-red-600 cursor-pointer"
+                      className="font-semibold text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                     >
                       {clearAllLabel}
                     </button>
@@ -302,25 +320,29 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
               )}
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100">
+            <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
               {filteredOptions.length === 0 ? (
-                <p className="px-3 py-5 text-center text-xs text-slate-400">
+                <p className="px-3 py-5 text-center text-xs text-slate-400 dark:text-slate-500">
                   {options.length === 0 ? emptyText : 'Tidak ada pilihan yang cocok.'}
                 </p>
               ) : (
                 filteredOptions.map((opt) => {
                   const checked = selectedSet.has(opt.value);
+                  const optionDisabled = !checked && isMaxReached;
                   return (
                     <button
                       key={opt.value}
                       type="button"
                       role="option"
+                      disabled={optionDisabled}
                       aria-selected={checked}
                       onClick={() => toggleValue(opt.value)}
-                      className={`flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
-                        checked
-                          ? 'bg-orange-50/70 text-orange-950 font-medium'
-                          : 'bg-white text-slate-700 hover:bg-slate-50'
+                      className={`flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition-colors ${
+                        optionDisabled
+                          ? 'bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-60'
+                          : checked
+                            ? 'bg-orange-50/70 dark:bg-orange-950/40 text-orange-950 dark:text-orange-200 font-medium cursor-pointer'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
                       }`}
                     >
                       <span className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -328,7 +350,9 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
                           className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
                             checked
                               ? 'border-orange-600 bg-orange-600 text-white'
-                              : 'border-slate-300 bg-white text-transparent'
+                              : optionDisabled
+                                ? 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-transparent'
+                                : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-transparent'
                           }`}
                         >
                           <Check className="h-3 w-3 stroke-[3]" />
@@ -337,7 +361,7 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
                       </span>
 
                       {opt.meta && (
-                        <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums">
+                        <span className="shrink-0 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {opt.meta}
                         </span>
                       )}

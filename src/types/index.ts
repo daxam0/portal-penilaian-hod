@@ -4,9 +4,9 @@ export type EmploymentStatus = string;
 
 export type InternshipType = 'Training' | 'Magang' | '';
 
-export type ParallelRoleType = 'Magang' | 'PLT' | '';
+export type ParallelRoleType = 'Magang' | 'Refresh' | 'PLT' | '';
 
-export type EmployeeRoleTrackCategory = 'Utama' | 'Magang' | 'PLT';
+export type EmployeeRoleTrackCategory = 'Utama' | 'Magang' | 'Refresh' | 'PLT';
 
 export type QuestionType =
   | 'Pilihan Ganda'
@@ -14,7 +14,7 @@ export type QuestionType =
   | 'Kuesioner (4)'
   | 'Kuesioner (5)';
 
-export type QuestionLevel = 'Mudah' | 'Sedang' | 'Susah';
+export type QuestionLevel = 'Menengah' | 'Menengah-Sulit' | 'Sulit';
 
 export type AssessmentSchedulingMode =
   | 'Penilai Spesifik'
@@ -36,6 +36,7 @@ export type MonthlyMonitoringResult =
 export type MenuId =
   | 'dashboard'
   | 'employees'
+  | 'my-assessments'
   | 'scheduled-assessments'
   | 'group-assessments'
   | 'assessments'
@@ -54,11 +55,27 @@ export interface Area {
   description: string;
 }
 
+export interface LocationType {
+  id: string;
+  code?: string;
+  name: string;
+  description: string;
+}
+
+export interface Division {
+  id: string;
+  code?: string;
+  name: string;
+  location_type_id?: string;
+  description: string;
+}
+
 export interface Store {
   id: string;
   code?: string;
   name: string;
   area_id: string;
+  location_type_id?: string;
   description: string;
 }
 
@@ -66,6 +83,7 @@ export interface Position {
   id: string;
   code?: string;
   name: string;
+  division_id?: string;
   description: string;
 }
 
@@ -87,15 +105,30 @@ export interface Employee {
   parallel_start_date?: string; // YYYY-MM-DD
   parallel_end_date?: string; // YYYY-MM-DD (empty = still ongoing)
   join_date: string; // YYYY-MM-DD
-  birth_date: string; // YYYY-MM-DD (default password yyyymmdd)
+  birth_date: string; // YYYY-MM-DD (TTL immutable, used as initial default password yyyymmdd)
+  auth_user_id?: string; // linked Supabase Auth user UUID
+  is_default_password?: boolean; // true = still using initial TTL default password, false = custom password
+  password_updated_at?: string; // ISO timestamp when password was changed/reset (never plaintext)
+  location_type_id?: string;
+  division_id?: string;
   store_id: string;
   area_id: string;
   phone: string;
   email: string;
   role: UserRole;
   is_active: boolean;
+  can_be_assessed?: boolean; // default true
+  can_assess?: boolean; // default true
+  assessment_store_id?: string; // optional transition store override for new assessments
+  assessment_store_until?: string; // optional YYYY-MM-DD expiry date (empty = manual reset)
   custom_password?: string; // for demo mode password update
 }
+
+export type EmployeeRoleTrackSource =
+  | 'manual'
+  | 'employee_create'
+  | 'employee_update'
+  | 'backfill';
 
 export interface EmployeeRoleTrack {
   id: string;
@@ -107,6 +140,7 @@ export interface EmployeeRoleTrack {
   start_date: string; // YYYY-MM-DD
   end_date?: string | null; // YYYY-MM-DD or null/'' when ongoing
   notes?: string;
+  source_type?: EmployeeRoleTrackSource;
 }
 
 export interface EmployeeHandlingStore {
@@ -143,11 +177,22 @@ export interface AnswerOption {
   score: number;
 }
 
+export interface QuestionSubCategory {
+  id: string;
+  code: string;
+  name: string;
+  description?: string;
+  sort_order?: number;
+}
+
 export interface QuestionGroup {
   id: string;
   name: string;
   notes: string;
   is_leveled: boolean;
+  sort_order?: number;
+  enable_sub_categories?: boolean;
+  sub_categories?: QuestionSubCategory[];
 }
 
 export type QuestionAnswerSource = 'master' | 'custom';
@@ -164,6 +209,7 @@ export interface QuestionCustomOption {
 export interface Question {
   id: string;
   question_group_id: string;
+  sub_category_id?: string | null;
   title: string;
   description: string;
   type: QuestionType;
@@ -182,9 +228,13 @@ export interface AssessmentGroup {
   id: string;
   name: string;
   notes: string;
+  sort_order?: number;
 }
 
-export type StandardMode = 'Batas Aman' | 'Matriks Interval';
+export type StandardMode =
+  | 'Batas Aman'
+  | 'Matriks Interval'
+  | 'Psikotest / Profiling Dimensi';
 
 export interface StandardInterval {
   id: string;
@@ -192,6 +242,85 @@ export interface StandardInterval {
   max_score: number;
   label: string;
   is_passing: boolean;
+  description?: string;
+}
+
+export type PsychometricTotalScoreMode = 'raw_sum' | 'normalized_100';
+
+export type PsychometricDominanceMatchType = 'single' | 'combination' | 'balanced';
+
+export interface PsychometricDominanceRule {
+  id: string;
+  match_type: PsychometricDominanceMatchType;
+  sub_category_ids: string[];
+  title: string;
+  interpretation: string;
+  recommendation: string;
+}
+
+export interface PsychometricCriticalFactorConfig {
+  enabled: boolean;
+  critical_sub_category_ids: string[];
+  min_passing_avg: number;
+  serious_gap_avg: number;
+  block_top_tier_on_single_fail: boolean;
+  top_tier_action: 'flag_note' | 'downgrade_one';
+  multi_fail_threshold: number;
+  capped_readiness_label: string;
+}
+
+export interface PsychometricDimensionSummary {
+  sub_category_id: string;
+  code: string;
+  name: string;
+  answered_count: number;
+  raw_sum: number;
+  max_raw_sum: number;
+  average_score: number;
+  normalized_score: number;
+  standard_label: string;
+  is_passing_dimension: boolean;
+  is_critical: boolean;
+  critical_status?:
+    | 'Kuat'
+    | 'Memenuhi Batas Minimum'
+    | 'Perlu Perhatian'
+    | 'Kesenjangan Serius';
+}
+
+export interface PsychometricStandardConfig {
+  question_group_id: string;
+  total_score_mode: PsychometricTotalScoreMode;
+  exclude_essay_from_total: boolean;
+  closeness_threshold: number;
+  show_profile_to_participant: boolean;
+  expected_priority_order: string[];
+  dimension_default_intervals: StandardInterval[];
+  dimension_standard_overrides: Record<string, StandardInterval[]>;
+  dominance_rules: PsychometricDominanceRule[];
+  critical_factor_config: PsychometricCriticalFactorConfig;
+}
+
+export interface PsychometricProfileResult {
+  total_score_mode: PsychometricTotalScoreMode;
+  raw_total_score: number;
+  raw_max_score: number;
+  normalized_total_score: number;
+  display_total_label: string;
+  initial_readiness_label: string;
+  final_readiness_label: string;
+  is_passing: boolean;
+  show_profile_to_participant: boolean;
+  dimensions: PsychometricDimensionSummary[];
+  dominant_dimension_ids: string[];
+  dominant_pattern_type: PsychometricDominanceMatchType;
+  dominant_title: string;
+  interpretation: string;
+  recommendation: string;
+  priority_alignment_note?: string;
+  critical_warnings: string[];
+  was_downgraded_by_critical: boolean;
+  excluded_essay_count: number;
 }
 
 export interface AssessmentStandard {
@@ -204,6 +333,13 @@ export interface AssessmentStandard {
   mode: StandardMode;
   passing_score?: number;
   intervals: StandardInterval[];
+  psychometric_config?: PsychometricStandardConfig | null;
+}
+
+export interface QuestionLevelCounts {
+  easy: number; // Menengah
+  medium: number; // Menengah-Sulit
+  hard: number; // Sulit
 }
 
 export interface AssessmentQuestionBlock {
@@ -218,6 +354,8 @@ export interface AssessmentQuestionBlock {
   easy_count: number;
   medium_count: number;
   hard_count: number;
+  sub_category_counts?: Record<string, number>;
+  sub_category_level_counts?: Record<string, QuestionLevelCounts>;
 }
 
 export interface AssessorCompositionRule {
@@ -225,6 +363,7 @@ export interface AssessorCompositionRule {
   assessor_employment_status: EmploymentStatus;
   assessor_store_ids: string[]; // empty or ['ALL'] = Semua Toko, otherwise specific store IDs
   assessor_position_ids: string[]; // multi-select assessor position IDs ("Jabatan Penilai")
+  assessor_position_slots?: string[][]; // optional alternative groups (e.g. [['SPV','JS']] => pick 1 among SPV/JS)
   target_position_ids: string[]; // single evaluated/target position ID ("Menilai Jabatan", 1 item)
   /** @deprecated legacy single store fallback */
   assessor_store_id?: string;
@@ -247,6 +386,11 @@ export interface Assessment {
   assessor_rules: AssessorCompositionRule[];
   stage_options?: string[];
   randomize_question_order?: boolean;
+  use_quarterly_role_resolution?: boolean;
+  quarterly_resolution_quarter?: 1 | 2 | 3 | 4;
+  quarterly_resolution_year?: number;
+  track_month_sequence?: boolean;
+  max_tracking_months?: number;
 }
 
 export interface GroupAssessmentComponent {
@@ -323,6 +467,10 @@ export interface ScheduledAssessment {
   end_date: string;
   detail: string;
   stage_label?: string;
+  tracking_month_number?: number;
+  use_quarterly_role_resolution?: boolean;
+  track_record_quarter?: 1 | 2 | 3 | 4;
+  track_record_year?: number;
   created_by_nip: string;
   created_at: string;
 }
@@ -351,6 +499,9 @@ export interface AssessmentAssignment {
   target_position_id_snapshot?: string;
   target_store_id_snapshot?: string;
   target_employment_status_snapshot?: EmploymentStatus;
+  assessor_position_id_snapshot?: string;
+  assessor_employment_status_snapshot?: EmploymentStatus;
+  assessor_source_category?: EmployeeRoleTrackCategory;
 }
 
 export interface StorePresenceEntry {
@@ -415,6 +566,8 @@ export type ActivityActionType =
 
 export type TrashEntityType =
   | 'area'
+  | 'location_type'
+  | 'division'
   | 'store'
   | 'position'
   | 'employment_status'
@@ -486,6 +639,8 @@ export interface AuditMutationMeta {
 
 export interface AppDatabaseState {
   areas: Area[];
+  location_types: LocationType[];
+  divisions: Division[];
   stores: Store[];
   positions: Position[];
   employment_statuses: EmploymentStatusConfig[];

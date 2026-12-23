@@ -1,6 +1,9 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { SearchableSelect } from '../components/SearchableSelect';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   ChevronRight,
   Copy,
   Edit2,
@@ -10,21 +13,31 @@ import {
   Plus,
   Settings,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
-import { formatPositionCode, formatPositionLabel } from '../utils/formatters';
+import {
+  formatPositionCode,
+  formatPositionLabel,
+  normalizeQuestionLevel,
+  QUESTION_LEVEL_OPTIONS,
+} from '../utils/formatters';
 import { sanitizeRichTextHtml, stripHtmlToPlainText } from '../utils/richText';
 import { RichTextEditor } from '../components/RichText';
 import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
+import { QuestionImportModal } from '../components/QuestionImportModal';
+import { SubCategoryBuilder } from '../components/SubCategoryBuilder';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
+import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
 import type {
   CustomOptionScoringMode,
   DeletedRecordEntry,
   Question,
   QuestionAnswerSource,
   QuestionLevel,
+  QuestionSubCategory,
   QuestionType,
 } from '../types';
 import {
@@ -36,6 +49,7 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
@@ -47,12 +61,20 @@ interface QuestionFolderSection {
   name: string;
   notes: string;
   is_leveled: boolean;
+  enable_sub_categories: boolean;
+  sub_categories: QuestionSubCategory[];
   totalCount: number;
   isVirtual?: boolean;
 }
 
 export const QuestionsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -67,6 +89,9 @@ export const QuestionsPage: React.FC = () => {
   const [groupFormName, setGroupFormName] = useState('');
   const [groupFormNotes, setGroupFormNotes] = useState('');
   const [groupFormIsLeveled, setGroupFormIsLeveled] = useState(false);
+  const [groupFormEnableSubCategories, setGroupFormEnableSubCategories] = useState(false);
+  const [groupFormSubCategories, setGroupFormSubCategories] = useState<QuestionSubCategory[]>([]);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'question'; question: Question }
@@ -93,11 +118,16 @@ export const QuestionsPage: React.FC = () => {
   }, [db.questions, groupIdSet]);
 
   const folderSections = useMemo<QuestionFolderSection[]>(() => {
-    const sections: QuestionFolderSection[] = db.question_groups.map((qg) => ({
+    const orderedGroups = sortOrderedGroups(db.question_groups);
+
+    const sections: QuestionFolderSection[] = orderedGroups.map((qg) => ({
       id: qg.id,
       name: qg.name,
       notes: qg.notes,
       is_leveled: qg.is_leveled,
+      enable_sub_categories:
+        Boolean(qg.enable_sub_categories) || (qg.sub_categories?.length || 0) > 0,
+      sub_categories: qg.sub_categories || [],
       totalCount: groupCountMap.counts.get(qg.id) || 0,
     }));
 
@@ -107,6 +137,8 @@ export const QuestionsPage: React.FC = () => {
         name: 'Lainnya (Tanpa Kelompok Aktif)',
         notes: 'Pertanyaan yang kelompok asalnya tidak ditemukan.',
         is_leveled: false,
+        enable_sub_categories: false,
+        sub_categories: [],
         totalCount: groupCountMap.orphanCount,
         isVirtual: true,
       });
@@ -114,6 +146,20 @@ export const QuestionsPage: React.FC = () => {
 
     return sections;
   }, [db.question_groups, groupCountMap]);
+
+  const moveQuestionGroup = useCallback(
+    (groupId: string, direction: 'up' | 'down') => {
+      mutateDb((prev) => {
+        const nextGroups = moveOrderedGroup(prev.question_groups, groupId, direction);
+        if (!nextGroups) return prev;
+        return {
+          ...prev,
+          question_groups: nextGroups,
+        };
+      });
+    },
+    [mutateDb]
+  );
 
   const selectedFolder = useMemo(
     () =>
@@ -128,11 +174,13 @@ export const QuestionsPage: React.FC = () => {
       {
         key: 'question_group_id',
         label: 'Grup Pertanyaan',
+        multi: true,
         options: db.question_groups.map((qg) => ({ value: qg.id, label: qg.name })),
       },
       {
         key: 'type',
         label: 'Tipe Pertanyaan',
+        multi: true,
         options: [
           { value: 'Pilihan Ganda', label: 'Pilihan Ganda' },
           { value: 'Essay', label: 'Essay' },
@@ -143,10 +191,9 @@ export const QuestionsPage: React.FC = () => {
       {
         key: 'level',
         label: 'Level Soal',
+        multi: true,
         options: [
-          { value: 'Mudah', label: 'Mudah' },
-          { value: 'Sedang', label: 'Sedang' },
-          { value: 'Susah', label: 'Susah' },
+          ...QUESTION_LEVEL_OPTIONS.map((lvl) => ({ value: lvl, label: lvl })),
           { value: 'NONE', label: 'Tanpa Level' },
         ],
       },
@@ -154,11 +201,12 @@ export const QuestionsPage: React.FC = () => {
     [db.question_groups]
   );
 
-  const folderFilterFields = useMemo<TableFilterField[]>(
-    () => [
+  const folderFilterFields = useMemo<TableFilterField[]>(() => {
+    const base: TableFilterField[] = [
       {
         key: 'type',
         label: 'Tipe Pertanyaan',
+        multi: true,
         options: [
           { value: 'Pilihan Ganda', label: 'Pilihan Ganda' },
           { value: 'Essay', label: 'Essay' },
@@ -169,37 +217,53 @@ export const QuestionsPage: React.FC = () => {
       {
         key: 'level',
         label: 'Level Soal',
+        multi: true,
         options: [
-          { value: 'Mudah', label: 'Mudah' },
-          { value: 'Sedang', label: 'Sedang' },
-          { value: 'Susah', label: 'Susah' },
+          ...QUESTION_LEVEL_OPTIONS.map((lvl) => ({ value: lvl, label: lvl })),
           { value: 'NONE', label: 'Tanpa Level' },
         ],
       },
-    ],
-    []
-  );
+    ];
+    if (selectedFolder?.enable_sub_categories && selectedFolder.sub_categories.length > 0) {
+      base.push({
+        key: 'sub_category_id',
+        label: 'Sub-Kategori / Dimensi',
+        multi: true,
+        options: [
+          ...selectedFolder.sub_categories.map((sc) => ({
+            value: sc.id,
+            label: `${sc.code} · ${sc.name}`,
+          })),
+          { value: 'NONE', label: 'Belum Ditentukan' },
+        ],
+      });
+    }
+    return base;
+  }, [selectedFolder]);
 
   const matchQuestion = useCallback(
     (q: Question, searchLower: string, filters: Record<string, string>) => {
       if (
-        filters.question_group_id &&
-        q.question_group_id !== filters.question_group_id
+        !matchesMultiFilter(filters.question_group_id, q.question_group_id)
       ) {
         return false;
       }
-      if (filters.type && q.type !== filters.type) return false;
-      if (filters.level) {
-        if (filters.level === 'NONE') {
-          if (q.is_leveled && q.level) return false;
-        } else if (!q.is_leveled || q.level !== filters.level) {
-          return false;
-        }
+      if (!matchesMultiFilter(filters.type, q.type)) return false;
+      const normalizedLevel = q.is_leveled ? normalizeQuestionLevel(q.level) : null;
+      if (!matchesMultiFilter(filters.level, normalizedLevel || 'NONE')) {
+        return false;
+      }
+      if (
+        !matchesMultiFilter(filters.sub_category_id, q.sub_category_id || 'NONE')
+      ) {
+        return false;
       }
       if (!searchLower) return true;
 
-      const groupName =
-        db.question_groups.find((g) => g.id === q.question_group_id)?.name || '';
+      const grp = db.question_groups.find((g) => g.id === q.question_group_id);
+      const groupName = grp?.name || '';
+      const subCat = grp?.sub_categories?.find((sc) => sc.id === q.sub_category_id);
+      const subCatLabel = subCat ? `${subCat.code} ${subCat.name}` : '';
       const posNames = q.position_ids
         .map((pid) => {
           const pos = db.positions.find((p) => p.id === pid);
@@ -215,6 +279,7 @@ export const QuestionsPage: React.FC = () => {
         plainDesc.includes(searchLower) ||
         (q.notes || '').toLowerCase().includes(searchLower) ||
         groupName.toLowerCase().includes(searchLower) ||
+        subCatLabel.toLowerCase().includes(searchLower) ||
         posNames.toLowerCase().includes(searchLower)
       );
     },
@@ -233,6 +298,15 @@ export const QuestionsPage: React.FC = () => {
   }, [db.questions, selectedFolder, groupIdSet]);
 
   const folderTable = useTableState(folderQuestions, { filterFn: matchQuestion });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'questions') return;
+    setSelectedGroupId(null);
+    if (pendingNavTarget.searchQuery) {
+      globalTable.setSearch(pendingNavTarget.searchQuery);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget]);
 
   const hasGlobalQuery =
     globalTable.search.trim().length > 0 || globalTable.activeFilterCount > 0;
@@ -262,6 +336,8 @@ export const QuestionsPage: React.FC = () => {
     setGroupFormName(selectedFolder.name);
     setGroupFormNotes(selectedFolder.notes);
     setGroupFormIsLeveled(selectedFolder.is_leveled);
+    setGroupFormEnableSubCategories(selectedFolder.enable_sub_categories);
+    setGroupFormSubCategories(structuredClone(selectedFolder.sub_categories || []));
     setGroupSettingsOpen(true);
   };
 
@@ -279,7 +355,52 @@ export const QuestionsPage: React.FC = () => {
       return;
     }
 
+    let cleanedSubs: QuestionSubCategory[] = [];
+    if (groupFormEnableSubCategories) {
+      cleanedSubs = groupFormSubCategories
+        .map((sc, idx) => ({
+          ...sc,
+          code: sc.code.trim(),
+          name: sc.name.trim(),
+          description: (sc.description || '').trim(),
+          sort_order: idx + 1,
+        }))
+        .filter((sc) => sc.code.length > 0 || sc.name.length > 0);
+
+      if (cleanedSubs.length === 0) {
+        showToast(
+          'Validasi Sub-Kategori',
+          'Tambahkan minimal 1 sub-kategori atau nonaktifkan opsi sub-kategori.',
+          'error'
+        );
+        return;
+      }
+      if (cleanedSubs.some((sc) => !sc.code || !sc.name)) {
+        showToast(
+          'Validasi Sub-Kategori',
+          'Setiap sub-kategori wajib memiliki Kode dan Nama Dimensi.',
+          'error'
+        );
+        return;
+      }
+      const codeSet = new Set<string>();
+      for (const sc of cleanedSubs) {
+        const key = sc.code.toLowerCase();
+        if (codeSet.has(key)) {
+          showToast(
+            'Kode Sub-Kategori Duplikat',
+            `Kode "${sc.code}" terduplikasi. Gunakan kode unik untuk setiap dimensi.`,
+            'error'
+          );
+          return;
+        }
+        codeSet.add(key);
+      }
+    }
+
+    const validSubIds = new Set(cleanedSubs.map((sc) => sc.id));
     const targetGroupId = selectedFolder.id;
+
     mutateDb((prev) => ({
       ...prev,
       question_groups: prev.question_groups.map((qg) =>
@@ -289,24 +410,81 @@ export const QuestionsPage: React.FC = () => {
               name: trimmedName,
               notes: trimmedNotes,
               is_leveled: groupFormIsLeveled,
+              enable_sub_categories: groupFormEnableSubCategories,
+              sub_categories: groupFormEnableSubCategories ? cleanedSubs : [],
             }
           : qg
       ),
-      questions: prev.questions.map((q) =>
-        q.question_group_id === targetGroupId
-          ? {
-              ...q,
-              is_leveled: groupFormIsLeveled,
-              level: groupFormIsLeveled ? q.level || 'Mudah' : undefined,
-            }
-          : q
-      ),
+      questions: prev.questions.map((q) => {
+        if (q.question_group_id !== targetGroupId) return q;
+        const nextSubCategoryId = !groupFormEnableSubCategories
+          ? null
+          : q.sub_category_id && !validSubIds.has(q.sub_category_id)
+            ? null
+            : q.sub_category_id;
+        return {
+          ...q,
+          is_leveled: groupFormIsLeveled,
+          level: groupFormIsLeveled
+            ? normalizeQuestionLevel(q.level) || 'Menengah'
+            : undefined,
+          sub_category_id: nextSubCategoryId,
+        };
+      }),
     }));
 
     setGroupSettingsOpen(false);
     showToast(
       'Pengaturan Kelompok Disimpan',
-      `"${trimmedName}" dan aturan leveling soal di dalamnya telah diperbarui.`
+      `"${trimmedName}", aturan leveling, dan daftar sub-kategori telah diperbarui.`
+    );
+  };
+
+  const handleConfirmImport = ({
+    questions: importedQuestions,
+    isLeveled,
+    skippedErrorCount,
+  }: {
+    questions: Question[];
+    isLeveled: boolean;
+    skippedErrorCount: number;
+  }) => {
+    if (!selectedFolder || selectedFolder.isVirtual || importedQuestions.length === 0) {
+      return;
+    }
+    const targetGroupId = selectedFolder.id;
+    const targetGroupName = selectedFolder.name;
+
+    mutateDb((prev) => {
+      const updatedGroups = prev.question_groups.map((qg) =>
+        qg.id === targetGroupId ? { ...qg, is_leveled: isLeveled } : qg
+      );
+
+      const syncedExistingQuestions = prev.questions.map((q) =>
+        q.question_group_id === targetGroupId
+          ? {
+              ...q,
+              is_leveled: isLeveled,
+              level: isLeveled
+                ? normalizeQuestionLevel(q.level) || 'Menengah'
+                : undefined,
+            }
+          : q
+      );
+
+      return {
+        ...prev,
+        question_groups: updatedGroups,
+        questions: [...syncedExistingQuestions, ...importedQuestions],
+      };
+    });
+
+    setImportModalOpen(false);
+    showToast(
+      'Import Soal Berhasil',
+      skippedErrorCount > 0
+        ? `${importedQuestions.length} soal berhasil diimpor ke "${targetGroupName}" (${skippedErrorCount} baris error dilewati).`
+        : `${importedQuestions.length} soal berhasil diimpor ke "${targetGroupName}".`
     );
   };
 
@@ -323,11 +501,15 @@ export const QuestionsPage: React.FC = () => {
     setFormState({
       id: newUuid(),
       question_group_id: targetGroup?.id || '',
+      sub_category_id:
+        targetGroup?.enable_sub_categories && targetGroup.sub_categories?.length
+          ? targetGroup.sub_categories[0].id
+          : null,
       title: '',
       description: '',
       type: 'Kuesioner (4)',
       is_leveled: targetGroup?.is_leveled ?? false,
-      level: targetGroup?.is_leveled ? 'Mudah' : undefined,
+      level: targetGroup?.is_leveled ? 'Menengah' : undefined,
       notes: '',
       answer_source: 'master',
       custom_scoring_mode: 'score',
@@ -344,6 +526,9 @@ export const QuestionsPage: React.FC = () => {
     setEditingId(q.id);
     setPendingSubTrash([]);
     const cloned = structuredClone(q);
+    cloned.level = cloned.is_leveled
+      ? normalizeQuestionLevel(cloned.level) || 'Menengah'
+      : undefined;
     cloned.answer_source = cloned.answer_source || 'master';
     cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
     cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
@@ -358,6 +543,9 @@ export const QuestionsPage: React.FC = () => {
     setPendingSubTrash([]);
     const cloned = structuredClone(q);
     cloned.id = newUuid();
+    cloned.level = cloned.is_leveled
+      ? normalizeQuestionLevel(cloned.level) || 'Menengah'
+      : undefined;
     cloned.answer_source = cloned.answer_source || 'master';
     cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
     cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
@@ -429,6 +617,19 @@ export const QuestionsPage: React.FC = () => {
       }
     }
 
+    const targetGroupObj = db.question_groups.find(
+      (g) => g.id === formState.question_group_id
+    );
+    const validGroupSubIds = new Set(
+      (targetGroupObj?.sub_categories || []).map((sc) => sc.id)
+    );
+    const resolvedSubCategoryId =
+      targetGroupObj?.enable_sub_categories &&
+      formState.sub_category_id &&
+      validGroupSubIds.has(formState.sub_category_id)
+        ? formState.sub_category_id
+        : null;
+
     const groupLeveled = formState.is_leveled;
 
     mutateDb((prev) => {
@@ -440,10 +641,13 @@ export const QuestionsPage: React.FC = () => {
 
       const syncedQuestion: Question = {
         ...formState,
+        sub_category_id: resolvedSubCategoryId,
         title: sanitizeRichTextHtml(formState.title),
         description: sanitizeRichTextHtml(formState.description),
         is_leveled: groupLeveled,
-        level: groupLeveled ? formState.level || 'Mudah' : undefined,
+        level: groupLeveled
+          ? normalizeQuestionLevel(formState.level) || 'Menengah'
+          : undefined,
         answer_source: answerSource,
         custom_scoring_mode: answerSource === 'custom' ? customScoringMode : undefined,
         custom_correct_score:
@@ -466,7 +670,9 @@ export const QuestionsPage: React.FC = () => {
           ? {
               ...q,
               is_leveled: groupLeveled,
-              level: groupLeveled ? q.level || 'Mudah' : undefined,
+              level: groupLeveled
+                ? normalizeQuestionLevel(q.level) || 'Menengah'
+                : undefined,
             }
           : q
       );
@@ -558,17 +764,20 @@ export const QuestionsPage: React.FC = () => {
     const questionGroup = db.question_groups.find(
       (g) => g.id === q.question_group_id
     );
+    const subCategory = questionGroup?.sub_categories?.find(
+      (sc) => sc.id === q.sub_category_id
+    );
     const targetFolderId = questionGroup ? questionGroup.id : '__orphaned__';
 
     return (
-      <tr key={q.id} className="hover:bg-slate-50/70 align-top">
-        <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
+      <tr key={q.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+        <td className="px-4 py-3 text-center font-mono text-slate-400 dark:text-slate-500 tabular-nums align-top">
           {rowNumber}
         </td>
         <td className="min-w-[280px] px-4 py-3 whitespace-normal break-words">
-          <p className="font-semibold text-slate-900">{plainTitle}</p>
+          <p className="font-semibold text-slate-900 dark:text-slate-100">{plainTitle}</p>
           {plainDescription && (
-            <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed whitespace-normal break-words">
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed whitespace-normal break-words">
               {plainDescription}
             </p>
           )}
@@ -578,18 +787,27 @@ export const QuestionsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => enterFolder(targetFolderId)}
-              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 hover:text-orange-600 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 dark:text-slate-300 hover:text-orange-600 dark:hover:text-orange-400 cursor-pointer"
               title="Buka folder kelompok ini"
             >
-              <Folder className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <Folder className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
               <span>{questionGroup?.name || 'Tanpa Kelompok Aktif'}</span>
             </button>
           </td>
         )}
         <td className="px-4 py-3 whitespace-nowrap">
-          <p className="font-semibold text-orange-700">{q.type}</p>
-          <p className="text-[11px] text-slate-500">
-            {q.is_leveled && q.level ? `Level ${q.level}` : 'Tanpa Level'}
+          <p className="font-semibold text-orange-700 dark:text-orange-400">
+            {q.type}
+            {subCategory && (
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {' '}· {subCategory.code} ({subCategory.name})
+              </span>
+            )}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {q.is_leveled && normalizeQuestionLevel(q.level)
+              ? `Level ${normalizeQuestionLevel(q.level)}`
+              : 'Tanpa Level'}
             {q.type !== 'Essay' &&
               ` · ${
                 q.answer_source === 'custom'
@@ -599,7 +817,7 @@ export const QuestionsPage: React.FC = () => {
           </p>
         </td>
         <td
-          className="px-4 py-3 font-mono font-medium text-slate-700"
+          className="px-4 py-3 font-mono font-medium text-slate-700 dark:text-slate-300"
           title={posFullText || undefined}
         >
           {posCodesText || '-'}
@@ -611,9 +829,9 @@ export const QuestionsPage: React.FC = () => {
               onClick={() => openDuplicate(q)}
               title="Duplikat pertanyaan (atur sebelum simpan)"
               aria-label="Duplikat pertanyaan"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Copy className="h-3.5 w-3.5 text-slate-500" />
+              <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
               Duplikat
             </button>
             <button
@@ -621,9 +839,9 @@ export const QuestionsPage: React.FC = () => {
               onClick={() => openEdit(q)}
               title="Ubah pertanyaan"
               aria-label="Ubah pertanyaan"
-              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
             </button>
             <button
               type="button"
@@ -635,7 +853,7 @@ export const QuestionsPage: React.FC = () => {
               }
               title="Hapus pertanyaan"
               aria-label="Hapus pertanyaan"
-              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -664,10 +882,12 @@ export const QuestionsPage: React.FC = () => {
                   : undefined
               )
             }
-            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+            aria-label="Tambah Pertanyaan"
+            title="Tambah Pertanyaan"
+            className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Pertanyaan
+            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span className="hidden sm:inline">Tambah Pertanyaan</span>
           </button>
         }
       />
@@ -681,47 +901,57 @@ export const QuestionsPage: React.FC = () => {
       ) : selectedFolder ? (
         /* LEVEL 2: SUB-VIEW KHUSUS KELOMPOK PERTANYAAN */
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50/70 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-4">
             <div className="flex min-w-0 flex-1 items-start sm:items-center gap-3.5">
               <button
                 type="button"
                 onClick={exitFolder}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Kembali
               </button>
 
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
                 <FolderOpen className="h-5 w-5" />
               </div>
 
               <div className="min-w-0 flex-1">
                 <nav
                   aria-label="Breadcrumb folder pertanyaan"
-                  className="flex items-center gap-1.5 text-[11px] text-slate-500"
+                  className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400"
                 >
                   <button
                     type="button"
                     onClick={exitFolder}
-                    className="hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                    className="hover:text-orange-600 dark:hover:text-orange-400 cursor-pointer whitespace-nowrap"
                   >
                     Semua Kelompok
                   </button>
-                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
-                  <span className="truncate font-medium text-slate-700">
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
+                  <span className="truncate font-medium text-slate-700 dark:text-slate-300">
                     {selectedFolder.name}
                   </span>
                 </nav>
-                <h2 className="mt-0.5 text-base font-bold text-slate-900 truncate">
+                <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                   {selectedFolder.name}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                   <span>{selectedFolder.totalCount} total soal</span>
                   <span aria-hidden="true"> · </span>
                   <span>
                     {selectedFolder.is_leveled ? 'Berlevel' : 'Tanpa Level'}
                   </span>
+                  {selectedFolder.enable_sub_categories &&
+                    selectedFolder.sub_categories.length > 0 && (
+                      <>
+                        <span aria-hidden="true"> · </span>
+                        <span className="font-medium text-orange-700 dark:text-orange-400">
+                          {selectedFolder.sub_categories.length} Sub-Kategori (
+                          {selectedFolder.sub_categories.map((s) => s.code).join(', ')})
+                        </span>
+                      </>
+                    )}
                   {selectedFolder.notes && (
                     <>
                       <span aria-hidden="true"> · </span>
@@ -733,13 +963,21 @@ export const QuestionsPage: React.FC = () => {
             </div>
 
             {!selectedFolder.isVirtual && (
-              <div className="flex shrink-0 items-center gap-2 ml-auto">
+              <div className="flex flex-wrap shrink-0 items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                  Import Soal
+                </button>
                 <button
                   type="button"
                   onClick={openGroupSettings}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
                 >
-                  <Settings className="h-3.5 w-3.5 text-slate-500" />
+                  <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                   Pengaturan Kelompok
                 </button>
               </div>
@@ -755,13 +993,13 @@ export const QuestionsPage: React.FC = () => {
             onApplyFilters={folderTable.setAppliedFilters}
             onResetFilters={folderTable.resetFilters}
             leftContent={
-              <span className="text-xs text-slate-600 tabular-nums">
+              <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                 Menampilkan{' '}
-                <strong className="font-semibold text-slate-900">
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
                   {folderTable.totalItems}
                 </strong>{' '}
                 dari{' '}
-                <strong className="font-semibold text-slate-900">
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
                   {selectedFolder.totalCount}
                 </strong>{' '}
                 soal di kelompok ini
@@ -770,29 +1008,39 @@ export const QuestionsPage: React.FC = () => {
           />
 
           {selectedFolder.totalCount === 0 ? (
-            <div className="px-6 py-12 text-center text-xs text-slate-500">
-              <p className="font-medium text-slate-700">
+            <div className="px-6 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p className="font-medium text-slate-700 dark:text-slate-300">
                 Belum ada pertanyaan di kelompok &ldquo;{selectedFolder.name}&rdquo;.
               </p>
-              <p className="mt-1 text-slate-500">
+              <p className="mt-1 text-slate-500 dark:text-slate-400">
                 Tambahkan butir pertanyaan baru atau sesuaikan aturan leveling lewat Pengaturan Kelompok.
               </p>
               {!selectedFolder.isVirtual && (
-                <button
-                  type="button"
-                  onClick={() => openCreate(selectedFolder.id)}
-                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Tambah Pertanyaan Pertama
-                </button>
+                <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openCreate(selectedFolder.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Tambah Pertanyaan Pertama
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Import dari Excel
+                  </button>
+                </div>
               )}
             </div>
           ) : (
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
                         No
@@ -811,7 +1059,7 @@ export const QuestionsPage: React.FC = () => {
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {folderTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow colSpan={5} onReset={folderTable.resetAll} />
                     ) : (
@@ -849,10 +1097,10 @@ export const QuestionsPage: React.FC = () => {
             onResetFilters={globalTable.resetFilters}
             leftContent={
               hasGlobalQuery ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   <span>
                     Pencarian global:{' '}
-                    <strong className="font-semibold text-slate-900">
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
                       {globalTable.totalItems}
                     </strong>{' '}
                     soal ditemukan
@@ -861,18 +1109,18 @@ export const QuestionsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={globalTable.resetAll}
-                    className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                    className="font-semibold text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
                   >
                     Kembali ke daftar folder
                   </button>
                 </div>
               ) : (
-                <span className="text-xs text-slate-600 tabular-nums">
-                  <strong className="font-semibold text-slate-900">
+                <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
                     {folderSections.length}
                   </strong>{' '}
                   folder kelompok ·{' '}
-                  <strong className="font-semibold text-slate-900">
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
                     {db.questions.length}
                   </strong>{' '}
                   total soal
@@ -882,76 +1130,117 @@ export const QuestionsPage: React.FC = () => {
           />
 
           {!hasGlobalQuery ? (
-            <div className="divide-y divide-slate-200">
-              {folderSections.map((section) => (
-                <div
-                  key={section.id}
-                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white hover:bg-orange-50/35 transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => enterFolder(section.id)}
-                    className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
-                  >
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {(() => {
+                const nonVirtualCount = folderSections.filter((s) => !s.isVirtual).length;
+                let nonVirtualCursor = 0;
+                return folderSections.map((section) => {
+                  const nonVirtualIdx = section.isVirtual ? -1 : nonVirtualCursor++;
+                  return (
                     <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-                        section.totalCount > 0
-                          ? 'border-orange-200 bg-orange-50/70 text-orange-600 group-hover:bg-orange-100/80'
-                          : 'border-slate-200 bg-slate-50 text-slate-400 group-hover:border-orange-200 group-hover:text-orange-500'
-                      }`}
+                      key={section.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 hover:bg-orange-50/35 dark:hover:bg-orange-950/35 transition-colors"
                     >
-                      <Folder className="h-4.5 w-4.5" />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-slate-900 group-hover:text-orange-700 transition-colors truncate">
-                        {section.name}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
-                        <span>{section.totalCount} soal</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>
-                          {section.is_leveled ? 'Berlevel' : 'Tanpa Level'}
-                        </span>
-                        {section.notes && (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>{section.notes}</span>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-2 ml-auto">
-                    {!section.isVirtual && (
                       <button
                         type="button"
-                        onClick={() => openCreate(section.id)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                        onClick={() => enterFolder(section.id)}
+                        className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                       >
-                        <Plus className="h-3.5 w-3.5 text-orange-600" />
-                        Tambah
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                            section.totalCount > 0
+                              ? 'border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 group-hover:bg-orange-100/80 dark:group-hover:bg-orange-950/50'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500 group-hover:border-orange-200 dark:group-hover:border-orange-800/70 group-hover:text-orange-500 dark:group-hover:text-orange-400'
+                          }`}
+                        >
+                          <Folder className="h-4.5 w-4.5" />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-orange-700 dark:group-hover:text-orange-400 transition-colors truncate">
+                            {section.name}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                            <span>{section.totalCount} soal</span>
+                            <span aria-hidden="true"> · </span>
+                            <span>
+                              {section.is_leveled ? 'Berlevel' : 'Tanpa Level'}
+                            </span>
+                            {section.enable_sub_categories &&
+                              section.sub_categories.length > 0 && (
+                                <>
+                                  <span aria-hidden="true"> · </span>
+                                  <span className="font-medium text-orange-700 dark:text-orange-400">
+                                    {section.sub_categories.length} Sub-Kategori (
+                                    {section.sub_categories.map((s) => s.code).join(', ')})
+                                  </span>
+                                </>
+                              )}
+                            {section.notes && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <span>{section.notes}</span>
+                              </>
+                            )}
+                          </p>
+                        </div>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => enterFolder(section.id)}
-                      aria-label={`Buka kelompok ${section.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>Buka</span>
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+
+                      <div className="flex shrink-0 items-center gap-2 ml-auto">
+                        {!section.isVirtual && (
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
+                            <button
+                              type="button"
+                              disabled={nonVirtualIdx <= 0}
+                              onClick={() => moveQuestionGroup(section.id, 'up')}
+                              title={`Naikkan urutan "${section.name}"`}
+                              aria-label={`Naikkan urutan ${section.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={nonVirtualIdx >= nonVirtualCount - 1}
+                              onClick={() => moveQuestionGroup(section.id, 'down')}
+                              title={`Turunkan urutan "${section.name}"`}
+                              aria-label={`Turunkan urutan ${section.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        {!section.isVirtual && (
+                          <button
+                            type="button"
+                            onClick={() => openCreate(section.id)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                            Tambah
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => enterFolder(section.id)}
+                          aria-label={`Buka kelompok ${section.name}`}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Buka</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
             </div>
           ) : (
             <div>
               {matchingFoldersInGlobalSearch.length > 0 && (
-                <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3">
-                  <p className="text-[11px] font-semibold text-slate-600 mb-2">
+                <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-3">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-2">
                     Kelompok Pertanyaan yang cocok ({matchingFoldersInGlobalSearch.length})
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -960,11 +1249,11 @@ export const QuestionsPage: React.FC = () => {
                         key={sec.id}
                         type="button"
                         onClick={() => enterFolder(sec.id)}
-                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer"
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer"
                       >
-                        <Folder className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+                        <Folder className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
                         <span>{sec.name}</span>
-                        <span className="text-slate-400 tabular-nums">
+                        <span className="text-slate-400 dark:text-slate-500 tabular-nums">
                           ({sec.totalCount} soal)
                         </span>
                       </button>
@@ -975,7 +1264,7 @@ export const QuestionsPage: React.FC = () => {
 
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[990px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
                         No
@@ -997,7 +1286,7 @@ export const QuestionsPage: React.FC = () => {
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {globalTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow colSpan={6} onReset={globalTable.resetAll} />
                     ) : (
@@ -1030,56 +1319,63 @@ export const QuestionsPage: React.FC = () => {
         open={groupSettingsOpen}
         onClose={() => setGroupSettingsOpen(false)}
         title="Pengaturan Kelompok Pertanyaan"
-        subtitle="Perubahan nama, catatan, dan aturan leveling akan otomatis tersinkron dengan daftar master Kelompok Pertanyaan."
-        maxWidthClass="max-w-md"
+        subtitle="Perubahan nama, catatan, leveling, dan sub-kategori akan otomatis tersinkron dengan daftar master Kelompok Pertanyaan."
+        maxWidthClass="max-w-xl"
       >
         <form onSubmit={handleSaveGroupSettings} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Nama Kelompok *
             </label>
             <input
               type="text"
               value={groupFormName}
               onChange={(e) => setGroupFormName(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Catatan *
             </label>
             <textarea
-              rows={3}
+              rows={2}
               value={groupFormNotes}
               onChange={(e) => setGroupFormNotes(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs">
-            <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-1.5 text-xs">
+            <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
                 checked={groupFormIsLeveled}
                 onChange={(e) => setGroupFormIsLeveled(e.target.checked)}
                 className="accent-orange-600 h-4 w-4"
               />
-              Gunakan Level Pertanyaan (Mudah / Sedang / Susah)
+              Gunakan Level Pertanyaan (Menengah / Menengah-Sulit / Sulit)
             </label>
-            <p className="text-[11px] text-slate-500 pl-6">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 pl-6">
               Mengubah opsi ini akan otomatis menyelaraskan seluruh butir soal yang ada di kelompok ini.
             </p>
           </div>
+
+          <SubCategoryBuilder
+            enabled={groupFormEnableSubCategories}
+            onEnabledChange={setGroupFormEnableSubCategories}
+            subCategories={groupFormSubCategories}
+            onChange={setGroupFormSubCategories}
+          />
 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setGroupSettingsOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               Batal
             </button>
@@ -1115,54 +1411,103 @@ export const QuestionsPage: React.FC = () => {
           <form onSubmit={handleSave} className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Grup Pertanyaan
                 </label>
-                <select
+                <SearchableSelect
+                  ariaLabel="Grup Pertanyaan"
                   value={formState.question_group_id}
-                  onChange={(e) => {
-                    const grp = db.question_groups.find(
-                      (g) => g.id === e.target.value
-                    );
+                  onChange={(nextVal) => {
+                    const grp = db.question_groups.find((g) => g.id === nextVal);
+                    const nextSubId =
+                      grp?.enable_sub_categories && grp.sub_categories?.length
+                        ? grp.sub_categories.some((sc) => sc.id === formState.sub_category_id)
+                          ? formState.sub_category_id
+                          : grp.sub_categories[0].id
+                        : null;
                     setFormState({
                       ...formState,
-                      question_group_id: e.target.value,
+                      question_group_id: nextVal,
+                      sub_category_id: nextSubId,
                       is_leveled: grp?.is_leveled ?? false,
+                      level: grp?.is_leveled
+                        ? normalizeQuestionLevel(formState.level) || 'Menengah'
+                        : undefined,
                     });
                   }}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                >
-                  {db.question_groups.map((qg) => (
-                    <option key={qg.id} value={qg.id}>
-                      {qg.name}
-                    </option>
-                  ))}
-                </select>
+                  options={db.question_groups.map((qg) => ({
+                    value: qg.id,
+                    label: qg.name,
+                  }))}
+                  searchPlaceholder="Cari grup pertanyaan..."
+                  searchable={true}
+                />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Tipe Pertanyaan
                 </label>
-                <select
+                <SearchableSelect
+                  ariaLabel="Tipe Pertanyaan"
                   value={formState.type}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setFormState({
                       ...formState,
-                      type: e.target.value as QuestionType,
+                      type: val as QuestionType,
                     })
                   }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                >
-                  <option value="Pilihan Ganda">Pilihan Ganda</option>
-                  <option value="Essay">Essay</option>
-                  <option value="Kuesioner (4)">Kuesioner (4)</option>
-                  <option value="Kuesioner (5)">Kuesioner (5)</option>
-                </select>
+                  options={[
+                    { value: 'Pilihan Ganda', label: 'Pilihan Ganda' },
+                    { value: 'Essay', label: 'Essay' },
+                    { value: 'Kuesioner (4)', label: 'Kuesioner (4)' },
+                    { value: 'Kuesioner (5)', label: 'Kuesioner (5)' },
+                  ]}
+                  searchable={false}
+                />
               </div>
             </div>
 
+            {(() => {
+              const activeGroup = db.question_groups.find(
+                (g) => g.id === formState.question_group_id
+              );
+              const groupSubs = activeGroup?.sub_categories || [];
+              if (!activeGroup?.enable_sub_categories || groupSubs.length === 0) {
+                return null;
+              }
+              return (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Sub-Kategori / Dimensi Soal
+                  </label>
+                  <SearchableSelect
+                    ariaLabel="Sub-Kategori / Dimensi Soal"
+                    value={formState.sub_category_id || ''}
+                    onChange={(val) =>
+                      setFormState({
+                        ...formState,
+                        sub_category_id: val || null,
+                      })
+                    }
+                    options={[
+                      { value: '', label: '(Tidak Masuk Dimensi / Kualitatif Terpisah)' },
+                      ...groupSubs.map((sc) => ({
+                        value: sc.id,
+                        label: `${sc.code} — ${sc.name}`,
+                      })),
+                    ]}
+                    searchPlaceholder="Cari sub-kategori..."
+                    searchable={true}
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Menentukan kontribusi soal ini pada rata-rata dimensi &amp; profil dominan. Soal Essay/Studi Kasus dapat dibiarkan kosong bila dinilai terpisah.
+                  </p>
+                </div>
+              );
+            })()}
+
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Judul Pertanyaan *
               </label>
               <RichTextEditor
@@ -1175,7 +1520,7 @@ export const QuestionsPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Deskripsi / Instruksi
               </label>
               <RichTextEditor
@@ -1190,8 +1535,8 @@ export const QuestionsPage: React.FC = () => {
             </div>
 
             {/* Leveling rule */}
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
-              <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2 text-xs">
+              <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formState.is_leveled}
@@ -1199,7 +1544,9 @@ export const QuestionsPage: React.FC = () => {
                     setFormState({
                       ...formState,
                       is_leveled: e.target.checked,
-                      level: e.target.checked ? formState.level || 'Mudah' : undefined,
+                      level: e.target.checked
+                        ? normalizeQuestionLevel(formState.level) || 'Menengah'
+                        : undefined,
                     })
                   }
                   className="accent-orange-600 h-4 w-4"
@@ -1208,9 +1555,9 @@ export const QuestionsPage: React.FC = () => {
               </label>
 
               {formState.is_leveled && (
-                <div className="flex items-center gap-3 pt-1">
-                  <span className="text-slate-600">Pilih Level:</span>
-                  {(['Mudah', 'Sedang', 'Susah'] as QuestionLevel[]).map((lvl) => (
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <span className="text-slate-600 dark:text-slate-400">Pilih Level:</span>
+                  {QUESTION_LEVEL_OPTIONS.map((lvl: QuestionLevel) => (
                     <label
                       key={lvl}
                       className="flex items-center gap-1.5 cursor-pointer"
@@ -1218,7 +1565,7 @@ export const QuestionsPage: React.FC = () => {
                       <input
                         type="radio"
                         name="q_level"
-                        checked={formState.level === lvl}
+                        checked={normalizeQuestionLevel(formState.level) === lvl}
                         onChange={() => setFormState({ ...formState, level: lvl })}
                         className="accent-orange-600"
                       />
@@ -1230,9 +1577,9 @@ export const QuestionsPage: React.FC = () => {
             </div>
 
             {formState.type !== 'Essay' && (
-              <div className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Mode Sumber Jawaban
                   </label>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1246,12 +1593,12 @@ export const QuestionsPage: React.FC = () => {
                       }
                       className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
                         (formState.answer_source || 'master') === 'master'
-                          ? 'border-orange-500 bg-orange-50 text-orange-900'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-900 dark:text-orange-200'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       <p className="font-semibold">Dari Master Pilihan Jawaban</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         Gunakan skala jawaban global yang sudah tersimpan di master.
                       </p>
                     </button>
@@ -1275,12 +1622,12 @@ export const QuestionsPage: React.FC = () => {
                       }}
                       className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
                         formState.answer_source === 'custom'
-                          ? 'border-orange-500 bg-orange-50 text-orange-900'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-900 dark:text-orange-200'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       <p className="font-semibold">Set Jawaban per Item (Manual)</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         Tulis opsi jawaban khusus untuk soal ini (misal studi kasus A/B/C/D).
                       </p>
                     </button>
@@ -1289,7 +1636,7 @@ export const QuestionsPage: React.FC = () => {
 
                 {(formState.answer_source || 'master') === 'master' ? (
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       Pilihan Jawaban (Multi-Select dari Master)
                     </label>
                     <MultiSelectDropdown
@@ -1312,33 +1659,35 @@ export const QuestionsPage: React.FC = () => {
                     />
                   </div>
                 ) : (
-                  <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                           Metode Penilaian Opsi
                         </label>
-                        <select
+                        <SearchableSelect
+                          ariaLabel="Metode Penilaian Opsi"
                           value={formState.custom_scoring_mode || 'score'}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             setFormState({
                               ...formState,
-                              custom_scoring_mode: e.target
-                                .value as CustomOptionScoringMode,
+                              custom_scoring_mode: val as CustomOptionScoringMode,
                               custom_correct_score:
                                 formState.custom_correct_score ?? 100,
                             })
                           }
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                        >
-                          <option value="score">Skor Bertingkat per Opsi</option>
-                          <option value="key">Kunci Jawaban (Benar / Salah)</option>
-                        </select>
+                          options={[
+                            { value: 'score', label: 'Skor Bertingkat per Opsi' },
+                            { value: 'key', label: 'Kunci Jawaban (Benar / Salah)' },
+                          ]}
+                          searchable={false}
+                          compact={true}
+                        />
                       </div>
 
                       {(formState.custom_scoring_mode || 'score') === 'key' && (
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Skor Jawaban Benar
                           </label>
                           <input
@@ -1351,21 +1700,21 @@ export const QuestionsPage: React.FC = () => {
                                 custom_correct_score: Number(e.target.value),
                               })
                             }
-                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono"
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono"
                           />
                         </div>
                       )}
                     </div>
 
                     {(formState.custom_scoring_mode || 'score') === 'key' && (
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         Peserta memilih 1 opsi (radio button) saat mengerjakan penilaian. Opsi yang dicentang <strong>Benar</strong> akan otomatis mendapat skor penuh (jawaban salah mendapat skor 0).
                       </p>
                     )}
 
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-700">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                           Daftar Opsi Jawaban ({formState.custom_options?.length || 0})
                         </span>
                         <button
@@ -1384,7 +1733,7 @@ export const QuestionsPage: React.FC = () => {
                               ],
                             })
                           }
-                          className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-orange-700 hover:bg-orange-50 cursor-pointer"
+                          className="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 cursor-pointer"
                         >
                           + Tambah Opsi
                         </button>
@@ -1393,9 +1742,9 @@ export const QuestionsPage: React.FC = () => {
                       {(formState.custom_options || []).map((opt, idx) => (
                         <div
                           key={opt.id}
-                          className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs"
+                          className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 text-xs"
                         >
-                          <span className="w-5 text-center font-mono text-slate-400">
+                          <span className="w-5 text-center font-mono text-slate-400 dark:text-slate-500">
                             {idx + 1}.
                           </span>
                           <input
@@ -1407,11 +1756,11 @@ export const QuestionsPage: React.FC = () => {
                               setFormState({ ...formState, custom_options: next });
                             }}
                             placeholder={`Teks opsi jawaban ${idx + 1}...`}
-                            className="flex-1 min-w-[160px] rounded border border-slate-200 px-2.5 py-1.5 text-xs"
+                            className="flex-1 min-w-[160px] rounded border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 text-xs"
                           />
 
                           {(formState.custom_scoring_mode || 'score') === 'key' ? (
-                            <label className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0">
+                            <label className="inline-flex items-center gap-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer shrink-0">
                               <input
                                 type="checkbox"
                                 checked={Boolean(opt.is_correct)}
@@ -1429,7 +1778,7 @@ export const QuestionsPage: React.FC = () => {
                             </label>
                           ) : (
                             <div className="flex items-center gap-1 shrink-0">
-                              <span className="text-[11px] text-slate-500">Skor:</span>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">Skor:</span>
                               <input
                                 type="number"
                                 min={0}
@@ -1442,7 +1791,7 @@ export const QuestionsPage: React.FC = () => {
                                   };
                                   setFormState({ ...formState, custom_options: next });
                                 }}
-                                className="w-20 rounded border border-slate-200 px-2 py-1 text-xs font-mono"
+                                className="w-20 rounded border border-slate-200 dark:border-slate-800 px-2 py-1 text-xs font-mono"
                               />
                             </div>
                           )}
@@ -1456,7 +1805,7 @@ export const QuestionsPage: React.FC = () => {
                                 label: opt.label.trim() || `Opsi #${idx + 1}`,
                               })
                             }
-                            className="rounded p-1.5 text-red-500 hover:bg-red-50 cursor-pointer shrink-0"
+                            className="rounded p-1.5 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
                             title="Hapus opsi"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1470,7 +1819,7 @@ export const QuestionsPage: React.FC = () => {
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Diterapkan ke Jabatan
               </label>
               <MultiSelectDropdown
@@ -1493,7 +1842,7 @@ export const QuestionsPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Catatan
               </label>
               <input
@@ -1502,7 +1851,7 @@ export const QuestionsPage: React.FC = () => {
                 onChange={(e) =>
                   setFormState({ ...formState, notes: e.target.value })
                 }
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               />
             </div>
 
@@ -1510,7 +1859,7 @@ export const QuestionsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
                 Batal
               </button>
@@ -1524,6 +1873,36 @@ export const QuestionsPage: React.FC = () => {
           </form>
         )}
       </Modal>
+
+      <QuestionImportModal
+        open={importModalOpen && Boolean(selectedFolder && !selectedFolder.isVirtual)}
+        onClose={() => setImportModalOpen(false)}
+        group={
+          selectedFolder && !selectedFolder.isVirtual
+            ? {
+                id: selectedFolder.id,
+                name: selectedFolder.name,
+                is_leveled: selectedFolder.is_leveled,
+                enable_sub_categories: selectedFolder.enable_sub_categories,
+                sub_categories: selectedFolder.sub_categories,
+              }
+            : null
+        }
+        positions={db.positions}
+        answerOptions={db.answer_options}
+        existingQuestionsInGroup={
+          selectedFolder && !selectedFolder.isVirtual
+            ? db.questions.filter((q) => q.question_group_id === selectedFolder.id)
+            : []
+        }
+        onTemplateDownloaded={(filename) =>
+          showToast(
+            'Template Excel Diunduh',
+            `File "${filename}" siap diisi di Excel atau Google Sheets.`
+          )
+        }
+        onConfirmImport={handleConfirmImport}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}

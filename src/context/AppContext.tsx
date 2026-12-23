@@ -15,6 +15,8 @@ import type {
   UserRole,
 } from '../types';
 import { buildAutoAuditLogs } from '../utils/auditLogger';
+import { markOwnPasswordChanged } from '../utils/authSync';
+import { backfillMissingEmployeeTracks } from '../utils/employeeTracks';
 import {
   clearLocalDummyStorage,
   EMPTY_DATABASE_STATE,
@@ -33,6 +35,14 @@ import {
 } from '../utils/routes';
 import { useToast } from './ToastContext';
 
+export interface PendingNavTarget {
+  nonce: number;
+  menu: MenuId;
+  configTab?: ConfigTab;
+  entityId?: string;
+  searchQuery?: string;
+}
+
 interface AppContextValue {
   db: AppDatabaseState;
   currentUser: Employee | null;
@@ -40,6 +50,9 @@ interface AppContextValue {
   activeConfigTab: ConfigTab;
   setActiveMenu: (menu: MenuId) => void;
   setActiveConfigTab: (tab: ConfigTab) => void;
+  pendingNavTarget: PendingNavTarget | null;
+  navigateToTarget: (target: Omit<PendingNavTarget, 'nonce'>) => void;
+  clearPendingNavTarget: (nonce?: number) => void;
   isLoading: boolean;
   connectionMode: 'supabase' | 'unconfigured';
   missingTables: string[];
@@ -60,6 +73,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 const MENU_PERMISSIONS: Record<MenuId, UserRole[]> = {
   dashboard: ['SuperAdmin', 'Admin', 'SuperUser', 'User'],
   employees: ['SuperAdmin', 'Admin', 'SuperUser'],
+  'my-assessments': ['SuperAdmin', 'Admin', 'SuperUser', 'User'],
   'scheduled-assessments': ['SuperAdmin', 'Admin', 'SuperUser', 'User'],
   'group-assessments': ['SuperAdmin', 'Admin'],
   assessments: ['SuperAdmin'],
@@ -179,6 +193,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeConfigTab, setActiveConfigTabState] = useState<ConfigTab>(
     initialParsed.configTab || 'areas'
   );
+  const [pendingNavTarget, setPendingNavTarget] = useState<PendingNavTarget | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [missingTables, setMissingTables] = useState<string[]>([]);
   const [tableErrors, setTableErrors] = useState<string[]>([]);
@@ -192,9 +207,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const rawRole = roleOverride || currentUser?.role;
       if (!rawRole && !currentUser) return false;
       const role = normalizeRole(rawRole);
-      return MENU_PERMISSIONS[menu]?.includes(role) ?? false;
+      if (!(MENU_PERMISSIONS[menu]?.includes(role) ?? false)) return false;
+      if (menu === 'scheduled-assessments' && role === 'User') {
+        const nip = currentUser?.nip;
+        if (!nip) return false;
+        return db.employee_refresh_programs.some((rp) => rp.employee_nip === nip);
+      }
+      return true;
     },
-    [currentUser]
+    [currentUser, db.employee_refresh_programs]
   );
 
   const syncBrowserUrl = useCallback(
@@ -235,6 +256,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [syncBrowserUrl]
   );
+
+  const navigateToTarget = useCallback(
+    (target: Omit<PendingNavTarget, 'nonce'>) => {
+      const next: PendingNavTarget = {
+        ...target,
+        nonce: Date.now() + Math.random(),
+      };
+      setPendingNavTarget(next);
+      if (target.menu === 'configuration' && target.configTab) {
+        setActiveConfigTabState(target.configTab);
+        setActiveMenuState('configuration');
+        syncBrowserUrl('configuration', target.configTab, false);
+      } else {
+        setActiveMenuState(target.menu);
+        syncBrowserUrl(
+          target.menu,
+          target.menu === 'configuration' ? activeConfigTab : undefined,
+          false
+        );
+      }
+    },
+    [activeConfigTab, syncBrowserUrl]
+  );
+
+  const clearPendingNavTarget = useCallback((nonce?: number) => {
+    setPendingNavTarget((prev) => {
+      if (!prev) return null;
+      if (nonce !== undefined && prev.nonce !== nonce) return prev;
+      return null;
+    });
+  }, []);
 
   // Sync on browser Back / Forward navigation
   useEffect(() => {
@@ -309,14 +361,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncBrowserUrl(targetMenu, targetTab, true);
   }, [activeConfigTab, activeMenu, canAccessMenu, currentUser, isLoading, syncBrowserUrl]);
 
+  const applyTrackBackfill = useCallback(
+    async (
+      rawData: AppDatabaseState,
+      missing: string[],
+      allowRemoteSync: boolean
+    ): Promise<AppDatabaseState> => {
+      if (
+        missing.includes('employee_role_tracks') ||
+        (rawData.employees || []).length === 0
+      ) {
+        return rawData;
+      }
+      const { tracks, addedCount } = backfillMissingEmployeeTracks(rawData);
+      if (addedCount === 0) return rawData;
+
+      const nextData: AppDatabaseState = {
+        ...rawData,
+        employee_role_tracks: tracks,
+      };
+      if (allowRemoteSync && isSupabaseConfigured && supabase) {
+        void syncDatabaseDiffToSupabase(rawData, nextData).then(({ errors }) => {
+          if (errors.length > 0) {
+            console.warn('Auto-backfill Linimasa gagal sinkron:', errors[0]);
+          }
+        });
+      }
+      return nextData;
+    },
+    []
+  );
+
   const refreshFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
     const res = await fetchDatabaseFromSupabase();
-    dbRef.current = res.data;
-    setDb(res.data);
+    const { data: sessionData } = await supabase.auth.getSession();
+    const hydrated = await applyTrackBackfill(
+      res.data,
+      res.missingTables,
+      Boolean(sessionData.session)
+    );
+    dbRef.current = hydrated;
+    setDb(hydrated);
     setMissingTables(res.missingTables);
     setTableErrors(res.tableErrors);
-  }, []);
+  }, [applyTrackBackfill]);
 
   // Wipe local dummy data & initialize session directly from Supabase
   useEffect(() => {
@@ -334,7 +423,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const res = await fetchDatabaseFromSupabase();
         if (!active) return;
-        loadedDb = res.data;
+        loadedDb = await applyTrackBackfill(
+          res.data,
+          res.missingTables,
+          Boolean(sessionData.session)
+        );
+        if (!active) return;
         dbRef.current = loadedDb;
         setDb(loadedDb);
         setMissingTables(res.missingTables);
@@ -470,11 +564,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        const redirectToIntended = (role: UserRole) => {
+        const redirectToIntended = (
+          role: UserRole,
+          userNip: string,
+          refreshPrograms: AppDatabaseState['employee_refresh_programs']
+        ) => {
           const post = parseRouteFromPathname(intendedPathRef.current);
-          const nextMenu = MENU_PERMISSIONS[post.menu]?.includes(role)
-            ? post.menu
-            : 'dashboard';
+          const allowedByRole = MENU_PERMISSIONS[post.menu]?.includes(role) ?? false;
+          const allowedScheduled =
+            post.menu !== 'scheduled-assessments' ||
+            role !== 'User' ||
+            refreshPrograms.some((rp) => rp.employee_nip === userNip);
+          const nextMenu = allowedByRole && allowedScheduled ? post.menu : 'dashboard';
           const nextTab =
             nextMenu === 'configuration' ? post.configTab || 'areas' : undefined;
           setActiveMenuState(nextMenu);
@@ -500,12 +601,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // 3. Ambil profil lengkap karyawan + daftar toko handling dari Supabase
         const latest = await fetchDatabaseFromSupabase();
-        dbRef.current = latest.data;
-        setDb(latest.data);
+        const hydratedLatest = await applyTrackBackfill(
+          latest.data,
+          latest.missingTables,
+          true
+        );
+        dbRef.current = hydratedLatest;
+        setDb(hydratedLatest);
         setMissingTables(latest.missingTables);
         setTableErrors(latest.tableErrors);
 
-        const employeeMatch = latest.data.employees.find(
+        const employeeMatch = hydratedLatest.employees.find(
           (e) => e.email.toLowerCase() === resolvedEmail.toLowerCase()
         );
 
@@ -519,7 +625,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             role: normalizeRole(employeeMatch.role),
           };
           setCurrentUser(normalizedUser);
-          redirectToIntended(normalizedUser.role);
+          redirectToIntended(
+            normalizedUser.role,
+            normalizedUser.nip,
+            latest.data.employee_refresh_programs
+          );
           showToast('Berhasil Masuk', `Selamat datang, ${normalizedUser.name}.`);
           return { ok: true };
         }
@@ -528,7 +638,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const masterProfile = resolveNonEmployeeSupabaseUser(authData.user);
         if (masterProfile) {
           setCurrentUser(masterProfile);
-          redirectToIntended(masterProfile.role);
+          redirectToIntended(
+            masterProfile.role,
+            masterProfile.nip,
+            latest.data.employee_refresh_programs
+          );
           showToast(
             'Masuk sebagai Akun Master',
             `Terhubung langsung ke Supabase (${masterProfile.role}).`
@@ -552,7 +666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
     },
-    [showToast, syncBrowserUrl]
+    [applyTrackBackfill, showToast, syncBrowserUrl]
   );
 
   const logout = useCallback(async () => {
@@ -561,6 +675,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     clearSavedNavigation();
     intendedPathRef.current = '/dashboard';
+    setPendingNavTarget(null);
     setCurrentUser(null);
     setActiveMenuState('dashboard');
     window.history.replaceState({}, '', '/login');
@@ -595,7 +710,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
 
-      showToast('Password Diperbarui', 'Password akun Supabase Anda telah berhasil diubah.');
+      const markRes = await markOwnPasswordChanged();
+      const updatedAt = markRes.passwordUpdatedAt || new Date().toISOString();
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_default_password: false,
+              password_updated_at: updatedAt,
+            }
+          : prev
+      );
+      setDb((prev) => ({
+        ...prev,
+        employees: prev.employees.map((em) =>
+          em.nip === currentUser.nip
+            ? {
+                ...em,
+                is_default_password: false,
+                password_updated_at: updatedAt,
+              }
+            : em
+        ),
+      }));
+
+      showToast(
+        'Password Diperbarui',
+        'Password akun Supabase Anda berhasil diubah. Tanggal lahir (TTL) tetap tidak berubah.'
+      );
       return true;
     },
     [currentUser, showToast]
@@ -610,6 +752,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         activeConfigTab,
         setActiveMenu,
         setActiveConfigTab,
+        pendingNavTarget,
+        navigateToTarget,
+        clearPendingNavTarget,
         isLoading,
         connectionMode,
         missingTables,

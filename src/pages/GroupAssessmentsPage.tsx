@@ -1,4 +1,5 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { Edit2, Layers, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
@@ -21,6 +22,7 @@ import {
   SemanticStatusText,
 } from '../components/UIPrimitives';
 import {
+  matchesMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
@@ -28,7 +30,13 @@ import {
 } from '../components/TableControls';
 
 export const GroupAssessmentsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -48,6 +56,7 @@ export const GroupAssessmentsPage: React.FC = () => {
       {
         key: 'reading_frequency',
         label: 'Frekuensi Pembacaan',
+        multi: true,
         options: [
           { value: 'Bulan', label: 'Bulan' },
           { value: 'Triwulan', label: 'Triwulan' },
@@ -57,6 +66,7 @@ export const GroupAssessmentsPage: React.FC = () => {
       {
         key: 'status',
         label: 'Status',
+        multi: false,
         options: [
           { value: 'active', label: 'Aktif' },
           { value: 'inactive', label: 'Non-Aktif' },
@@ -69,8 +79,7 @@ export const GroupAssessmentsPage: React.FC = () => {
   const filterFn = useCallback(
     (ga: GroupAssessment, searchLower: string, filters: Record<string, string>) => {
       if (
-        filters.reading_frequency &&
-        ga.reading_frequency !== filters.reading_frequency
+        !matchesMultiFilter(filters.reading_frequency, ga.reading_frequency)
       )
         return false;
       if (filters.status === 'active' && !ga.is_active) return false;
@@ -87,6 +96,14 @@ export const GroupAssessmentsPage: React.FC = () => {
   );
 
   const table = useTableState(db.group_assessments, { filterFn });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'group-assessments') return;
+    if (pendingNavTarget.searchQuery) {
+      table.setSearch(pendingNavTarget.searchQuery);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget]);
 
   const openCreate = () => {
     const newGa: GroupAssessment = {
@@ -315,10 +332,12 @@ export const GroupAssessmentsPage: React.FC = () => {
             <button
               type="button"
               onClick={openCreate}
-              className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+              aria-label="Buat Grup Asesment"
+              title="Buat Grup Asesment"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Buat Grup Asesment
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Buat Grup Asesment</span>
             </button>
           )
         }
@@ -345,23 +364,23 @@ export const GroupAssessmentsPage: React.FC = () => {
           />
 
           {table.paginatedItems.length === 0 ? (
-            <div className="px-6 py-10 text-center text-xs text-slate-500">
+            <div className="px-6 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
               <p>Tidak ada grup asesment yang cocok dengan pencarian atau filter.</p>
               <button
                 type="button"
                 onClick={table.resetAll}
-                className="mt-2.5 inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-orange-600 hover:bg-orange-50 cursor-pointer"
+                className="mt-2.5 inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 cursor-pointer"
               >
                 Atur ulang pencarian &amp; filter
               </button>
             </div>
           ) : (
-            <div className="divide-y divide-slate-200">
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {table.paginatedItems.map((ga) => (
                 <div key={ga.id} className="p-5 space-y-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div>
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span>Frekuensi {ga.reading_frequency}</span>
                         <span aria-hidden="true">·</span>
                         <span>Siklus {ga.max_reset_years} Tahun (Mulai {ga.start_year})</span>
@@ -371,8 +390,8 @@ export const GroupAssessmentsPage: React.FC = () => {
                           label={ga.is_active ? 'Aktif' : 'Non-Aktif'}
                         />
                       </div>
-                      <h2 className="mt-1 text-base font-bold text-slate-900">{ga.name}</h2>
-                      <p className="mt-1 text-xs text-slate-600">{ga.description}</p>
+                      <h2 className="mt-1 text-base font-bold text-slate-900 dark:text-slate-100">{ga.name}</h2>
+                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{ga.description}</p>
                     </div>
 
                     {canEdit && (
@@ -380,9 +399,9 @@ export const GroupAssessmentsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openEdit(ga)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                         >
-                          <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                          <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                           Ubah
                         </button>
                         <button
@@ -394,7 +413,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                               label: ga.name,
                             })
                           }
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                           aria-label="Hapus grup asesment"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -403,12 +422,12 @@ export const GroupAssessmentsPage: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 border-t border-slate-100 pt-4 md:grid-cols-3 text-xs">
+                  <div className="grid grid-cols-1 gap-4 border-t border-slate-100 dark:border-slate-800/70 pt-4 md:grid-cols-3 text-xs">
                     <div>
-                      <p className="font-semibold text-slate-700 mb-1.5">
+                      <p className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Komponen & Bobot (100%)
                       </p>
-                      <ul className="space-y-1 text-slate-600">
+                      <ul className="space-y-1 text-slate-600 dark:text-slate-400">
                         {ga.components.map((c) => {
                           const ag = db.assessment_groups.find(
                             (a) => a.id === c.assessment_group_id
@@ -419,7 +438,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                                 {ag?.name || c.assessment_group_id}
                                 {c.is_trigger ? ' (Trigger)' : ''}
                               </span>
-                              <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                                 {c.base_weight}%
                               </span>
                             </li>
@@ -429,35 +448,35 @@ export const GroupAssessmentsPage: React.FC = () => {
                     </div>
 
                     <div>
-                      <p className="font-semibold text-slate-700 mb-1.5">
+                      <p className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Jenjang Sanksi & Pemulihan
                       </p>
-                      <ul className="space-y-1 text-slate-600">
+                      <ul className="space-y-1 text-slate-600 dark:text-slate-400">
                         {ga.sanction_rules.map((sr) => (
                           <li key={sr.trigger_count}>
                             {sr.trigger_count}x Trigger →{' '}
-                            <strong className="text-slate-900">{sr.sanction}</strong>
+                            <strong className="text-slate-900 dark:text-slate-100">{sr.sanction}</strong>
                           </li>
                         ))}
                       </ul>
-                      <p className="mt-1.5 text-[11px] text-emerald-700">
+                      <p className="mt-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
                         Pulih permanen bila skor &ge; {ga.recovery_min_score} selama{' '}
                         {ga.recovery_consecutive_periods} periode berturut-turut.
                       </p>
                     </div>
 
                     <div>
-                      <p className="font-semibold text-slate-700 mb-1.5">
+                      <p className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Roadmap Monitoring ({ga.program_duration_months} Bulan)
                       </p>
-                      <ul className="space-y-1 text-slate-600">
+                      <ul className="space-y-1 text-slate-600 dark:text-slate-400">
                         {ga.roadmap.slice(0, 3).map((r) => (
                           <li key={r.month_number} className="truncate">
                             Bln {r.month_number}: {r.activity_focus}
                           </li>
                         ))}
                         {ga.roadmap.length > 3 && (
-                          <li className="text-slate-400">
+                          <li className="text-slate-400 dark:text-slate-500">
                             +{ga.roadmap.length - 3} bulan lainnya...
                           </li>
                         )}
@@ -490,13 +509,13 @@ export const GroupAssessmentsPage: React.FC = () => {
         {formState && (
           <form onSubmit={handleSave} className="space-y-6">
             {/* Card 1: Identitas & Frekuensi */}
-            <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 1. Identitas & Frekuensi Pembacaan
               </h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Nama Grup Asesment
                   </label>
                   <input
@@ -505,33 +524,35 @@ export const GroupAssessmentsPage: React.FC = () => {
                     onChange={(e) =>
                       setFormState({ ...formState, name: e.target.value })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Satuan Pembacaan Gabungan
                   </label>
-                  <select
+                  <SearchableSelect
+                    ariaLabel="Satuan Pembacaan Gabungan"
                     value={formState.reading_frequency}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setFormState({
                         ...formState,
-                        reading_frequency: e.target.value as GroupFrequency,
+                        reading_frequency: val as GroupFrequency,
                       })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                  >
-                    <option value="Bulan">Bulan</option>
-                    <option value="Triwulan">Triwulan</option>
-                    <option value="Tahun">Tahun</option>
-                  </select>
+                    options={[
+                      { value: 'Bulan', label: 'Bulan' },
+                      { value: 'Triwulan', label: 'Triwulan' },
+                      { value: 'Tahun', label: 'Tahun' },
+                    ]}
+                    searchable={false}
+                  />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Tujuan Posisi (Multi-Select)
                 </label>
                 <div className="flex flex-wrap gap-2">
@@ -542,8 +563,8 @@ export const GroupAssessmentsPage: React.FC = () => {
                         key={pos.id}
                         className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs cursor-pointer ${
                           checked
-                            ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
-                            : 'border-slate-200 bg-white text-slate-700'
+                            ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-400 font-semibold'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         <input
@@ -574,9 +595,9 @@ export const GroupAssessmentsPage: React.FC = () => {
                     setFormState({ ...formState, description: e.target.value })
                   }
                   placeholder="Deskripsi grup asesment..."
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                 />
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={formState.is_active}
@@ -591,15 +612,15 @@ export const GroupAssessmentsPage: React.FC = () => {
             </div>
 
             {/* Card 2: Komponen Kelompok Penilaian & Bobot */}
-            <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   2. Komponen Kelompok Penilaian & Bobot (Total:{' '}
                   <span
                     className={
                       Math.abs(totalWeight - 100) < 0.01
-                        ? 'text-emerald-700'
-                        : 'text-red-600'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
                     }
                   >
                     {totalWeight}%
@@ -624,7 +645,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                       ],
                     })
                   }
-                  className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   + Tambah Komponen
                 </button>
@@ -634,24 +655,27 @@ export const GroupAssessmentsPage: React.FC = () => {
                 {formState.components.map((comp, idx) => (
                   <div
                     key={comp.id}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2"
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2"
                   >
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-center">
-                      <select
-                        value={comp.assessment_group_id}
-                        onChange={(e) => {
-                          const next = [...formState.components];
-                          next[idx] = { ...comp, assessment_group_id: e.target.value };
-                          setFormState({ ...formState, components: next });
-                        }}
-                        className="sm:col-span-5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                      >
-                        {db.assessment_groups.map((ag) => (
-                          <option key={ag.id} value={ag.id}>
-                            {ag.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="sm:col-span-5">
+                        <SearchableSelect
+                          ariaLabel="Kelompok Penilaian"
+                          value={comp.assessment_group_id}
+                          onChange={(val) => {
+                            const next = [...formState.components];
+                            next[idx] = { ...comp, assessment_group_id: val };
+                            setFormState({ ...formState, components: next });
+                          }}
+                          options={db.assessment_groups.map((ag) => ({
+                            value: ag.id,
+                            label: ag.name,
+                          }))}
+                          searchPlaceholder="Cari kelompok..."
+                          searchable={true}
+                          compact={true}
+                        />
+                      </div>
 
                       <div className="sm:col-span-2 flex items-center gap-1">
                         <input
@@ -667,12 +691,12 @@ export const GroupAssessmentsPage: React.FC = () => {
                             };
                             setFormState({ ...formState, components: next });
                           }}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-mono"
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs font-mono"
                         />
-                        <span className="text-xs text-slate-500">%</span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400">%</span>
                       </div>
 
-                      <label className="sm:col-span-2 flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                      <label className="sm:col-span-2 flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={comp.is_trigger}
@@ -686,7 +710,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                         Trigger
                       </label>
 
-                      <label className="sm:col-span-2 flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                      <label className="sm:col-span-2 flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={comp.enable_adhoc}
@@ -713,7 +737,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                               label: `Komponen ${ag?.name || comp.assessment_group_id} (${comp.base_weight}%)`,
                             });
                           }}
-                          className="sm:col-span-1 text-red-500 hover:text-red-700 justify-self-end cursor-pointer"
+                          className="sm:col-span-1 text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 justify-self-end cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -730,7 +754,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                           setFormState({ ...formState, components: next });
                         }}
                         placeholder="Detail fitur Ad-Hoc komponen ini..."
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
                       />
                     )}
                   </div>
@@ -739,13 +763,13 @@ export const GroupAssessmentsPage: React.FC = () => {
             </div>
 
             {/* Card 3: Siklus Reset & Tahapan Keputusan */}
-            <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 3. Siklus Reset & Tahapan Keputusan
               </h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Maksimal Reset Siklus (Tahun)
                   </label>
                   <input
@@ -754,11 +778,11 @@ export const GroupAssessmentsPage: React.FC = () => {
                     max={5}
                     value={formState.max_reset_years}
                     onChange={(e) => handleYearsChange(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Mulai dari Periode Tahun
                   </label>
                   <input
@@ -767,7 +791,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                     onChange={(e) =>
                       setFormState({ ...formState, start_year: Number(e.target.value) })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                   />
                 </div>
               </div>
@@ -778,31 +802,36 @@ export const GroupAssessmentsPage: React.FC = () => {
                   return (
                     <div
                       key={yo.year_index}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs"
                     >
-                      <span className="font-semibold text-slate-700">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
                         Akhir Tahun ke-{yo.year_index}
                       </span>
                       {isLast ? (
-                        <span className="font-bold text-orange-700">
+                        <span className="font-bold text-orange-700 dark:text-orange-400">
                           Keputusan Akhir / Rotasi
                         </span>
                       ) : (
-                        <select
-                          value={yo.output}
-                          onChange={(e) => {
-                            const next = [...formState.year_outputs];
-                            next[idx] = {
-                              ...yo,
-                              output: e.target.value as CycleYearOutput,
-                            };
-                            setFormState({ ...formState, year_outputs: next });
-                          }}
-                          className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
-                        >
-                          <option value="Evaluasi">Evaluasi</option>
-                          <option value="Keputusan Rotasi">Keputusan Rotasi</option>
-                        </select>
+                        <div className="min-w-[160px]">
+                          <SearchableSelect
+                            ariaLabel={`Output Tahun ke-${yo.year_index}`}
+                            value={yo.output}
+                            onChange={(val) => {
+                              const next = [...formState.year_outputs];
+                              next[idx] = {
+                                ...yo,
+                                output: val as CycleYearOutput,
+                              };
+                              setFormState({ ...formState, year_outputs: next });
+                            }}
+                            options={[
+                              { value: 'Evaluasi', label: 'Evaluasi' },
+                              { value: 'Keputusan Rotasi', label: 'Keputusan Rotasi' },
+                            ]}
+                            searchable={false}
+                            compact={true}
+                          />
+                        </div>
                       )}
                     </div>
                   );
@@ -811,8 +840,8 @@ export const GroupAssessmentsPage: React.FC = () => {
             </div>
 
             {/* Card 4: Matriks Kelayakan, Sanksi & Roadmap */}
-            <div className="rounded-xl border border-slate-200 p-4 space-y-4">
-              <h3 className="text-sm font-bold text-slate-900">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-4">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 4. Matriks Kelayakan, Rule Trigger & Roadmap Bulanan
               </h3>
 
@@ -821,34 +850,37 @@ export const GroupAssessmentsPage: React.FC = () => {
                 {formState.sanction_rules.map((sr, idx) => (
                   <div
                     key={idx}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs space-y-1"
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-2.5 text-xs space-y-1"
                   >
-                    <label className="block text-[11px] font-semibold text-slate-600">
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                       Jika Trigger {sr.trigger_count}x
                     </label>
-                    <select
+                    <SearchableSelect
+                      ariaLabel={`Sanksi Trigger ${sr.trigger_count}x`}
                       value={sr.sanction}
-                      onChange={(e) => {
+                      onChange={(val) => {
                         const next = [...formState.sanction_rules];
                         next[idx] = {
                           ...sr,
-                          sanction: e.target.value as SanctionType,
+                          sanction: val as SanctionType,
                         };
                         setFormState({ ...formState, sanction_rules: next });
                       }}
-                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs"
-                    >
-                      <option value="Refresh">Refresh</option>
-                      <option value="Demosi">Demosi</option>
-                      <option value="Terminate">Terminate</option>
-                    </select>
+                      options={[
+                        { value: 'Refresh', label: 'Refresh' },
+                        { value: 'Demosi', label: 'Demosi' },
+                        { value: 'Terminate', label: 'Terminate' },
+                      ]}
+                      searchable={false}
+                      compact={true}
+                    />
                   </div>
                 ))}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Durasi Program (Bulan)
                   </label>
                   <input
@@ -857,11 +889,11 @@ export const GroupAssessmentsPage: React.FC = () => {
                     max={12}
                     value={formState.program_duration_months}
                     onChange={(e) => handleDurationChange(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Syarat Pemulihan (Periode Berturut)
                   </label>
                   <input
@@ -875,11 +907,11 @@ export const GroupAssessmentsPage: React.FC = () => {
                         recovery_consecutive_periods: Number(e.target.value),
                       })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Skor Minimal Pemulihan
                   </label>
                   <input
@@ -893,7 +925,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                         recovery_min_score: Number(e.target.value),
                       })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs font-mono"
                   />
                 </div>
               </div>
@@ -903,9 +935,9 @@ export const GroupAssessmentsPage: React.FC = () => {
                 {formState.roadmap.map((rm, idx) => (
                   <div
                     key={rm.month_number}
-                    className="grid grid-cols-1 gap-2 sm:grid-cols-12 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs items-center"
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-12 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-2.5 text-xs items-center"
                   >
-                    <span className="sm:col-span-2 font-bold text-slate-800">
+                    <span className="sm:col-span-2 font-bold text-slate-800 dark:text-slate-200">
                       Bulan ke-{rm.month_number}
                     </span>
                     <input
@@ -917,7 +949,7 @@ export const GroupAssessmentsPage: React.FC = () => {
                         setFormState({ ...formState, roadmap: next });
                       }}
                       placeholder="Fokus Aktivitas"
-                      className="sm:col-span-4 rounded border border-slate-200 bg-white px-2 py-1"
+                      className="sm:col-span-4 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1"
                     />
                     <input
                       type="text"
@@ -928,24 +960,29 @@ export const GroupAssessmentsPage: React.FC = () => {
                         setFormState({ ...formState, roadmap: next });
                       }}
                       placeholder="Target Bulanan"
-                      className="sm:col-span-3 rounded border border-slate-200 bg-white px-2 py-1"
+                      className="sm:col-span-3 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1"
                     />
-                    <select
-                      value={rm.question_group_id || ''}
-                      onChange={(e) => {
-                        const next = [...formState.roadmap];
-                        next[idx] = { ...rm, question_group_id: e.target.value };
-                        setFormState({ ...formState, roadmap: next });
-                      }}
-                      className="sm:col-span-3 rounded border border-slate-200 bg-white px-2 py-1"
-                    >
-                      <option value="">Soal Sederhana</option>
-                      {db.question_groups.map((qg) => (
-                        <option key={qg.id} value={qg.id}>
-                          {qg.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="sm:col-span-3">
+                      <SearchableSelect
+                        ariaLabel="Grup Pertanyaan Roadmap"
+                        value={rm.question_group_id || ''}
+                        onChange={(val) => {
+                          const next = [...formState.roadmap];
+                          next[idx] = { ...rm, question_group_id: val };
+                          setFormState({ ...formState, roadmap: next });
+                        }}
+                        options={[
+                          { value: '', label: 'Soal Sederhana' },
+                          ...db.question_groups.map((qg) => ({
+                            value: qg.id,
+                            label: qg.name,
+                          })),
+                        ]}
+                        searchPlaceholder="Cari grup pertanyaan..."
+                        searchable={true}
+                        compact={true}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -955,7 +992,7 @@ export const GroupAssessmentsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
                 Batal
               </button>

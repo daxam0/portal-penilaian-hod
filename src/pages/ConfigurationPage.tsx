@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SearchableSelect } from '../components/SearchableSelect';
 import {
   Check,
   Copy,
@@ -13,13 +14,17 @@ import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import {
   formatAreaLabel,
+  formatDivisionLabel,
+  formatLocationTypeLabel,
   formatPositionLabel,
   formatStoreLabel,
 } from '../utils/formatters';
 import type {
   Area,
   AssessmentGroup,
+  Division,
   EmploymentStatusConfig,
+  LocationType,
   Position,
   PresenceRubric,
   PresenceScoreScale,
@@ -37,6 +42,8 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
+  parseMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
@@ -56,22 +63,33 @@ export const ConfigurationPage: React.FC = () => {
     refreshFromSupabase,
     activeConfigTab: activeTab,
     setActiveConfigTab: setActiveTab,
+    pendingNavTarget,
+    clearPendingNavTarget,
   } = useApp();
   const { showToast } = useToast();
 
   const [copiedSql, setCopiedSql] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{
-    type: 'area' | 'store' | 'position' | 'employment_status' | 'presence_rubric';
+    type:
+      | 'area'
+      | 'location_type'
+      | 'division'
+      | 'store'
+      | 'position'
+      | 'employment_status'
+      | 'presence_rubric';
     id: string;
     label: string;
   } | null>(null);
 
-  // Simple CRUD Modal State for Area / Store / Position / Rubric
+  // Simple CRUD Modal State for Area / LocationType / Division / Store / Position / EmploymentStatus
   const [simpleModalOpen, setSimpleModalOpen] = useState(false);
   const [simpleEditingId, setSimpleEditingId] = useState<string | null>(null);
   const [fieldCode, setFieldCode] = useState('');
   const [fieldName, setFieldName] = useState('');
   const [fieldAreaId, setFieldAreaId] = useState('');
+  const [fieldLocationTypeId, setFieldLocationTypeId] = useState('');
+  const [fieldDivisionId, setFieldDivisionId] = useState('');
   const [fieldDesc, setFieldDesc] = useState('');
   const simpleTopInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -98,12 +116,17 @@ export const ConfigurationPage: React.FC = () => {
     notes: '',
   });
 
-  // --- AREA / STORE / POSITION HANDLERS ---
+  // --- AREA / LOCATION TYPE / DIVISION / STORE / POSITION HANDLERS ---
+  const locationTypes = db.location_types || [];
+  const divisions = db.divisions || [];
+
   const openSimpleCreate = () => {
     setSimpleEditingId(null);
     setFieldCode('');
     setFieldName('');
     setFieldAreaId(db.areas[0]?.id || '');
+    setFieldLocationTypeId(locationTypes[0]?.id || '');
+    setFieldDivisionId(divisions[0]?.id || '');
     setFieldDesc('');
     setSimpleModalOpen(true);
   };
@@ -113,14 +136,18 @@ export const ConfigurationPage: React.FC = () => {
     name: string,
     desc: string,
     areaId?: string,
-    code?: string
+    code?: string,
+    locationTypeId?: string,
+    divisionId?: string
   ) => {
     setSimpleEditingId(id);
-    if (
-      (activeTab === 'areas' || activeTab === 'stores' || activeTab === 'positions') &&
-      !code &&
-      name.includes(' - ')
-    ) {
+    const hasCodeField =
+      activeTab === 'areas' ||
+      activeTab === 'location-types' ||
+      activeTab === 'divisions' ||
+      activeTab === 'stores' ||
+      activeTab === 'positions';
+    if (hasCodeField && !code && name.includes(' - ')) {
       const [prefix, ...rest] = name.split(' - ');
       setFieldCode(prefix.trim());
       setFieldName(rest.join(' - ').trim());
@@ -129,17 +156,27 @@ export const ConfigurationPage: React.FC = () => {
       setFieldName(name);
     }
     setFieldDesc(desc);
-    setFieldAreaId(areaId || db.areas[0]?.id || '');
+    setFieldAreaId(areaId || '');
+    setFieldLocationTypeId(locationTypeId || '');
+    setFieldDivisionId(divisionId || '');
     setSimpleModalOpen(true);
   };
 
   const handleSaveSimple = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fieldName.trim()) return;
-    if (
-      (activeTab === 'areas' || activeTab === 'stores' || activeTab === 'positions') &&
-      !fieldCode.trim()
-    ) {
+    const trimmedCode = fieldCode.trim();
+    const trimmedName = fieldName.trim();
+    const trimmedDesc = fieldDesc.trim();
+    if (!trimmedName) return;
+
+    const hasCodeField =
+      activeTab === 'areas' ||
+      activeTab === 'location-types' ||
+      activeTab === 'divisions' ||
+      activeTab === 'stores' ||
+      activeTab === 'positions';
+    if (hasCodeField && !trimmedCode) {
+      showToast('Kode Wajib Diisi', 'Mohon isi kode singkat terlebih dahulu.', 'error');
       return;
     }
 
@@ -149,51 +186,165 @@ export const ConfigurationPage: React.FC = () => {
         areas: simpleEditingId
           ? prev.areas.map((a) =>
               a.id === simpleEditingId
-                ? {
-                    ...a,
-                    code: fieldCode.trim(),
-                    name: fieldName.trim(),
-                    description: fieldDesc.trim(),
-                  }
+                ? { ...a, code: trimmedCode, name: trimmedName, description: trimmedDesc }
                 : a
             )
           : [
               ...prev.areas,
-              {
-                id: newUuid(),
-                code: fieldCode.trim(),
-                name: fieldName.trim(),
-                description: fieldDesc.trim(),
-              },
+              { id: newUuid(), code: trimmedCode, name: trimmedName, description: trimmedDesc },
             ],
       }));
+    } else if (activeTab === 'location-types') {
+      const dup = locationTypes.some(
+        (lt) =>
+          lt.id !== simpleEditingId &&
+          (lt.code || '').trim().toLowerCase() === trimmedCode.toLowerCase()
+      );
+      if (dup) {
+        showToast(
+          'Kode Sudah Ada',
+          `Jenis Lokasi dengan kode "${trimmedCode}" sudah terdaftar.`,
+          'error'
+        );
+        return;
+      }
+      mutateDb((prev) => {
+        const list = prev.location_types || [];
+        return {
+          ...prev,
+          location_types: simpleEditingId
+            ? list.map((lt) =>
+                lt.id === simpleEditingId
+                  ? { ...lt, code: trimmedCode, name: trimmedName, description: trimmedDesc }
+                  : lt
+              )
+            : [
+                ...list,
+                { id: newUuid(), code: trimmedCode, name: trimmedName, description: trimmedDesc },
+              ],
+        };
+      });
+    } else if (activeTab === 'divisions') {
+      const dup = divisions.some(
+        (d) =>
+          d.id !== simpleEditingId &&
+          (d.code || '').trim().toLowerCase() === trimmedCode.toLowerCase()
+      );
+      if (dup) {
+        showToast(
+          'Kode Sudah Ada',
+          `Divisi dengan kode "${trimmedCode}" sudah terdaftar.`,
+          'error'
+        );
+        return;
+      }
+      if (!simpleEditingId && !fieldLocationTypeId) {
+        showToast(
+          'Jenis Lokasi Wajib Dipilih',
+          'Pilih Jenis Lokasi induk untuk Divisi baru.',
+          'error'
+        );
+        return;
+      }
+      mutateDb((prev) => {
+        const list = prev.divisions || [];
+        return {
+          ...prev,
+          divisions: simpleEditingId
+            ? list.map((d) =>
+                d.id === simpleEditingId
+                  ? {
+                      ...d,
+                      code: trimmedCode,
+                      name: trimmedName,
+                      location_type_id: fieldLocationTypeId || '',
+                      description: trimmedDesc,
+                    }
+                  : d
+              )
+            : [
+                ...list,
+                {
+                  id: newUuid(),
+                  code: trimmedCode,
+                  name: trimmedName,
+                  location_type_id: fieldLocationTypeId || '',
+                  description: trimmedDesc,
+                },
+              ],
+        };
+      });
     } else if (activeTab === 'stores') {
-      mutateDb((prev) => ({
-        ...prev,
-        stores: simpleEditingId
-          ? prev.stores.map((s) =>
-              s.id === simpleEditingId
-                ? {
-                    ...s,
-                    code: fieldCode.trim(),
-                    name: fieldName.trim(),
-                    area_id: fieldAreaId,
-                    description: fieldDesc.trim(),
-                  }
-                : s
-            )
-          : [
-              ...prev.stores,
-              {
-                id: newUuid(),
-                code: fieldCode.trim(),
-                name: fieldName.trim(),
-                area_id: fieldAreaId,
-                description: fieldDesc.trim(),
-              },
-            ],
-      }));
+      if (!simpleEditingId && !fieldLocationTypeId) {
+        showToast(
+          'Jenis Lokasi Wajib Dipilih',
+          'Pilih Jenis Lokasi untuk Lokasi Penempatan baru.',
+          'error'
+        );
+        return;
+      }
+      const nextAreaId = fieldAreaId.trim();
+      mutateDb((prev) => {
+        const prevStore = simpleEditingId
+          ? prev.stores.find((s) => s.id === simpleEditingId)
+          : undefined;
+        const areaChanged = Boolean(
+          prevStore && (prevStore.area_id || '').trim() !== nextAreaId
+        );
+        const locTypeChanged = Boolean(
+          prevStore && (prevStore.location_type_id || '') !== (fieldLocationTypeId || '')
+        );
+        return {
+          ...prev,
+          stores: simpleEditingId
+            ? prev.stores.map((s) =>
+                s.id === simpleEditingId
+                  ? {
+                      ...s,
+                      code: trimmedCode,
+                      name: trimmedName,
+                      area_id: nextAreaId,
+                      location_type_id: fieldLocationTypeId || '',
+                      description: trimmedDesc,
+                    }
+                  : s
+              )
+            : [
+                ...prev.stores,
+                {
+                  id: newUuid(),
+                  code: trimmedCode,
+                  name: trimmedName,
+                  area_id: nextAreaId,
+                  location_type_id: fieldLocationTypeId || '',
+                  description: trimmedDesc,
+                },
+              ],
+          employees:
+            simpleEditingId && (areaChanged || (locTypeChanged && fieldLocationTypeId))
+              ? prev.employees.map((emp) =>
+                  emp.store_id === simpleEditingId
+                    ? {
+                        ...emp,
+                        area_id: areaChanged ? nextAreaId : emp.area_id,
+                        ...(locTypeChanged && fieldLocationTypeId
+                          ? { location_type_id: fieldLocationTypeId }
+                          : {}),
+                      }
+                    : emp
+                )
+              : prev.employees,
+        };
+      });
     } else if (activeTab === 'positions') {
+      if (!simpleEditingId && !fieldDivisionId) {
+        showToast(
+          'Divisi Wajib Dipilih',
+          'Pilih Divisi induk untuk Posisi baru.',
+          'error'
+        );
+        return;
+      }
       mutateDb((prev) => ({
         ...prev,
         positions: simpleEditingId
@@ -201,9 +352,10 @@ export const ConfigurationPage: React.FC = () => {
               p.id === simpleEditingId
                 ? {
                     ...p,
-                    code: fieldCode.trim(),
-                    name: fieldName.trim(),
-                    description: fieldDesc.trim(),
+                    code: trimmedCode,
+                    name: trimmedName,
+                    division_id: fieldDivisionId || '',
+                    description: trimmedDesc,
                   }
                 : p
             )
@@ -211,21 +363,22 @@ export const ConfigurationPage: React.FC = () => {
               ...prev.positions,
               {
                 id: newUuid(),
-                code: fieldCode.trim(),
-                name: fieldName.trim(),
-                description: fieldDesc.trim(),
+                code: trimmedCode,
+                name: trimmedName,
+                division_id: fieldDivisionId || '',
+                description: trimmedDesc,
               },
             ],
       }));
     } else if (activeTab === 'employment-statuses') {
-      const normalizedNewName = fieldName.trim().toLowerCase();
+      const normalizedNewName = trimmedName.toLowerCase();
       const duplicate = db.employment_statuses.some(
         (es) => es.id !== simpleEditingId && es.name.trim().toLowerCase() === normalizedNewName
       );
       if (duplicate) {
         showToast(
           'Nama Status Sudah Ada',
-          `Status Karyawan "${fieldName.trim()}" sudah terdaftar.`,
+          `Status Karyawan "${trimmedName}" sudah terdaftar.`,
           'error'
         );
         return;
@@ -235,16 +388,12 @@ export const ConfigurationPage: React.FC = () => {
         employment_statuses: simpleEditingId
           ? prev.employment_statuses.map((es) =>
               es.id === simpleEditingId
-                ? { ...es, name: fieldName.trim(), description: fieldDesc.trim() }
+                ? { ...es, name: trimmedName, description: trimmedDesc }
                 : es
             )
           : [
               ...prev.employment_statuses,
-              {
-                id: newUuid(),
-                name: fieldName.trim(),
-                description: fieldDesc.trim(),
-              },
+              { id: newUuid(), name: trimmedName, description: trimmedDesc },
             ],
       }));
     }
@@ -263,39 +412,190 @@ export const ConfigurationPage: React.FC = () => {
   }, []);
   const areasTable = useTableState(db.areas, { filterFn: areaFilterFn });
 
+  const locationTypeFilterFn = useCallback((lt: LocationType, searchLower: string) => {
+    if (!searchLower) return true;
+    return (
+      formatLocationTypeLabel(lt).toLowerCase().includes(searchLower) ||
+      (lt.description || '').toLowerCase().includes(searchLower)
+    );
+  }, []);
+  const locationTypesTable = useTableState(locationTypes, { filterFn: locationTypeFilterFn });
+
+  const divisionFilterFields = useMemo<TableFilterField[]>(
+    () => [
+      {
+        key: 'location_type_id',
+        label: 'Jenis Lokasi',
+        options: [
+          ...locationTypes.map((lt) => ({
+            value: lt.id,
+            label: formatLocationTypeLabel(lt),
+          })),
+          { value: '__unset__', label: 'Belum diset' },
+        ],
+        multi: true,
+      },
+    ],
+    [locationTypes]
+  );
+  const divisionFilterFn = useCallback(
+    (d: Division, searchLower: string, filters: Record<string, string>) => {
+      if (
+        !matchesMultiFilter(
+          filters.location_type_id,
+          (d.location_type_id || '').trim() || '__unset__'
+        )
+      ) {
+        return false;
+      }
+      if (!searchLower) return true;
+      const lt = locationTypes.find((x) => x.id === d.location_type_id);
+      const ltText = lt ? formatLocationTypeLabel(lt) : '';
+      return (
+        formatDivisionLabel(d).toLowerCase().includes(searchLower) ||
+        ltText.toLowerCase().includes(searchLower) ||
+        (d.description || '').toLowerCase().includes(searchLower)
+      );
+    },
+    [locationTypes]
+  );
+  const divisionsTable = useTableState(divisions, { filterFn: divisionFilterFn });
+
   const storeFilterFields = useMemo<TableFilterField[]>(
     () => [
       {
         key: 'area_id',
         label: 'Area',
-        options: db.areas.map((a) => ({ value: a.id, label: formatAreaLabel(a) })),
+        multi: true,
+        options: [
+          ...db.areas.map((a) => ({ value: a.id, label: formatAreaLabel(a) })),
+          { value: '__unset__', label: 'Tanpa Area' },
+        ],
+      },
+      {
+        key: 'location_type_id',
+        label: 'Jenis Lokasi',
+        multi: true,
+        options: [
+          ...locationTypes.map((lt) => ({
+            value: lt.id,
+            label: formatLocationTypeLabel(lt),
+          })),
+          { value: '__unset__', label: 'Belum diset' },
+        ],
       },
     ],
-    [db.areas]
+    [db.areas, locationTypes]
   );
   const storeFilterFn = useCallback(
     (s: Store, searchLower: string, filters: Record<string, string>) => {
-      if (filters.area_id && s.area_id !== filters.area_id) return false;
+      const storeAreaId = (s.area_id || '').trim();
+      if (!matchesMultiFilter(filters.area_id, storeAreaId || '__unset__')) {
+        return false;
+      }
+      if (
+        !matchesMultiFilter(
+          filters.location_type_id,
+          (s.location_type_id || '').trim() || '__unset__'
+        )
+      ) {
+        return false;
+      }
       if (!searchLower) return true;
-      const areaObj = db.areas.find((a) => a.id === s.area_id);
-      const areaText = areaObj ? formatAreaLabel(areaObj) : s.area_id;
+      const areaObj = storeAreaId ? db.areas.find((a) => a.id === storeAreaId) : undefined;
+      const areaText = areaObj ? formatAreaLabel(areaObj) : 'Tanpa Area';
+      const ltObj = locationTypes.find((lt) => lt.id === s.location_type_id);
+      const ltText = ltObj ? formatLocationTypeLabel(ltObj) : '';
       return (
         formatStoreLabel(s).toLowerCase().includes(searchLower) ||
         areaText.toLowerCase().includes(searchLower) ||
+        ltText.toLowerCase().includes(searchLower) ||
         (s.description || '').toLowerCase().includes(searchLower)
       );
     },
-    [db.areas]
+    [db.areas, locationTypes]
   );
   const storesTable = useTableState(db.stores, { filterFn: storeFilterFn });
 
-  const positionFilterFn = useCallback((pos: Position, searchLower: string) => {
-    if (!searchLower) return true;
-    return (
-      formatPositionLabel(pos).toLowerCase().includes(searchLower) ||
-      (pos.description || '').toLowerCase().includes(searchLower)
-    );
-  }, []);
+  const positionFilterFields = useMemo<TableFilterField[]>(
+    () => [
+      {
+        key: 'location_type_id',
+        label: 'Jenis Lokasi',
+        multi: true,
+        options: locationTypes.map((lt) => ({
+          value: lt.id,
+          label: formatLocationTypeLabel(lt),
+        })),
+      },
+      {
+        key: 'division_id',
+        label: 'Divisi',
+        multi: true,
+        dependsOn: ['location_type_id'],
+        options: [
+          ...divisions.map((d) => ({
+            value: d.id,
+            label: formatDivisionLabel(d),
+          })),
+          { value: '__unset__', label: 'Belum diset' },
+        ],
+        getOptions: (draft) => {
+          const selLocTypes = parseMultiFilter(draft.location_type_id);
+          const filtered =
+            selLocTypes.length === 0
+              ? divisions
+              : divisions.filter((d) =>
+                  selLocTypes.includes((d.location_type_id || '').trim())
+                );
+          return [
+            ...filtered.map((d) => ({
+              value: d.id,
+              label: formatDivisionLabel(d),
+            })),
+            ...(selLocTypes.length === 0
+              ? [{ value: '__unset__', label: 'Belum diset' }]
+              : []),
+          ];
+        },
+      },
+    ],
+    [locationTypes, divisions]
+  );
+  const positionFilterFn = useCallback(
+    (pos: Position, searchLower: string, filters: Record<string, string>) => {
+      const divObj = divisions.find((d) => d.id === pos.division_id);
+      if (
+        !matchesMultiFilter(
+          filters.location_type_id,
+          (divObj?.location_type_id || '').trim()
+        )
+      ) {
+        return false;
+      }
+      if (
+        !matchesMultiFilter(
+          filters.division_id,
+          (pos.division_id || '').trim() || '__unset__'
+        )
+      ) {
+        return false;
+      }
+      if (!searchLower) return true;
+      const divText = divObj ? formatDivisionLabel(divObj) : '';
+      const ltObj = divObj
+        ? locationTypes.find((lt) => lt.id === divObj.location_type_id)
+        : undefined;
+      const ltText = ltObj ? formatLocationTypeLabel(ltObj) : '';
+      return (
+        formatPositionLabel(pos).toLowerCase().includes(searchLower) ||
+        divText.toLowerCase().includes(searchLower) ||
+        ltText.toLowerCase().includes(searchLower) ||
+        (pos.description || '').toLowerCase().includes(searchLower)
+      );
+    },
+    [divisions, locationTypes]
+  );
   const positionsTable = useTableState(db.positions, { filterFn: positionFilterFn });
 
   const empStatusFilterFn = useCallback(
@@ -354,6 +654,23 @@ export const ConfigurationPage: React.FC = () => {
   const accessGroupsTable = useTableState(db.assessment_groups, {
     filterFn: accessGroupFilterFn,
   });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'configuration') return;
+    const tab = pendingNavTarget.configTab || activeTab;
+    const q = pendingNavTarget.searchQuery || '';
+    if (q) {
+      if (tab === 'areas') areasTable.setSearch(q);
+      else if (tab === 'location-types') locationTypesTable.setSearch(q);
+      else if (tab === 'divisions') divisionsTable.setSearch(q);
+      else if (tab === 'stores') storesTable.setSearch(q);
+      else if (tab === 'positions') positionsTable.setSearch(q);
+      else if (tab === 'employment-statuses') empStatusesTable.setSearch(q);
+      else if (tab === 'presence-rubrics') rubricsTable.setSearch(q);
+      else if (tab === 'assessor-access') accessGroupsTable.setSearch(q);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget, activeTab]);
 
   // --- PRESENCE RUBRIC HANDLERS ---
   const openRubricCreate = () => {
@@ -445,18 +762,20 @@ export const ConfigurationPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Konfigurasi Sistem"
-        subtitle="Pengaturan master Area, Toko, Posisi, Status Karyawan, Rubrik Nilai Presensi, Hak Akses Penilai, serta Skema Supabase."
+        subtitle="Pengaturan master Area, Jenis Lokasi, Divisi, Lokasi Penempatan, Posisi, Status Karyawan, Nilai Presensi, Hak Akses Penilai, serta Skema Supabase."
       />
 
-      {/* 6 Sub-Tabs */}
-      <div className="flex flex-wrap lg:flex-nowrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 w-full">
+      {/* 8 Sub-Tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 w-full">
         {[
           { id: 'areas', label: 'Area' },
-          { id: 'stores', label: 'Toko' },
+          { id: 'location-types', label: 'Jenis Lokasi' },
+          { id: 'divisions', label: 'Divisi' },
+          { id: 'stores', label: 'Lokasi Penempatan' },
           { id: 'positions', label: 'Posisi' },
           { id: 'employment-statuses', label: 'Status Karyawan' },
           { id: 'presence-rubrics', label: 'Nilai Presensi' },
-          { id: 'assessor-access', label: 'Hak Akses Penilai & Supabase' },
+          { id: 'assessor-access', label: 'Hak Akses & Supabase' },
         ].map((t) => (
           <button
             key={t.id}
@@ -465,7 +784,7 @@ export const ConfigurationPage: React.FC = () => {
             className={`flex-auto text-center rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === t.id
                 ? 'bg-orange-600 text-white'
-                : 'text-slate-600 hover:bg-slate-50'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             {t.label}
@@ -480,22 +799,24 @@ export const ConfigurationPage: React.FC = () => {
             <button
               type="button"
               onClick={openSimpleCreate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+              aria-label="Tambah Area"
+              title="Tambah Area"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Area
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Area</span>
             </button>
           </div>
           <Card className="overflow-hidden">
             <TableToolbar
-              leftContent={<h2 className="text-sm font-bold text-slate-900">Daftar Area</h2>}
+              leftContent={<h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Daftar Area</h2>}
               search={areasTable.search}
               onSearchChange={areasTable.setSearch}
               searchPlaceholder="Cari kode, nama area, keterangan..."
             />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="min-w-[260px] px-4 py-3 font-semibold">Area</th>
                   <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
@@ -504,7 +825,7 @@ export const ConfigurationPage: React.FC = () => {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {areasTable.paginatedItems.length === 0 ? (
                   <EmptyTableRow
                     colSpan={3}
@@ -517,11 +838,11 @@ export const ConfigurationPage: React.FC = () => {
                   />
                 ) : (
                   areasTable.paginatedItems.map((a) => (
-                    <tr key={a.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
+                    <tr key={a.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
                         {formatAreaLabel(a)}
                       </td>
-                      <td className="px-4 py-3 text-slate-600 break-words">
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
                         {a.description}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -531,9 +852,9 @@ export const ConfigurationPage: React.FC = () => {
                             onClick={() =>
                               openSimpleEdit(a.id, a.name, a.description, undefined, a.code)
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
                           >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                           </button>
                           <button
                             type="button"
@@ -544,7 +865,7 @@ export const ConfigurationPage: React.FC = () => {
                                 label: formatAreaLabel(a),
                               })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -567,96 +888,354 @@ export const ConfigurationPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: TOKO */}
-      {activeTab === 'stores' && (
+      {/* TAB: JENIS LOKASI */}
+      {activeTab === 'location-types' && (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Kelompokkan jenis penempatan seperti <span className="font-semibold text-slate-700 dark:text-slate-300">PST - Pusat</span>, <span className="font-semibold text-slate-700 dark:text-slate-300">TKO - Toko</span>, atau <span className="font-semibold text-slate-700 dark:text-slate-300">ONL - Online</span>.
+            </p>
             <button
               type="button"
               onClick={openSimpleCreate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+              aria-label="Tambah Jenis Lokasi"
+              title="Tambah Jenis Lokasi"
+              className="inline-flex h-9 w-9 sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Toko
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Jenis Lokasi</span>
             </button>
           </div>
           <Card className="overflow-hidden">
             <TableToolbar
-              leftContent={<h2 className="text-sm font-bold text-slate-900">Daftar Toko</h2>}
+              leftContent={<h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Daftar Jenis Lokasi</h2>}
+              search={locationTypesTable.search}
+              onSearchChange={locationTypesTable.setSearch}
+              searchPlaceholder="Cari kode, nama jenis lokasi..."
+            />
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[660px] border-collapse text-left text-xs">
+                <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
+                  <tr>
+                    <th className="min-w-[220px] px-4 py-3 font-semibold">Jenis Lokasi</th>
+                    <th className="min-w-[160px] w-[24%] px-4 py-3 font-semibold">Relasi Aktif</th>
+                    <th className="min-w-[180px] w-[28%] px-4 py-3 font-semibold">Keterangan</th>
+                    <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {locationTypesTable.paginatedItems.length === 0 ? (
+                    <EmptyTableRow
+                      colSpan={4}
+                      message={
+                        locationTypes.length === 0
+                          ? 'Belum ada data Jenis Lokasi. Tambahkan misalnya PST - Pusat, TKO - Toko, atau ONL - Online.'
+                          : 'Tidak ada Jenis Lokasi yang cocok dengan pencarian.'
+                      }
+                      onReset={locationTypes.length > 0 ? locationTypesTable.resetAll : undefined}
+                    />
+                  ) : (
+                    locationTypesTable.paginatedItems.map((lt) => {
+                      const divCount = divisions.filter((d) => d.location_type_id === lt.id).length;
+                      const locCount = db.stores.filter((s) => s.location_type_id === lt.id).length;
+                      return (
+                        <tr key={lt.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                          <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
+                            {formatLocationTypeLabel(lt)}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {divCount} Divisi · {locCount} Lokasi
+                          </td>
+                          <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
+                            {lt.description || '-'}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSimpleEdit(lt.id, lt.name, lt.description, undefined, lt.code)
+                                }
+                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
+                              >
+                                <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    type: 'location_type',
+                                    id: lt.id,
+                                    label: formatLocationTypeLabel(lt),
+                                  })
+                                }
+                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <TablePaginationFooter
+              page={locationTypesTable.page}
+              pageSize={locationTypesTable.pageSize}
+              totalItems={locationTypesTable.totalItems}
+              onPageChange={locationTypesTable.setPage}
+              onPageSizeChange={locationTypesTable.setPageSize}
+            />
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: DIVISI */}
+      {activeTab === 'divisions' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Setiap Divisi terhubung ke satu Jenis Lokasi induk (contoh: <span className="font-semibold text-slate-700 dark:text-slate-300">OPR - Operational → TKO - Toko</span>).
+            </p>
+            <button
+              type="button"
+              onClick={openSimpleCreate}
+              aria-label="Tambah Divisi"
+              title="Tambah Divisi"
+              className="inline-flex h-9 w-9 sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+            >
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Divisi</span>
+            </button>
+          </div>
+          <Card className="overflow-hidden">
+            <TableToolbar
+              leftContent={<h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Daftar Divisi</h2>}
+              search={divisionsTable.search}
+              onSearchChange={divisionsTable.setSearch}
+              searchPlaceholder="Cari kode, nama divisi, jenis lokasi..."
+              filterFields={divisionFilterFields}
+              appliedFilters={divisionsTable.appliedFilters}
+              onApplyFilters={divisionsTable.setAppliedFilters}
+              onResetFilters={divisionsTable.resetFilters}
+            />
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+                <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
+                  <tr>
+                    <th className="min-w-[200px] px-4 py-3 font-semibold">Divisi</th>
+                    <th className="min-w-[160px] w-[22%] px-4 py-3 font-semibold">Jenis Lokasi</th>
+                    <th className="min-w-[100px] w-[14%] px-4 py-3 font-semibold">Posisi</th>
+                    <th className="min-w-[170px] w-[24%] px-4 py-3 font-semibold">Keterangan</th>
+                    <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {divisionsTable.paginatedItems.length === 0 ? (
+                    <EmptyTableRow
+                      colSpan={5}
+                      message={
+                        divisions.length === 0
+                          ? 'Belum ada data Divisi.'
+                          : 'Tidak ada Divisi yang cocok dengan pencarian atau filter.'
+                      }
+                      onReset={divisions.length > 0 ? divisionsTable.resetAll : undefined}
+                    />
+                  ) : (
+                    divisionsTable.paginatedItems.map((d) => {
+                      const lt = locationTypes.find((x) => x.id === d.location_type_id);
+                      const posCount = db.positions.filter((p) => p.division_id === d.id).length;
+                      return (
+                        <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                          <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
+                            {formatDivisionLabel(d)}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300 break-words">
+                            {lt ? (
+                              formatLocationTypeLabel(lt)
+                            ) : (
+                              <span className="italic text-slate-400 dark:text-slate-500">Belum diset</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {posCount} Posisi
+                          </td>
+                          <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
+                            {d.description || '-'}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openSimpleEdit(
+                                    d.id,
+                                    d.name,
+                                    d.description,
+                                    undefined,
+                                    d.code,
+                                    d.location_type_id
+                                  )
+                                }
+                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
+                              >
+                                <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    type: 'division',
+                                    id: d.id,
+                                    label: formatDivisionLabel(d),
+                                  })
+                                }
+                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <TablePaginationFooter
+              page={divisionsTable.page}
+              pageSize={divisionsTable.pageSize}
+              totalItems={divisionsTable.totalItems}
+              onPageChange={divisionsTable.setPage}
+              onPageSizeChange={divisionsTable.setPageSize}
+            />
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: LOKASI PENEMPATAN (STORES) */}
+      {activeTab === 'stores' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Setiap Lokasi Penempatan terhubung ke Jenis Lokasi dan opsional ke Area (kosongkan untuk lokasi non-toko seperti Pusat). Saat memilih lokasi di form Karyawan, Area otomatis menyesuaikan.
+            </p>
+            <button
+              type="button"
+              onClick={openSimpleCreate}
+              aria-label="Tambah Lokasi Penempatan"
+              title="Tambah Lokasi Penempatan"
+              className="inline-flex h-9 w-9 sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+            >
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Lokasi Penempatan</span>
+            </button>
+          </div>
+          <Card className="overflow-hidden">
+            <TableToolbar
+              leftContent={
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Daftar Lokasi Penempatan
+                </h2>
+              }
               search={storesTable.search}
               onSearchChange={storesTable.setSearch}
-              searchPlaceholder="Cari kode, nama toko, area..."
+              searchPlaceholder="Cari kode, lokasi, area, jenis lokasi..."
               filterFields={storeFilterFields}
               appliedFilters={storesTable.appliedFilters}
               onApplyFilters={storesTable.setAppliedFilters}
               onResetFilters={storesTable.resetFilters}
             />
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[740px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+            <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[230px] px-4 py-3 font-semibold">Toko</th>
-                  <th className="min-w-[160px] w-[22%] px-4 py-3 font-semibold">Area</th>
-                  <th className="min-w-[190px] w-[28%] px-4 py-3 font-semibold">Keterangan</th>
+                  <th className="min-w-[220px] px-4 py-3 font-semibold">Lokasi Penempatan</th>
+                  <th className="min-w-[140px] w-[18%] px-4 py-3 font-semibold">Area</th>
+                  <th className="min-w-[150px] w-[18%] px-4 py-3 font-semibold">Jenis Lokasi</th>
+                  <th className="min-w-[160px] w-[22%] px-4 py-3 font-semibold">Keterangan</th>
                   <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {storesTable.paginatedItems.length === 0 ? (
                   <EmptyTableRow
-                    colSpan={4}
+                    colSpan={5}
                     message={
                       db.stores.length === 0
-                        ? 'Belum ada data Toko.'
-                        : 'Tidak ada Toko yang cocok dengan pencarian atau filter.'
+                        ? 'Belum ada data Lokasi Penempatan.'
+                        : 'Tidak ada Lokasi Penempatan yang cocok dengan pencarian atau filter.'
                     }
                     onReset={db.stores.length > 0 ? storesTable.resetAll : undefined}
                   />
                 ) : (
-                  storesTable.paginatedItems.map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
-                        {formatStoreLabel(s)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700 break-words">
-                        {(() => {
-                          const area = db.areas.find((a) => a.id === s.area_id);
-                          return area ? formatAreaLabel(area) : s.area_id;
-                        })()}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 break-words">
-                        {s.description}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openSimpleEdit(s.id, s.name, s.description, s.area_id, s.code)
-                            }
-                            className="rounded-lg border border-slate-200 p-1.5 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                type: 'store',
-                                id: s.id,
-                                label: formatStoreLabel(s),
-                              })
-                            }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                  storesTable.paginatedItems.map((s) => {
+                    const area = db.areas.find((a) => a.id === s.area_id);
+                    const lt = locationTypes.find((x) => x.id === s.location_type_id);
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                        <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
+                          {formatStoreLabel(s)}
+                        </td>
+                        <td className="px-4 py-3 text-slate-700 dark:text-slate-300 break-words">
+                          {area ? (
+                            formatAreaLabel(area)
+                          ) : (
+                            <span className="italic text-slate-400 dark:text-slate-500">Tanpa Area</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-700 dark:text-slate-300 break-words">
+                          {lt ? (
+                            formatLocationTypeLabel(lt)
+                          ) : (
+                            <span className="italic text-slate-400 dark:text-slate-500">Belum diset</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
+                          {s.description || '-'}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSimpleEdit(
+                                  s.id,
+                                  s.name,
+                                  s.description,
+                                  s.area_id,
+                                  s.code,
+                                  s.location_type_id
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
+                            >
+                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  type: 'store',
+                                  id: s.id,
+                                  label: formatStoreLabel(s),
+                                })
+                              }
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -672,93 +1251,124 @@ export const ConfigurationPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: POSISI */}
+      {/* TAB: POSISI */}
       {activeTab === 'positions' && (
         <div className="space-y-3">
           <div className="flex justify-end">
             <button
               type="button"
               onClick={openSimpleCreate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+              aria-label="Tambah Posisi"
+              title="Tambah Posisi"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Posisi
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Posisi</span>
             </button>
           </div>
           <Card className="overflow-hidden">
             <TableToolbar
               leftContent={
-                <h2 className="text-sm font-bold text-slate-900">Daftar Posisi / Jabatan</h2>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Daftar Posisi / Jabatan</h2>
               }
               search={positionsTable.search}
               onSearchChange={positionsTable.setSearch}
-              searchPlaceholder="Cari kode, posisi, keterangan..."
+              searchPlaceholder="Cari kode, posisi, divisi, jenis lokasi..."
+              filterFields={positionFilterFields}
+              appliedFilters={positionsTable.appliedFilters}
+              onApplyFilters={positionsTable.setAppliedFilters}
+              onResetFilters={positionsTable.resetFilters}
             />
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+            <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[260px] px-4 py-3 font-semibold">Posisi</th>
-                  <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
+                  <th className="min-w-[220px] px-4 py-3 font-semibold">Posisi</th>
+                  <th className="min-w-[180px] w-[24%] px-4 py-3 font-semibold">Divisi</th>
+                  <th className="min-w-[180px] w-[26%] px-4 py-3 font-semibold">Keterangan</th>
                   <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {positionsTable.paginatedItems.length === 0 ? (
                   <EmptyTableRow
-                    colSpan={3}
+                    colSpan={4}
                     message={
                       db.positions.length === 0
                         ? 'Belum ada data Posisi.'
-                        : 'Tidak ada Posisi yang cocok dengan pencarian.'
+                        : 'Tidak ada Posisi yang cocok dengan pencarian atau filter.'
                     }
                     onReset={db.positions.length > 0 ? positionsTable.resetAll : undefined}
                   />
                 ) : (
-                  positionsTable.paginatedItems.map((pos) => (
-                    <tr key={pos.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
-                        {formatPositionLabel(pos)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 break-words">
-                        {pos.description}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openSimpleEdit(
-                                pos.id,
-                                pos.name,
-                                pos.description,
-                                undefined,
-                                pos.code
-                              )
-                            }
-                            className="rounded-lg border border-slate-200 p-1.5 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                type: 'position',
-                                id: pos.id,
-                                label: formatPositionLabel(pos),
-                              })
-                            }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                  positionsTable.paginatedItems.map((pos) => {
+                    const div = divisions.find((d) => d.id === pos.division_id);
+                    const lt = div
+                      ? locationTypes.find((x) => x.id === div.location_type_id)
+                      : undefined;
+                    return (
+                      <tr key={pos.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                        <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
+                          {formatPositionLabel(pos)}
+                        </td>
+                        <td className="px-4 py-3 break-words">
+                          {div ? (
+                            <div className="space-y-0.5">
+                              <p className="font-medium text-slate-800 dark:text-slate-200">
+                                {formatDivisionLabel(div)}
+                              </p>
+                              {lt && (
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {formatLocationTypeLabel(lt)}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="italic text-slate-400 dark:text-slate-500">Belum diset</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
+                          {pos.description || '-'}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openSimpleEdit(
+                                  pos.id,
+                                  pos.name,
+                                  pos.description,
+                                  undefined,
+                                  pos.code,
+                                  undefined,
+                                  pos.division_id
+                                )
+                              }
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
+                            >
+                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  type: 'position',
+                                  id: pos.id,
+                                  label: formatPositionLabel(pos),
+                                })
+                              }
+                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -781,16 +1391,18 @@ export const ConfigurationPage: React.FC = () => {
             <button
               type="button"
               onClick={openSimpleCreate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+              aria-label="Tambah Status"
+              title="Tambah Status"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Status
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Status</span>
             </button>
           </div>
           <Card className="overflow-hidden">
             <TableToolbar
               leftContent={
-                <h2 className="text-sm font-bold text-slate-900">Daftar Status Karyawan</h2>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Daftar Status Karyawan</h2>
               }
               search={empStatusesTable.search}
               onSearchChange={empStatusesTable.setSearch}
@@ -798,7 +1410,7 @@ export const ConfigurationPage: React.FC = () => {
             />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="min-w-[260px] px-4 py-3 font-semibold">Status Karyawan</th>
                   <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
@@ -807,10 +1419,10 @@ export const ConfigurationPage: React.FC = () => {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {db.employment_statuses.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
+                    <td colSpan={3} className="px-4 py-6 text-center text-slate-500 dark:text-slate-400">
                       Belum ada data di tabel <code className="font-mono">employment_statuses</code>. Klik{' '}
                       <strong>Tambah Status</strong> atau jalankan skrip SQL di tab{' '}
                       <strong>Hak Akses Penilai &amp; Supabase</strong>.
@@ -820,11 +1432,11 @@ export const ConfigurationPage: React.FC = () => {
                   <EmptyTableRow colSpan={3} onReset={empStatusesTable.resetAll} />
                 ) : (
                   empStatusesTable.paginatedItems.map((es) => (
-                    <tr key={es.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
+                    <tr key={es.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                      <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
                         {es.name}
                       </td>
-                      <td className="px-4 py-3 text-slate-600 break-words">
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
                         {es.description}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -832,9 +1444,9 @@ export const ConfigurationPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openSimpleEdit(es.id, es.name, es.description)}
-                            className="rounded-lg border border-slate-200 p-1.5 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
                           >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                           </button>
                           <button
                             type="button"
@@ -845,7 +1457,7 @@ export const ConfigurationPage: React.FC = () => {
                                 label: es.name,
                               })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -875,16 +1487,18 @@ export const ConfigurationPage: React.FC = () => {
             <button
               type="button"
               onClick={openRubricCreate}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+              aria-label="Tambah Rubrik"
+              title="Tambah Rubrik"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-orange-600 sm:px-3.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Rubrik
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Rubrik</span>
             </button>
           </div>
           <Card className="overflow-hidden">
             <TableToolbar
               leftContent={
-                <h2 className="text-sm font-bold text-slate-900">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Rubrik Skor Nilai Presensi
                 </h2>
               }
@@ -898,7 +1512,7 @@ export const ConfigurationPage: React.FC = () => {
             />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="min-w-[230px] px-4 py-3 font-semibold">Nama Rubrik</th>
                   <th className="min-w-[115px] px-4 py-3 font-semibold text-right whitespace-nowrap">
@@ -919,7 +1533,7 @@ export const ConfigurationPage: React.FC = () => {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {rubricsTable.paginatedItems.length === 0 ? (
                   <EmptyTableRow
                     colSpan={7}
@@ -934,10 +1548,10 @@ export const ConfigurationPage: React.FC = () => {
                   rubricsTable.paginatedItems.map((r) => {
                     const scale = getRubricScale(r);
                     return (
-                    <tr key={r.id} className="hover:bg-slate-50/70 align-top">
+                    <tr key={r.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
                       <td className="px-4 py-3 whitespace-normal break-words">
-                        <p className="font-semibold text-slate-900">{r.name}</p>
-                        <p className="text-[11px] text-slate-500">{r.notes}</p>
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">{r.name}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">{r.notes}</p>
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums">
                         {r.max_late_count}x
@@ -945,16 +1559,16 @@ export const ConfigurationPage: React.FC = () => {
                       <td className="px-4 py-3 text-right font-mono tabular-nums">
                         {r.max_unexcused_absence}x
                       </td>
-                      <td className="px-4 py-3 text-slate-600">{r.month_range_label}</td>
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{r.month_range_label}</td>
                       <td className="px-4 py-3 text-center">
-                        <span className="inline-block rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                        <span className="inline-block rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                           {scale === '1-4' ? '1–4' : '0–100'}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right font-mono tabular-nums">
-                        <span className="font-bold text-orange-600">{r.score}</span>
+                        <span className="font-bold text-orange-600 dark:text-orange-400">{r.score}</span>
                         {scale === '1-4' && (
-                          <span className="block text-[10px] text-slate-400">
+                          <span className="block text-[10px] text-slate-400 dark:text-slate-500">
                             ({normalizePresenceScore(r.score, '1-4')}/100)
                           </span>
                         )}
@@ -971,9 +1585,9 @@ export const ConfigurationPage: React.FC = () => {
                               });
                               setRubricOpen(true);
                             }}
-                            className="rounded-lg border border-slate-200 p-1.5 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
                           >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                           </button>
                           <button
                             type="button"
@@ -984,7 +1598,7 @@ export const ConfigurationPage: React.FC = () => {
                                 label: r.name,
                               })
                             }
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1013,20 +1627,20 @@ export const ConfigurationPage: React.FC = () => {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <Card className="lg:col-span-6 p-5 space-y-4">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 Hak Akses Penilai per Kelompok Penilaian
               </h2>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Pengaturan berlaku otomatis untuk seluruh periode di bawah Kelompok Penilaian terkait (misal TW1/TW2/TW3). Jika tidak diizinkan, nama penilai disamarkan menjadi Penilai 1, Penilai 2 (Anonim).
               </p>
             </div>
 
             {db.assessment_groups.length === 0 ? (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                 Belum ada Kelompok Penilaian. Tambahkan terlebih dahulu di menu Kelompok Penilaian.
               </div>
             ) : (
-              <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                 <TableToolbar
                   search={accessGroupsTable.search}
                   onSearchChange={accessGroupsTable.setSearch}
@@ -1034,7 +1648,7 @@ export const ConfigurationPage: React.FC = () => {
                 />
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[620px] border-collapse text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
                         <th className="min-w-[200px] px-3.5 py-2.5 font-semibold">
                           Kelompok Penilaian
@@ -1050,7 +1664,7 @@ export const ConfigurationPage: React.FC = () => {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 bg-white">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 bg-white dark:bg-slate-900">
                       {accessGroupsTable.paginatedItems.length === 0 ? (
                         <EmptyTableRow colSpan={4} onReset={accessGroupsTable.resetAll} />
                       ) : (
@@ -1097,11 +1711,11 @@ export const ConfigurationPage: React.FC = () => {
                           };
 
                           return (
-                            <tr key={ag.id} className="hover:bg-slate-50/70">
+                            <tr key={ag.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70">
                               <td className="px-3.5 py-2.5">
-                                <p className="font-semibold text-slate-900">{ag.name}</p>
+                                <p className="font-semibold text-slate-900 dark:text-slate-100">{ag.name}</p>
                                 {ag.notes && (
-                                  <p className="text-[11px] text-slate-500 line-clamp-1">
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
                                     {ag.notes}
                                   </p>
                                 )}
@@ -1168,10 +1782,10 @@ export const ConfigurationPage: React.FC = () => {
               </div>
             )}
 
-            <div className="border-t border-slate-100 pt-4 flex items-center justify-between gap-3">
+            <div className="border-t border-slate-100 dark:border-slate-800/70 pt-4 flex items-center justify-between gap-3">
               <div className="text-xs">
-                <p className="font-semibold text-slate-800">Sinkronisasi Database Supabase</p>
-                <p className="text-slate-500">
+                <p className="font-semibold text-slate-800 dark:text-slate-200">Sinkronisasi Database Supabase</p>
+                <p className="text-slate-500 dark:text-slate-400">
                   Muat ulang seluruh data terbaru langsung dari server Supabase.
                 </p>
               </div>
@@ -1181,9 +1795,9 @@ export const ConfigurationPage: React.FC = () => {
                   await refreshFromSupabase();
                   showToast('Sinkronisasi Selesai', 'Data terbaru berhasil dimuat dari Supabase.');
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
               >
-                <RefreshCw className="h-3.5 w-3.5 text-orange-600" />
+                <RefreshCw className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                 Muat Ulang
               </button>
             </div>
@@ -1192,8 +1806,8 @@ export const ConfigurationPage: React.FC = () => {
           <Card className="lg:col-span-6 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Database className="h-4 w-4 text-orange-600" />
-                <h2 className="text-sm font-bold text-slate-900">
+                <Database className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Integrasi Supabase & Skema SQL
                 </h2>
               </div>
@@ -1208,7 +1822,7 @@ export const ConfigurationPage: React.FC = () => {
             </div>
 
             {missingTables.length > 0 && (
-              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 space-y-1">
+              <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-700 dark:text-red-400 space-y-1">
                 <p className="font-bold">Tabel Supabase Belum Dibuat ({missingTables.length} tabel):</p>
                 <p className="font-mono text-[11px] break-all">{missingTables.join(', ')}</p>
                 <p>
@@ -1218,7 +1832,7 @@ export const ConfigurationPage: React.FC = () => {
             )}
 
             {missingTables.length === 0 && tableErrors.length > 0 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 space-y-1">
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-800 dark:text-amber-300 space-y-1">
                 <p className="font-bold">Catatan Akses Supabase:</p>
                 <p className="text-[11px]">{tableErrors[0]}</p>
                 <p>Pastikan kebijakan RLS pada skrip SQL di bawah sudah dijalankan di Supabase SQL Editor.</p>
@@ -1226,20 +1840,20 @@ export const ConfigurationPage: React.FC = () => {
             )}
 
             {missingTables.length === 0 && tableErrors.length === 0 && connectionMode === 'supabase' && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-800 dark:text-emerald-300">
                 Seluruh tabel Supabase siap digunakan. Semua perubahan data otomatis tersinkronisasi langsung ke Supabase.
               </div>
             )}
 
-            <p className="text-xs text-slate-600 leading-relaxed">
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               Isi variabel lingkungan{' '}
               <code className="font-mono">VITE_SUPABASE_URL</code> dan{' '}
               <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> pada Environment Variables
               (termasuk di Vercel) untuk mengaktifkan autentikasi & PostgreSQL Supabase langsung dari browser.
             </p>
 
-            <div className="rounded-lg border border-orange-200 bg-orange-50/70 p-3 text-xs text-slate-700 space-y-1">
-              <p className="font-bold text-slate-900">Pengaturan Akun Master (Non-Karyawan):</p>
+            <div className="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 p-3 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+              <p className="font-bold text-slate-900 dark:text-slate-100">Pengaturan Akun Master (Non-Karyawan):</p>
               <p>
                 Buat user di <strong>Supabase Authentication → Users</strong> lalu isi{' '}
                 <strong>User Metadata / App Metadata</strong> dengan{' '}
@@ -1263,34 +1877,40 @@ export const ConfigurationPage: React.FC = () => {
               </button>
             </div>
 
-            <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3 text-[11px] font-mono text-slate-100">
+            <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-900 dark:bg-slate-950 p-3 text-[11px] font-mono text-slate-100">
               {SUPABASE_SQL_SCHEMA}
             </pre>
           </Card>
         </div>
       )}
 
-      {/* Modal: Area / Toko / Posisi / Status Karyawan */}
+      {/* Modal: Area / Jenis Lokasi / Divisi / Lokasi Penempatan / Posisi / Status Karyawan */}
       <Modal
         open={simpleModalOpen}
         onClose={() => setSimpleModalOpen(false)}
         title={
           activeTab === 'areas'
             ? 'Konfigurasi Area'
-            : activeTab === 'stores'
-              ? 'Konfigurasi Toko'
-              : activeTab === 'positions'
-                ? 'Konfigurasi Posisi'
-                : 'Konfigurasi Status Karyawan'
+            : activeTab === 'location-types'
+              ? 'Konfigurasi Jenis Lokasi'
+              : activeTab === 'divisions'
+                ? 'Konfigurasi Divisi'
+                : activeTab === 'stores'
+                  ? 'Konfigurasi Lokasi Penempatan'
+                  : activeTab === 'positions'
+                    ? 'Konfigurasi Posisi'
+                    : 'Konfigurasi Status Karyawan'
         }
         maxWidthClass="max-w-md"
       >
         <form onSubmit={handleSaveSimple} className="space-y-4">
           {(activeTab === 'areas' ||
+            activeTab === 'location-types' ||
+            activeTab === 'divisions' ||
             activeTab === 'stores' ||
             activeTab === 'positions') && (
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Kode *
               </label>
               <input
@@ -1302,88 +1922,194 @@ export const ConfigurationPage: React.FC = () => {
                 placeholder={
                   activeTab === 'areas'
                     ? 'Contoh: PW'
-                    : activeTab === 'stores'
-                      ? 'Contoh: DPK'
-                      : 'Contoh: SA'
+                    : activeTab === 'location-types'
+                      ? 'Contoh: TKO'
+                      : activeTab === 'divisions'
+                        ? 'Contoh: OPR'
+                        : activeTab === 'stores'
+                          ? 'Contoh: DGO'
+                          : 'Contoh: SPV'
                 }
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
                 required
               />
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               {activeTab === 'areas'
                 ? 'Nama Area *'
-                : activeTab === 'stores'
-                  ? 'Nama Toko *'
-                  : activeTab === 'positions'
-                    ? 'Nama Posisi *'
-                    : 'Nama Status *'}
+                : activeTab === 'location-types'
+                  ? 'Nama Jenis Lokasi *'
+                  : activeTab === 'divisions'
+                    ? 'Nama Divisi *'
+                    : activeTab === 'stores'
+                      ? 'Nama Lokasi Penempatan *'
+                      : activeTab === 'positions'
+                        ? 'Nama Posisi *'
+                        : 'Nama Status *'}
             </label>
             <input
               ref={
-                activeTab !== 'areas' &&
-                activeTab !== 'stores' &&
-                activeTab !== 'positions'
-                  ? simpleTopInputRef
-                  : undefined
+                activeTab === 'employment-statuses' ? simpleTopInputRef : undefined
               }
-              autoFocus={
-                activeTab !== 'areas' &&
-                activeTab !== 'stores' &&
-                activeTab !== 'positions'
-              }
+              autoFocus={activeTab === 'employment-statuses'}
               type="text"
               value={fieldName}
               onChange={(e) => setFieldName(e.target.value)}
               placeholder={
                 activeTab === 'areas'
-                  ? 'Contoh: Pak Wawan'
-                  : activeTab === 'stores'
-                    ? 'Contoh: Donatello Depok'
-                    : activeTab === 'positions'
-                      ? 'Contoh: Sales Associate'
-                      : 'Contoh: Training'
+                  ? 'Contoh: Wonder'
+                  : activeTab === 'location-types'
+                    ? 'Contoh: Toko'
+                    : activeTab === 'divisions'
+                      ? 'Contoh: Operational'
+                      : activeTab === 'stores'
+                        ? 'Contoh: Donatello Dago'
+                        : activeTab === 'positions'
+                          ? 'Contoh: Supervisor Toko'
+                          : 'Contoh: Training'
               }
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
               required
             />
           </div>
-          {activeTab === 'stores' && (
+          {activeTab === 'divisions' && (
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Area
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Jenis Lokasi {!simpleEditingId ? '*' : ''}
               </label>
-              <select
-                value={fieldAreaId}
-                onChange={(e) => setFieldAreaId(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-              >
-                {db.areas.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {formatAreaLabel(a)}
-                  </option>
-                ))}
-              </select>
+              <SearchableSelect
+                ariaLabel="Jenis Lokasi"
+                value={fieldLocationTypeId}
+                onChange={(val) => setFieldLocationTypeId(val)}
+                options={[
+                  {
+                    value: '',
+                    label:
+                      locationTypes.length === 0
+                        ? 'Belum ada Jenis Lokasi — tambahkan dahulu'
+                        : simpleEditingId
+                          ? '— Belum diset —'
+                          : 'Pilih Jenis Lokasi...',
+                  },
+                  ...locationTypes.map((lt) => ({
+                    value: lt.id,
+                    label: formatLocationTypeLabel(lt),
+                  })),
+                ]}
+                searchPlaceholder="Cari jenis lokasi..."
+                searchable={true}
+              />
+            </div>
+          )}
+          {activeTab === 'stores' && (
+            <>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Area <span className="font-normal text-slate-400 dark:text-slate-500">(opsional)</span>
+                </label>
+                <SearchableSelect
+                  ariaLabel="Area"
+                  value={fieldAreaId}
+                  onChange={(val) => setFieldAreaId(val)}
+                  options={[
+                    { value: '', label: '— Tanpa Area —' },
+                    ...db.areas.map((a) => ({
+                      value: a.id,
+                      label: formatAreaLabel(a),
+                    })),
+                  ]}
+                  searchPlaceholder="Cari area..."
+                  searchable={true}
+                />
+                <p className="mt-1 text-[10.5px] text-slate-500 dark:text-slate-400">
+                  Biarkan kosong jika lokasi tidak terafiliasi dengan Area toko (misalnya PST / Pusat).
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Jenis Lokasi {!simpleEditingId ? '*' : ''}
+                </label>
+                <SearchableSelect
+                  ariaLabel="Jenis Lokasi"
+                  value={fieldLocationTypeId}
+                  onChange={(val) => setFieldLocationTypeId(val)}
+                  options={[
+                    {
+                      value: '',
+                      label:
+                        locationTypes.length === 0
+                          ? 'Belum ada Jenis Lokasi — tambahkan dahulu'
+                          : simpleEditingId
+                            ? '— Belum diset —'
+                            : 'Pilih Jenis Lokasi...',
+                    },
+                    ...locationTypes.map((lt) => ({
+                      value: lt.id,
+                      label: formatLocationTypeLabel(lt),
+                    })),
+                  ]}
+                  searchPlaceholder="Cari jenis lokasi..."
+                  searchable={true}
+                />
+              </div>
+              {simpleEditingId && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Jika Area diubah, seluruh karyawan pada lokasi ini otomatis mengikuti Area terbaru.
+                </p>
+              )}
+            </>
+          )}
+          {activeTab === 'positions' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Divisi {!simpleEditingId ? '*' : ''}
+              </label>
+              <SearchableSelect
+                ariaLabel="Divisi"
+                value={fieldDivisionId}
+                onChange={(val) => setFieldDivisionId(val)}
+                options={[
+                  {
+                    value: '',
+                    label:
+                      divisions.length === 0
+                        ? 'Belum ada Divisi — tambahkan dahulu'
+                        : simpleEditingId
+                          ? '— Belum diset —'
+                          : 'Pilih Divisi...',
+                  },
+                  ...divisions.map((d) => {
+                    const lt = locationTypes.find((x) => x.id === d.location_type_id);
+                    return {
+                      value: d.id,
+                      label: formatDivisionLabel(d),
+                      secondaryLabel: lt ? `(${formatLocationTypeLabel(lt)})` : undefined,
+                    };
+                  }),
+                ]}
+                searchPlaceholder="Cari divisi..."
+                searchable={true}
+              />
             </div>
           )}
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Keterangan
             </label>
             <textarea
               rows={2}
               value={fieldDesc}
               onChange={(e) => setFieldDesc(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setSimpleModalOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
             >
               Batal
             </button>
@@ -1409,7 +2135,7 @@ export const ConfigurationPage: React.FC = () => {
           return (
             <form onSubmit={handleSaveRubric} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Nama Rubrik *
                 </label>
                 <input
@@ -1418,13 +2144,13 @@ export const ConfigurationPage: React.FC = () => {
                   onChange={(e) =>
                     setRubricState({ ...rubricState, name: e.target.value })
                   }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Skala Skor
                 </label>
                 <div className="grid grid-cols-2 gap-2">
@@ -1433,8 +2159,8 @@ export const ConfigurationPage: React.FC = () => {
                     onClick={() => handleRubricScaleChange('0-100')}
                     className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                       activeScale === '0-100'
-                        ? 'border-orange-500 bg-orange-50 text-orange-700'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-400'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
                     Skala 0–100
@@ -1444,8 +2170,8 @@ export const ConfigurationPage: React.FC = () => {
                     onClick={() => handleRubricScaleChange('1-4')}
                     className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                       activeScale === '1-4'
-                        ? 'border-orange-500 bg-orange-50 text-orange-700'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-400'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
                     Skala 1–4
@@ -1456,7 +2182,7 @@ export const ConfigurationPage: React.FC = () => {
               <div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Maks Terlambat
                     </label>
                     <input
@@ -1469,11 +2195,11 @@ export const ConfigurationPage: React.FC = () => {
                           max_late_count: Number(e.target.value),
                         })
                       }
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-mono"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-2 text-xs font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Maks Alpa
                     </label>
                     <input
@@ -1486,11 +2212,11 @@ export const ConfigurationPage: React.FC = () => {
                           max_unexcused_absence: Number(e.target.value),
                         })
                       }
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-mono"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-2 text-xs font-mono"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       {activeScale === '1-4' ? 'Skor (1–4)' : 'Skor (0–100)'}
                     </label>
                     <input
@@ -1505,14 +2231,14 @@ export const ConfigurationPage: React.FC = () => {
                           score: Number(e.target.value),
                         })
                       }
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-mono"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-2.5 py-2 text-xs font-mono"
                     />
                   </div>
                 </div>
                 {activeScale === '1-4' && (
-                  <p className="mt-1.5 text-[11px] text-slate-500">
+                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                     Setara{' '}
-                    <span className="font-mono font-semibold text-slate-700">
+                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
                       {normalizePresenceScore(rubricState.score, '1-4')}/100
                     </span>{' '}
                     pada kalkulasi nilai akhir (80% kuesioner + 20% presensi).
@@ -1521,7 +2247,7 @@ export const ConfigurationPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Rentang Bulan
                 </label>
                 <input
@@ -1533,11 +2259,11 @@ export const ConfigurationPage: React.FC = () => {
                       month_range_label: e.target.value,
                     })
                   }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Catatan
                 </label>
                 <input
@@ -1546,14 +2272,14 @@ export const ConfigurationPage: React.FC = () => {
                   onChange={(e) =>
                     setRubricState({ ...rubricState, notes: e.target.value })
                   }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setRubricOpen(false)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
                 >
                   Batal
                 </button>
@@ -1574,6 +2300,37 @@ export const ConfigurationPage: React.FC = () => {
         onConfirm={() => {
           if (!deleteTarget) return;
           const target = deleteTarget;
+          if (target.type === 'location_type') {
+            const usedByDiv = (db.divisions || []).filter(
+              (d) => d.location_type_id === target.id
+            ).length;
+            const usedByStore = db.stores.filter(
+              (s) => s.location_type_id === target.id
+            ).length;
+            if (usedByDiv > 0 || usedByStore > 0) {
+              showToast(
+                'Tidak Dapat Dihapus',
+                `"${target.label}" masih digunakan oleh ${usedByDiv} Divisi dan ${usedByStore} Lokasi Penempatan.`,
+                'error'
+              );
+              setDeleteTarget(null);
+              return;
+            }
+          }
+          if (target.type === 'division') {
+            const usedByPos = db.positions.filter(
+              (p) => p.division_id === target.id
+            ).length;
+            if (usedByPos > 0) {
+              showToast(
+                'Tidak Dapat Dihapus',
+                `"${target.label}" masih digunakan oleh ${usedByPos} Posisi aktif.`,
+                'error'
+              );
+              setDeleteTarget(null);
+              return;
+            }
+          }
           mutateDb((prev) =>
             softDeleteMainEntity(prev, target.type, target.id, currentUser)
           );

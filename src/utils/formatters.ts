@@ -1,4 +1,13 @@
-import type { AppDatabaseState, Area, Employee, Position, Store } from '../types';
+import type {
+  AppDatabaseState,
+  Area,
+  Division,
+  Employee,
+  LocationType,
+  Position,
+  QuestionLevel,
+  Store,
+} from '../types';
 
 function formatCodeNameLabel(
   codeRaw?: string | null,
@@ -28,7 +37,29 @@ export function formatAreaLabel(
 }
 
 /**
- * Format store display label consistently as "KODE - Nama Toko" (e.g. "DPK - Donatello Depok"),
+ * Format location type display label consistently as "KODE - Nama Jenis Lokasi" (e.g. "TKO - Toko").
+ */
+export function formatLocationTypeLabel(
+  locationType?: Pick<LocationType, 'code' | 'name'> | null,
+  fallback = ''
+): string {
+  if (!locationType) return fallback;
+  return formatCodeNameLabel(locationType.code, locationType.name, fallback);
+}
+
+/**
+ * Format division display label consistently as "KODE - Nama Divisi" (e.g. "OPR - Operational").
+ */
+export function formatDivisionLabel(
+  division?: Pick<Division, 'code' | 'name'> | null,
+  fallback = ''
+): string {
+  if (!division) return fallback;
+  return formatCodeNameLabel(division.code, division.name, fallback);
+}
+
+/**
+ * Format placement location (store) display label consistently as "KODE - Nama Lokasi" (e.g. "DPK - Donatello Depok"),
  * gracefully falling back to legacy rows that do not yet have a separate `code` column.
  */
 export function formatStoreLabel(
@@ -82,14 +113,14 @@ export function formatEmployeeStatusWithPosition(
   const pos = (positionName || '').trim();
   if (!pos) return st;
   const lower = st.toLowerCase();
-  if (lower === 'training' || lower === 'magang' || lower === 'plt') {
+  if (lower === 'training' || lower === 'magang' || lower === 'refresh' || lower === 'plt') {
     return `${st} ${pos}`;
   }
   return st;
 }
 
 /**
- * Check whether an official Karyawan employee currently holds an active parallel Magang or PLT assignment.
+ * Check whether an official Karyawan employee currently holds an active parallel Magang, Refresh, or PLT assignment.
  */
 export function hasActiveParallelRole(
   emp?: Pick<Employee, 'employment_status' | 'parallel_role_type' | 'parallel_position_id'> | null
@@ -97,7 +128,9 @@ export function hasActiveParallelRole(
   if (!emp) return false;
   return (
     (emp.employment_status || '').trim().toLowerCase() === 'karyawan' &&
-    (emp.parallel_role_type === 'Magang' || emp.parallel_role_type === 'PLT') &&
+    (emp.parallel_role_type === 'Magang' ||
+      emp.parallel_role_type === 'Refresh' ||
+      emp.parallel_role_type === 'PLT') &&
     Boolean((emp.parallel_position_id || '').trim())
   );
 }
@@ -125,3 +158,32 @@ export function getEmploymentStatusOptions(
     .map((s) => s.name.trim())
     .filter(Boolean);
 }
+
+export const QUESTION_LEVEL_OPTIONS: QuestionLevel[] = [
+  'Menengah',
+  'Menengah-Sulit',
+  'Sulit',
+];
+
+/**
+ * Normalize legacy ('Mudah' | 'Sedang' | 'Susah') and current
+ * ('Menengah' | 'Menengah-Sulit' | 'Sulit') question difficulty levels.
+ */
+export function normalizeQuestionLevel(raw: unknown): QuestionLevel | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'menengah' || lower === 'mudah') return 'Menengah';
+  if (
+    lower === 'menengah-sulit' ||
+    lower === 'menengah - sulit' ||
+    lower === 'menengah sulit' ||
+    lower === 'sedang'
+  ) {
+    return 'Menengah-Sulit';
+  }
+  if (lower === 'sulit' || lower === 'susah') return 'Sulit';
+  return undefined;
+}
+

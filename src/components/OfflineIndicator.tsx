@@ -27,8 +27,8 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="no-print fixed bottom-20 md:bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 shadow-sm">
-      <WifiOff className="h-4 w-4 text-amber-700 shrink-0" />
+    <div className="no-print fixed bottom-20 md:bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/90 px-3 py-2 text-xs font-medium text-amber-900 dark:text-amber-200 shadow-sm">
+      <WifiOff className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" />
       <span>Mode Luring — Menggunakan data cache lokal.</span>
     </div>
   );

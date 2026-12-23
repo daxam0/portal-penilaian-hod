@@ -1,6 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Filter, Search, X } from 'lucide-react';
+import { SearchableMultiSelect, SearchableSelect } from './SearchableSelect';
+
+export const MULTI_FILTER_DELIM = '||';
+
+export function parseMultiFilter(raw?: string): string[] {
+  if (!raw || raw === 'ALL') return [];
+  return raw
+    .split(MULTI_FILTER_DELIM)
+    .map((v) => v.trim())
+    .filter((v) => Boolean(v) && v !== 'ALL');
+}
+
+export function encodeMultiFilter(values: string[]): string {
+  const unique = Array.from(
+    new Set(values.map((v) => v.trim()).filter((v) => Boolean(v) && v !== 'ALL'))
+  );
+  return unique.join(MULTI_FILTER_DELIM);
+}
+
+export function matchesMultiFilter(
+  rawFilter: string | undefined,
+  candidateValue: string | undefined | null
+): boolean {
+  const selected = parseMultiFilter(rawFilter);
+  if (selected.length === 0) return true;
+  return selected.includes(candidateValue || '');
+}
 
 export interface TableFilterOption {
   value: string;
@@ -12,6 +39,13 @@ export interface TableFilterField {
   label: string;
   options: TableFilterOption[];
   allLabel?: string;
+  searchable?: boolean;
+  /** Enable multi-select checkboxes inside the popover dropdown. Defaults to true when options > 2 (unless explicitly set). */
+  multi?: boolean;
+  /** Optional dynamic relational options computed from current draft filter selections. */
+  getOptions?: (draftFilters: Record<string, string>) => TableFilterOption[];
+  /** Optional parent field keys; changing any parent prunes invalid child selections. */
+  dependsOn?: string[];
 }
 
 export interface UseTableStateOptions<T> {
@@ -91,6 +125,7 @@ export interface TableToolbarProps {
   onApplyFilters?: (next: Record<string, string>) => void;
   onResetFilters?: () => void;
   leftContent?: React.ReactNode;
+  mobileLeftAction?: React.ReactNode;
 }
 
 export const TableToolbar: React.FC<TableToolbarProps> = ({
@@ -102,6 +137,7 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
   onApplyFilters,
   onResetFilters,
   leftContent,
+  mobileLeftAction,
 }) => {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [draftFilters, setDraftFilters] = useState<Record<string, string>>(appliedFilters);
@@ -112,33 +148,57 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
   }>({
     top: 0,
     right: 16,
-    maxHeight: 480,
+    maxHeight: 380,
   });
 
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const hasFilters = filterFields.length > 0;
-  const activeFilterCount = useMemo(
+  const activeFilterEntries = useMemo(
     () =>
-      filterFields.reduce((count, field) => {
-        const val = appliedFilters[field.key];
-        return val && val !== 'ALL' ? count + 1 : count;
-      }, 0),
+      filterFields.reduce<{ key: string; label: string; valueLabel: string }[]>(
+        (acc, field) => {
+          const vals = parseMultiFilter(appliedFilters[field.key]);
+          if (vals.length > 0) {
+            const resolvedOptions = field.getOptions
+              ? field.getOptions(appliedFilters)
+              : field.options;
+            const optionLabelMap = new Map(
+              [...field.options, ...resolvedOptions].map((o) => [o.value, o.label])
+            );
+            const labels = vals.map((v) => optionLabelMap.get(v) || v);
+            const valueLabel =
+              labels.length <= 2
+                ? labels.join(', ')
+                : `${labels.slice(0, 2).join(', ')} +${labels.length - 2}`;
+            acc.push({
+              key: field.key,
+              label: field.label,
+              valueLabel,
+            });
+          }
+          return acc;
+        },
+        []
+      ),
     [filterFields, appliedFilters]
   );
+  const activeFilterCount = activeFilterEntries.length;
 
   const updatePopoverPosition = () => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
     const rightOffset = Math.max(12, window.innerWidth - rect.right);
-    const estHeight = Math.min(window.innerHeight - 24, 128 + filterFields.length * 64);
+    const maxCap = Math.max(260, Math.min(Math.round(window.innerHeight * 0.52), 400));
+    const estHeight = Math.min(maxCap, 128 + filterFields.length * 64);
     const preferredTop = rect.bottom + 8;
+    const spaceBelow = window.innerHeight - preferredTop - 12;
     const top =
-      preferredTop + estHeight <= window.innerHeight - 12
+      spaceBelow >= Math.min(estHeight, 260)
         ? preferredTop
-        : Math.max(12, window.innerHeight - estHeight - 12);
-    const maxHeight = Math.max(220, window.innerHeight - top - 12);
+        : Math.max(12, Math.min(rect.top - estHeight - 8, window.innerHeight - estHeight - 12));
+    const maxHeight = Math.max(220, Math.min(maxCap, window.innerHeight - top - 12));
     setPopoverCoords({
       top,
       right: rightOffset,
@@ -153,10 +213,12 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
 
     const handleReposition = () => updatePopoverPosition();
     const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Node;
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
       if (
         buttonRef.current?.contains(target) ||
-        popoverRef.current?.contains(target)
+        popoverRef.current?.contains(target) ||
+        target.closest('[data-custom-select-portal]')
       ) {
         return;
       }
@@ -164,6 +226,7 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (document.querySelector('[data-custom-select-portal]')) return;
         setPopoverOpen(false);
       }
     };
@@ -186,11 +249,57 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
     onApplyFilters?.({});
   };
 
+  const handleRemoveSingleFilter = (key: string) => {
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(appliedFilters)) {
+      if (k !== key && v && v !== 'ALL') {
+        next[k] = v;
+      }
+    }
+    onApplyFilters?.(next);
+  };
+
+  const updateDraftField = (key: string, nextRawValue: string) => {
+    setDraftFilters((prev) => {
+      const next: Record<string, string> = { ...prev };
+      if (!nextRawValue || nextRawValue === 'ALL') {
+        delete next[key];
+      } else {
+        next[key] = nextRawValue;
+      }
+
+      // Iteratively prune any dependent child selections no longer allowed by relational options
+      let changed = true;
+      let guard = 0;
+      while (changed && guard < filterFields.length + 2) {
+        changed = false;
+        guard += 1;
+        for (const f of filterFields) {
+          if (!f.getOptions) continue;
+          const currentVals = parseMultiFilter(next[f.key]);
+          if (currentVals.length === 0) continue;
+          const allowed = new Set(f.getOptions(next).map((o) => o.value));
+          const kept = currentVals.filter((v) => allowed.has(v));
+          if (kept.length !== currentVals.length) {
+            if (kept.length === 0) {
+              delete next[f.key];
+            } else {
+              next[f.key] = encodeMultiFilter(kept);
+            }
+            changed = true;
+          }
+        }
+      }
+      return next;
+    });
+  };
+
   const handleApply = () => {
     const cleaned: Record<string, string> = {};
     for (const [k, v] of Object.entries(draftFilters)) {
-      if (v && v !== 'ALL') {
-        cleaned[k] = v;
+      const parsed = parseMultiFilter(v);
+      if (parsed.length > 0) {
+        cleaned[k] = encodeMultiFilter(parsed);
       }
     }
     onApplyFilters?.(cleaned);
@@ -198,83 +307,117 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
   };
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
-      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2.5">
-        {leftContent}
-        {activeFilterCount > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-            {leftContent && (
-              <span className="text-slate-300" aria-hidden="true">
-                |
-              </span>
-            )}
-            <span>
-              Filter aktif:{' '}
-              <strong className="font-semibold text-slate-900 tabular-nums">
-                {activeFilterCount}
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={handleReset}
-              className="font-semibold text-red-600 hover:text-red-700 cursor-pointer"
-            >
-              Atur ulang
-            </button>
+    <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3">
+        {leftContent && (
+          <div className={`${mobileLeftAction ? 'hidden sm:flex' : 'flex'} min-w-0 flex-1 flex-wrap items-center gap-2.5`}>
+            {leftContent}
           </div>
         )}
-      </div>
 
-      <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
-        <div className="relative flex-1 sm:flex-initial sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={searchPlaceholder}
-            aria-label={searchPlaceholder}
-            className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none"
-          />
-          {search && (
+        <div className={`flex items-center gap-2 sm:gap-2.5 ${leftContent && !mobileLeftAction ? 'w-full sm:w-auto' : 'w-full sm:w-auto sm:ml-auto'} justify-end`}>
+          {mobileLeftAction && (
+            <div className="sm:hidden shrink-0">{mobileLeftAction}</div>
+          )}
+
+          <div className="relative flex-1 sm:flex-initial sm:w-64 min-w-0">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+              className="h-9 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 pl-9 pr-8 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                aria-label="Hapus pencarian"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {hasFilters && (
             <button
+              ref={buttonRef}
               type="button"
-              onClick={() => onSearchChange('')}
-              aria-label="Hapus pencarian"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              onClick={() => setPopoverOpen((o) => !o)}
+              aria-label="Filter data tabel"
+              aria-expanded={popoverOpen}
+              className={`relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                popoverOpen || activeFilterCount > 0
+                  ? 'border-orange-200/80 dark:border-orange-800 bg-orange-50/70 dark:bg-orange-950/50 text-orange-700 dark:text-orange-400'
+                  : 'border-transparent sm:border-slate-200 dark:sm:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
             >
-              <X className="h-3.5 w-3.5" />
+              <Filter className="h-4 w-4 fill-current" />
+              <span
+                className={`absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border px-1 text-[10px] font-semibold tabular-nums ${
+                  activeFilterCount > 0
+                    ? 'border-[#fde5a0] bg-[#fffbeb] text-[#ad540d] dark:border-orange-800 dark:bg-orange-950 dark:text-orange-300'
+                    : 'border-[#fde5a0]/70 bg-[#fffbeb] text-[#ad540d]/80 dark:border-orange-900/60 dark:bg-orange-950/70 dark:text-orange-300/80'
+                }`}
+              >
+                {activeFilterCount}
+              </span>
             </button>
           )}
         </div>
-
-        {hasFilters && (
-          <button
-            ref={buttonRef}
-            type="button"
-            onClick={() => setPopoverOpen((o) => !o)}
-            aria-label="Filter data tabel"
-            aria-expanded={popoverOpen}
-            className={`relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
-              popoverOpen || activeFilterCount > 0
-                ? 'border-orange-300 bg-orange-50 text-orange-700'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <Filter className="h-4 w-4 fill-current" />
-            <span
-              className={`absolute -right-1.5 -top-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums shadow-xs ${
-                activeFilterCount > 0
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-orange-100 text-orange-700 border border-orange-200'
-              }`}
-            >
-              {activeFilterCount}
-            </span>
-          </button>
-        )}
       </div>
+
+      {activeFilterCount > 0 && (
+        <div className="flex flex-col gap-2 border-t border-slate-100 dark:border-slate-800 px-4 sm:px-5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                Filter aktif
+              </span>
+              <button
+                type="button"
+                onClick={handleReset}
+                aria-label="Hapus semua filter aktif"
+                title="Hapus semua filter aktif"
+                className="sm:hidden inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              {activeFilterEntries.map((entry) => (
+                <span
+                  key={entry.key}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[#fde5a0] bg-[#fffbeb] px-2.5 py-1 text-[11.5px] font-medium text-[#ad540d] dark:border-orange-900/60 dark:bg-orange-950/50 dark:text-orange-300"
+                >
+                  <span className="truncate">
+                    {entry.label}: {entry.valueLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSingleFilter(entry.key)}
+                    aria-label={`Hapus filter ${entry.label}`}
+                    className="shrink-0 rounded text-[#ad540d]/70 hover:text-[#ad540d] dark:text-orange-300/70 dark:hover:text-orange-200 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="hidden sm:inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer whitespace-nowrap"
+          >
+            <X className="h-3.5 w-3.5" />
+            Atur ulang
+          </button>
+        </div>
+      )}
 
       {hasFilters &&
         popoverOpen &&
@@ -287,53 +430,78 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
               right: `${popoverCoords.right}px`,
               maxHeight: `${popoverCoords.maxHeight}px`,
             }}
-            className="z-50 flex w-72 sm:w-80 max-w-[calc(100vw-24px)] flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-xl"
+            className="z-50 flex w-72 sm:w-80 max-w-[calc(100vw-24px)] flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xl"
             role="dialog"
             aria-label="Filter Tabel"
           >
-            <div className="flex shrink-0 items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <span className="text-sm font-bold text-slate-900">Filter</span>
+            <div className="flex shrink-0 items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Filter</span>
               <button
                 type="button"
                 onClick={handleReset}
-                className="text-xs font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+                className="text-xs font-semibold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
               >
                 Atur ulang filter
               </button>
             </div>
 
-            <div className="mt-3 min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-0.5">
-              {filterFields.map((field) => (
-                <div key={field.key} className="space-y-1">
-                  <label className="block text-xs font-semibold text-slate-800">
-                    {field.label}
-                  </label>
-                  <select
-                    value={draftFilters[field.key] || 'ALL'}
-                    onChange={(e) =>
-                      setDraftFilters((prev) => ({
-                        ...prev,
-                        [field.key]: e.target.value,
-                      }))
-                    }
-                    className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-orange-500 focus:outline-none"
-                  >
-                    <option value="ALL">{field.allLabel || 'Semua'}</option>
-                    {field.options.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ))}
+            <div className="mt-3 min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1.5">
+              {filterFields.map((field) => {
+                const resolvedOptions = field.getOptions
+                  ? field.getOptions(draftFilters)
+                  : field.options;
+                const isDynamicField =
+                  /lokasi|toko|penempatan|area|divisi|posisi|jabatan|karyawan|penilaian|kelompok|periode|pertanyaan|standar|instrumen|asesmen|modul|pelaku|aksi/i.test(
+                    field.label
+                  );
+                const useMulti =
+                  field.multi ?? (resolvedOptions.length > 2 || isDynamicField);
+                const searchable =
+                  field.searchable ?? (resolvedOptions.length > 10 || isDynamicField);
+                const selectedVals = parseMultiFilter(draftFilters[field.key]);
+
+                return (
+                  <div key={field.key} className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      {field.label}
+                    </label>
+                    {useMulti ? (
+                      <SearchableMultiSelect
+                        ariaLabel={field.label}
+                        values={selectedVals}
+                        onChange={(nextVals) =>
+                          updateDraftField(field.key, encodeMultiFilter(nextVals))
+                        }
+                        options={resolvedOptions}
+                        allLabel={field.allLabel || 'Semua'}
+                        placeholder={field.allLabel || 'Semua'}
+                        searchPlaceholder={`Cari ${field.label.toLowerCase()}...`}
+                        searchable={searchable}
+                      />
+                    ) : (
+                      <SearchableSelect
+                        ariaLabel={field.label}
+                        value={selectedVals[0] || 'ALL'}
+                        onChange={(nextVal) => updateDraftField(field.key, nextVal)}
+                        options={[
+                          { value: 'ALL', label: field.allLabel || 'Semua' },
+                          ...resolvedOptions,
+                        ]}
+                        placeholder={field.allLabel || 'Semua'}
+                        searchPlaceholder={`Cari ${field.label.toLowerCase()}...`}
+                        searchable={searchable}
+                      />
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            <div className="mt-3 flex shrink-0 items-center justify-end gap-2 pt-3 border-t border-slate-100">
+            <div className="mt-3 flex shrink-0 items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setPopoverOpen(false)}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
               >
                 Tutup
               </button>
@@ -375,101 +543,149 @@ export const TablePaginationFooter: React.FC<TablePaginationFooterProps> = ({
   const endItem = Math.min(safePage * pageSize, totalItems);
 
   const pageNumbers = useMemo(() => {
-    if (totalPages <= 5) {
+    if (totalPages <= 7) {
       return Array.from({ length: totalPages }, (_, i) => i + 1);
     }
-    const pages: (number | 'ellipsis')[] = [1];
-    if (safePage > 3) pages.push('ellipsis');
-    const start = Math.max(2, safePage - 1);
-    const end = Math.min(totalPages - 1, safePage + 1);
-    for (let i = start; i <= end; i++) {
-      pages.push(i);
+    if (safePage <= 3) {
+      return [1, 2, 3, 4, 'ellipsis' as const, totalPages - 1, totalPages];
     }
-    if (safePage < totalPages - 2) pages.push('ellipsis');
-    pages.push(totalPages);
-    return pages;
+    if (safePage >= totalPages - 2) {
+      return [1, 2, 'ellipsis' as const, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
+    }
+    return [1, 'ellipsis' as const, safePage - 1, safePage, safePage + 1, 'ellipsis' as const, totalPages];
   }, [safePage, totalPages]);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3 text-xs text-slate-600">
-      <p className="tabular-nums text-slate-700">
-        {totalItems === 0 ? (
-          'Menampilkan 0 hasil'
-        ) : (
-          <>
-            Menampilkan <span className="font-semibold text-slate-900">{startItem}</span> sampai{' '}
-            <span className="font-semibold text-slate-900">{endItem}</span> dari{' '}
-            <span className="font-semibold text-slate-900">{totalItems}</span> hasil
-          </>
-        )}
-      </p>
-
-      <div className="flex flex-wrap items-center gap-3 ml-auto">
-        {totalPages > 1 && (
-          <nav
-            aria-label="Navigasi halaman tabel"
-            className="inline-flex items-center gap-1"
-          >
+    <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-5 py-3 text-xs text-slate-600 dark:text-slate-400">
+      {/* Mobile Pagination Footer (Foto 3) */}
+      <div className="grid grid-cols-3 items-center gap-2 sm:hidden">
+        <div className="flex justify-start">
+          {totalPages > 1 && safePage > 1 && (
             <button
               type="button"
               onClick={() => onPageChange(Math.max(1, safePage - 1))}
-              disabled={safePage <= 1}
-              aria-label="Halaman sebelumnya"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              Sebelumnya
             </button>
+          )}
+        </div>
 
-            {pageNumbers.map((item, idx) =>
-              item === 'ellipsis' ? (
-                <span key={`el-${idx}`} className="px-1.5 text-slate-400 select-none">
-                  ...
-                </span>
-              ) : (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => onPageChange(item)}
-                  aria-current={item === safePage ? 'page' : undefined}
-                  className={`inline-flex h-8 min-w-[32px] items-center justify-center rounded-lg border px-2 text-xs font-semibold tabular-nums cursor-pointer transition-colors ${
-                    item === safePage
-                      ? 'border-orange-600 bg-orange-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {item}
-                </button>
-              )
-            )}
+        <div className="flex justify-center">
+          <SearchableSelect
+            ariaLabel="Jumlah hasil per halaman"
+            value={String(pageSize)}
+            onChange={(val) => onPageSizeChange(Number(val))}
+            options={pageSizeOptions.map((opt) => ({
+              value: String(opt),
+              label: String(opt),
+            }))}
+            searchable={false}
+            minPopoverWidth={96}
+            buttonClassName="!w-auto min-w-[68px] tabular-nums font-medium"
+          />
+        </div>
 
+        <div className="flex justify-end">
+          {totalPages > 1 && safePage < totalPages && (
             <button
               type="button"
               onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
-              disabled={safePage >= totalPages}
-              aria-label="Halaman berikutnya"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="inline-flex h-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
             >
-              <ChevronRight className="h-3.5 w-3.5" />
+              Selanjutnya
             </button>
-          </nav>
-        )}
+          )}
+        </div>
+      </div>
 
-        <div className="inline-flex items-stretch overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <span className="flex items-center border-r border-slate-200 px-3 py-1.5 text-slate-500 whitespace-nowrap select-none">
+      {/* Desktop Pagination Footer (Foto 4) */}
+      <div className="hidden sm:flex sm:flex-wrap sm:items-center sm:justify-between lg:grid lg:grid-cols-[1fr_auto_1fr] items-center gap-3 lg:gap-4">
+        <p className="tabular-nums text-slate-700 dark:text-slate-300 justify-self-start">
+          {totalItems === 0 ? (
+            'Menampilkan 0 hasil'
+          ) : (
+            <>
+              Menampilkan <span className="font-medium text-slate-900 dark:text-slate-100">{startItem}</span> sampai{' '}
+              <span className="font-medium text-slate-900 dark:text-slate-100">{endItem}</span> dari{' '}
+              <span className="font-medium text-slate-900 dark:text-slate-100">{totalItems}</span> hasil
+            </>
+          )}
+        </p>
+
+        <div className="inline-flex h-9 items-stretch rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 justify-self-center">
+          <span className="flex items-center border-r border-slate-200 dark:border-slate-700 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap select-none">
             per halaman
           </span>
-          <select
-            aria-label="Jumlah hasil per halaman"
-            value={pageSize}
-            onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="bg-white px-2.5 py-1.5 font-semibold text-slate-800 focus:outline-none cursor-pointer tabular-nums"
-          >
-            {pageSizeOptions.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt}
-              </option>
-            ))}
-          </select>
+          <SearchableSelect
+            ariaLabel="Jumlah hasil per halaman"
+            value={String(pageSize)}
+            onChange={(val) => onPageSizeChange(Number(val))}
+            options={pageSizeOptions.map((opt) => ({
+              value: String(opt),
+              label: String(opt),
+            }))}
+            searchable={false}
+            minPopoverWidth={96}
+            align="right"
+            buttonClassName="!h-full !w-auto min-w-[68px] !rounded-l-none !rounded-r-lg !border-0 !ring-0 !bg-transparent tabular-nums font-medium"
+          />
+        </div>
+
+        <div className="flex justify-end justify-self-end">
+          {totalPages > 1 && (
+            <nav
+              aria-label="Navigasi halaman tabel"
+              className="inline-flex h-9 items-stretch overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 divide-x divide-slate-200 dark:divide-slate-700"
+            >
+              {safePage > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onPageChange(Math.max(1, safePage - 1))}
+                  aria-label="Halaman sebelumnya"
+                  className="inline-flex w-9 items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+              )}
+
+              {pageNumbers.map((item, idx) =>
+                item === 'ellipsis' ? (
+                  <span
+                    key={`el-${idx}`}
+                    className="inline-flex min-w-[36px] items-center justify-center px-2 text-slate-500 dark:text-slate-400 select-none"
+                  >
+                    ...
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => onPageChange(item)}
+                    aria-current={item === safePage ? 'page' : undefined}
+                    className={`inline-flex min-w-[36px] items-center justify-center px-2.5 text-xs tabular-nums cursor-pointer transition-colors ${
+                      item === safePage
+                        ? 'bg-slate-50 dark:bg-slate-700/70 font-semibold text-[#ad540d] dark:text-orange-400'
+                        : 'font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+
+              {safePage < totalPages && (
+                <button
+                  type="button"
+                  onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
+                  aria-label="Halaman berikutnya"
+                  className="inline-flex w-9 items-center justify-center text-slate-500 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              )}
+            </nav>
+          )}
         </div>
       </div>
     </div>
@@ -486,13 +702,13 @@ export const EmptyTableRow: React.FC<{
   onReset,
 }) => (
   <tr>
-    <td colSpan={colSpan} className="px-4 py-10 text-center text-xs text-slate-500">
+    <td colSpan={colSpan} className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
       <p>{message}</p>
       {onReset && (
         <button
           type="button"
           onClick={onReset}
-          className="mt-2.5 inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-orange-600 hover:bg-orange-50 cursor-pointer"
+          className="mt-2.5 inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 cursor-pointer"
         >
           Atur ulang pencarian &amp; filter
         </button>

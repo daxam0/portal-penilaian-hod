@@ -27,6 +27,8 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
+  parseMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
@@ -200,11 +202,13 @@ export const ActivityLogsPage: React.FC = () => {
       {
         key: 'module_name',
         label: 'Menu / Modul',
+        multi: true,
         options: moduleOptions,
       },
       {
         key: 'action_type',
         label: 'Jenis Aksi',
+        multi: true,
         options: Object.entries(ACTION_LABELS).map(([val, meta]) => ({
           value: val,
           label: `${meta.label} (${val})`,
@@ -213,11 +217,13 @@ export const ActivityLogsPage: React.FC = () => {
       {
         key: 'location',
         label: 'Toko / Area',
+        multi: true,
         options: locationOptions,
       },
       {
         key: 'actor_nip',
         label: 'User / Pelaku',
+        multi: true,
         options: actorOptions,
       },
     ],
@@ -238,29 +244,27 @@ export const ActivityLogsPage: React.FC = () => {
         const logDate = log.occurred_at.slice(0, 10);
         if (logDate > dateTo) return false;
       }
-      if (
-        appliedFilters.module_name &&
-        log.module_name !== appliedFilters.module_name
-      ) {
+      if (!matchesMultiFilter(appliedFilters.module_name, log.module_name)) {
         return false;
       }
-      if (
-        appliedFilters.action_type &&
-        log.action_type !== appliedFilters.action_type
-      ) {
+      if (!matchesMultiFilter(appliedFilters.action_type, log.action_type)) {
         return false;
       }
-      if (appliedFilters.actor_nip && log.actor_nip !== appliedFilters.actor_nip) {
+      if (!matchesMultiFilter(appliedFilters.actor_nip, log.actor_nip)) {
         return false;
       }
-      if (appliedFilters.location) {
-        if (appliedFilters.location.startsWith('store:')) {
-          const stId = appliedFilters.location.replace('store:', '');
-          if (log.store_id !== stId) return false;
-        } else if (appliedFilters.location.startsWith('area:')) {
-          const arId = appliedFilters.location.replace('area:', '');
-          if (log.area_id !== arId) return false;
-        }
+      const locVals = parseMultiFilter(appliedFilters.location);
+      if (locVals.length > 0) {
+        const matchedLoc = locVals.some((loc) => {
+          if (loc.startsWith('store:')) {
+            return log.store_id === loc.replace('store:', '');
+          }
+          if (loc.startsWith('area:')) {
+            return log.area_id === loc.replace('area:', '');
+          }
+          return false;
+        });
+        if (!matchedLoc) return false;
       }
 
       if (!searchLower) return true;
@@ -309,11 +313,13 @@ export const ActivityLogsPage: React.FC = () => {
       {
         key: 'module_name',
         label: 'Menu / Modul',
+        multi: true,
         options: trashModuleOptions,
       },
       {
         key: 'record_scope',
         label: 'Cakupan Data',
+        multi: false,
         options: [
           { value: 'main', label: 'Data Utama' },
           { value: 'sub_item', label: 'Sub-Item Builder' },
@@ -322,6 +328,7 @@ export const ActivityLogsPage: React.FC = () => {
       {
         key: 'deleted_by_nip',
         label: 'Dihapus Oleh',
+        multi: true,
         options: trashActorOptions,
       },
     ],
@@ -342,10 +349,7 @@ export const ActivityLogsPage: React.FC = () => {
         const dt = item.deleted_at.slice(0, 10);
         if (dt > trashDateTo) return false;
       }
-      if (
-        appliedFilters.module_name &&
-        item.module_name !== appliedFilters.module_name
-      ) {
+      if (!matchesMultiFilter(appliedFilters.module_name, item.module_name)) {
         return false;
       }
       if (
@@ -355,8 +359,7 @@ export const ActivityLogsPage: React.FC = () => {
         return false;
       }
       if (
-        appliedFilters.deleted_by_nip &&
-        item.deleted_by_nip !== appliedFilters.deleted_by_nip
+        !matchesMultiFilter(appliedFilters.deleted_by_nip, item.deleted_by_nip)
       ) {
         return false;
       }
@@ -454,31 +457,30 @@ export const ActivityLogsPage: React.FC = () => {
             <button
               type="button"
               onClick={handleExportLogs}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              aria-label="Export Excel"
+              title="Export Excel"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-              Export Excel
+              <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden sm:inline">Export Excel</span>
             </button>
           ) : null
         }
       />
 
       {/* Tab Navigation */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         <button
           type="button"
           onClick={() => setActiveTab('logs')}
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'logs'
               ? 'bg-orange-600 text-white'
-              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
           }`}
         >
           <History className="h-3.5 w-3.5" />
           Log Aktivitas
-          <span className="font-mono text-[11px] opacity-85 tabular-nums">
-            ({sortedLogs.length})
-          </span>
         </button>
 
         <button
@@ -487,14 +489,11 @@ export const ActivityLogsPage: React.FC = () => {
           className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
             activeTab === 'trash'
               ? 'bg-orange-600 text-white'
-              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
           }`}
         >
           <Trash2 className="h-3.5 w-3.5" />
           Data Terhapus
-          <span className="font-mono text-[11px] opacity-85 tabular-nums">
-            ({sortedTrash.length})
-          </span>
         </button>
       </div>
 
@@ -510,21 +509,21 @@ export const ActivityLogsPage: React.FC = () => {
             <TableToolbar
               leftContent={
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-semibold text-slate-700">Tanggal:</span>
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">Tanggal:</span>
                   <input
                     type="date"
                     value={dateFrom}
                     onChange={(e) => setDateFrom(e.target.value)}
                     aria-label="Tanggal mulai"
-                    className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-mono text-slate-700"
+                    className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-mono text-slate-700 dark:text-slate-300"
                   />
-                  <span className="text-slate-400">s.d.</span>
+                  <span className="text-slate-400 dark:text-slate-500">s.d.</span>
                   <input
                     type="date"
                     value={dateTo}
                     onChange={(e) => setDateTo(e.target.value)}
                     aria-label="Tanggal selesai"
-                    className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-mono text-slate-700"
+                    className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-mono text-slate-700 dark:text-slate-300"
                   />
                   {(dateFrom || dateTo) && (
                     <button
@@ -534,7 +533,7 @@ export const ActivityLogsPage: React.FC = () => {
                         setDateTo('');
                       }}
                       title="Hapus rentang tanggal"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:text-red-600 cursor-pointer"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -552,7 +551,7 @@ export const ActivityLogsPage: React.FC = () => {
 
             <div className="overflow-x-auto">
               <table className="w-full min-w-[1200px] border-collapse text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                   <tr>
                     <th className="min-w-[160px] px-4 py-3 font-semibold whitespace-nowrap">
                       Waktu &amp; Tanggal
@@ -571,7 +570,7 @@ export const ActivityLogsPage: React.FC = () => {
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {table.paginatedItems.length === 0 ? (
                     <EmptyTableRow
                       colSpan={7}
@@ -600,25 +599,25 @@ export const ActivityLogsPage: React.FC = () => {
                           : undefined;
 
                       return (
-                        <tr key={log.id} className="hover:bg-slate-50/70 align-top">
-                          <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-slate-600 tabular-nums">
+                        <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                          <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                             {new Date(log.occurred_at).toLocaleString('id-ID', {
                               dateStyle: 'medium',
                               timeStyle: 'medium',
                             })}
                           </td>
                           <td className="px-4 py-3 break-words">
-                            <p className="font-semibold text-slate-900">
+                            <p className="font-semibold text-slate-900 dark:text-slate-100">
                               {log.actor_name}
                             </p>
-                            <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                            <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                               NIP {log.actor_nip} ·{' '}
-                              <span className="font-sans font-semibold text-orange-700">
+                              <span className="font-sans font-semibold text-orange-700 dark:text-orange-400">
                                 {log.actor_role}
                               </span>
                             </p>
                           </td>
-                          <td className="px-4 py-3 font-medium text-slate-800 break-words">
+                          <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200 break-words">
                             {log.module_name}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
@@ -628,12 +627,12 @@ export const ActivityLogsPage: React.FC = () => {
                             />
                           </td>
                           <td className="min-w-[320px] px-4 py-3 whitespace-normal break-words">
-                            <p className="text-slate-800 leading-relaxed">{log.summary}</p>
+                            <p className="text-slate-800 dark:text-slate-200 leading-relaxed">{log.summary}</p>
                             {hasDiffPayload && (
-                              <div className="mt-1.5 space-y-1 text-[11px] text-slate-500">
+                              <div className="mt-1.5 space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                                 {beforeText && (
                                   <p className="whitespace-normal break-words leading-relaxed">
-                                    <span className="font-semibold text-red-600">
+                                    <span className="font-semibold text-red-600 dark:text-red-400">
                                       Sebelum:
                                     </span>{' '}
                                     {beforeText}
@@ -641,7 +640,7 @@ export const ActivityLogsPage: React.FC = () => {
                                 )}
                                 {afterText && (
                                   <p className="whitespace-normal break-words leading-relaxed">
-                                    <span className="font-semibold text-emerald-700">
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                                       Sesudah:
                                     </span>{' '}
                                     {afterText}
@@ -650,10 +649,10 @@ export const ActivityLogsPage: React.FC = () => {
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-[11px] text-slate-600 break-words">
+                          <td className="px-4 py-3 text-[11px] text-slate-600 dark:text-slate-400 break-words">
                             <p>{log.store_label || '-'}</p>
                             {log.area_label && (
-                              <p className="text-slate-400">{log.area_label}</p>
+                              <p className="text-slate-400 dark:text-slate-500">{log.area_label}</p>
                             )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -663,7 +662,7 @@ export const ActivityLogsPage: React.FC = () => {
                                   type="button"
                                   onClick={() => handleRestoreEntry(matchingTrash)}
                                   title="Pulihkan kembali data ini ke daftar aktif"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
                                 >
                                   <RotateCcw className="h-3.5 w-3.5" />
                                   Restore
@@ -672,9 +671,9 @@ export const ActivityLogsPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setSelectedLog(log)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                               >
-                                <Eye className="h-3.5 w-3.5 text-orange-600" />
+                                <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                                 Detail
                               </button>
                             </div>
@@ -708,21 +707,21 @@ export const ActivityLogsPage: React.FC = () => {
           <TableToolbar
             leftContent={
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-slate-700">Tanggal Hapus:</span>
+                <span className="font-semibold text-slate-700 dark:text-slate-300">Tanggal Hapus:</span>
                 <input
                   type="date"
                   value={trashDateFrom}
                   onChange={(e) => setTrashDateFrom(e.target.value)}
                   aria-label="Tanggal hapus mulai"
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-mono text-slate-700"
+                  className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-mono text-slate-700 dark:text-slate-300"
                 />
-                <span className="text-slate-400">s.d.</span>
+                <span className="text-slate-400 dark:text-slate-500">s.d.</span>
                 <input
                   type="date"
                   value={trashDateTo}
                   onChange={(e) => setTrashDateTo(e.target.value)}
                   aria-label="Tanggal hapus selesai"
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-mono text-slate-700"
+                  className="h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-mono text-slate-700 dark:text-slate-300"
                 />
                 {(trashDateFrom || trashDateTo) && (
                   <button
@@ -732,7 +731,7 @@ export const ActivityLogsPage: React.FC = () => {
                       setTrashDateTo('');
                     }}
                     title="Hapus rentang tanggal"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:text-red-600 cursor-pointer"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -750,7 +749,7 @@ export const ActivityLogsPage: React.FC = () => {
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[1060px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="min-w-[160px] px-4 py-3 font-semibold whitespace-nowrap">
                     Waktu Dihapus
@@ -767,7 +766,7 @@ export const ActivityLogsPage: React.FC = () => {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {trashTable.paginatedItems.length === 0 ? (
                   <EmptyTableRow
                     colSpan={5}
@@ -780,44 +779,44 @@ export const ActivityLogsPage: React.FC = () => {
                   />
                 ) : (
                   trashTable.paginatedItems.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-slate-600 tabular-nums">
+                    <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                      <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                         {new Date(item.deleted_at).toLocaleString('id-ID', {
                           dateStyle: 'medium',
                           timeStyle: 'medium',
                         })}
                       </td>
                       <td className="px-4 py-3 break-words">
-                        <p className="font-semibold text-slate-900">{item.item_label}</p>
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">{item.item_label}</p>
                         {item.parent_label && (
-                          <p className="mt-0.5 text-[11px] text-slate-600">
+                          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                             Induk:{' '}
-                            <span className="font-medium text-slate-800">
+                            <span className="font-medium text-slate-800 dark:text-slate-200">
                               {item.parent_label}
                             </span>
                           </p>
                         )}
                         {item.related_summary && (
-                          <p className="mt-0.5 text-[11px] text-slate-500">
+                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                             {item.related_summary}
                           </p>
                         )}
                       </td>
                       <td className="px-4 py-3 break-words">
-                        <p className="font-medium text-slate-800">{item.module_name}</p>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
+                        <p className="font-medium text-slate-800 dark:text-slate-200">{item.module_name}</p>
+                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                           {item.record_scope === 'sub_item'
                             ? 'Sub-Item Builder'
                             : 'Data Utama'}
                         </p>
                       </td>
                       <td className="px-4 py-3 break-words">
-                        <p className="font-semibold text-slate-900">
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">
                           {item.deleted_by_name}
                         </p>
-                        <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           NIP {item.deleted_by_nip} ·{' '}
-                          <span className="font-sans font-semibold text-orange-700">
+                          <span className="font-sans font-semibold text-orange-700 dark:text-orange-400">
                             {item.deleted_by_role}
                           </span>
                         </p>
@@ -827,15 +826,15 @@ export const ActivityLogsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setSelectedTrash(item)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                           >
-                            <Eye className="h-3.5 w-3.5 text-slate-500" />
+                            <Eye className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                             Detail
                           </button>
                           <button
                             type="button"
                             onClick={() => handleRestoreEntry(item)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                             Restore
@@ -843,7 +842,7 @@ export const ActivityLogsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setPermanentDeleteTarget(item)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50/60 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 cursor-pointer whitespace-nowrap"
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50/60 dark:bg-red-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer whitespace-nowrap"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             Hapus
@@ -884,70 +883,70 @@ export const ActivityLogsPage: React.FC = () => {
       >
         {selectedLog && (
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5">
               <div>
-                <p className="text-slate-500">Pelaku Aktivitas</p>
-                <p className="mt-0.5 font-semibold text-slate-900">
+                <p className="text-slate-500 dark:text-slate-400">Pelaku Aktivitas</p>
+                <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
                   {selectedLog.actor_name} (NIP {selectedLog.actor_nip})
                 </p>
-                <p className="text-[11px] text-orange-700 font-semibold">
+                <p className="text-[11px] text-orange-700 dark:text-orange-400 font-semibold">
                   Role: {selectedLog.actor_role}
                 </p>
               </div>
               <div>
-                <p className="text-slate-500">Toko / Area Terkait</p>
-                <p className="mt-0.5 font-semibold text-slate-900">
+                <p className="text-slate-500 dark:text-slate-400">Toko / Area Terkait</p>
+                <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
                   {selectedLog.store_label || '-'}
                 </p>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {selectedLog.area_label || 'Lintas Area'}
                 </p>
               </div>
             </div>
 
             <div>
-              <p className="font-semibold text-slate-700 mb-1">Ringkasan</p>
-              <p className="rounded-lg border border-slate-200 bg-white p-3 text-slate-800">
+              <p className="font-semibold text-slate-700 dark:text-slate-300 mb-1">Ringkasan</p>
+              <p className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-slate-800 dark:text-slate-200">
                 {selectedLog.summary}
               </p>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded-lg border border-red-200 bg-red-50/40 p-3 space-y-1.5">
-                <p className="font-bold text-red-700">Nilai Sebelum</p>
+              <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50/40 dark:bg-red-950/35 p-3 space-y-1.5">
+                <p className="font-bold text-red-700 dark:text-red-400">Nilai Sebelum</p>
                 {selectedLog.before_data &&
                 Object.keys(selectedLog.before_data).length > 0 ? (
                   <dl className="space-y-1">
                     {Object.entries(selectedLog.before_data).map(([k, v]) => (
                       <div key={k} className="flex flex-col">
-                        <dt className="font-mono text-[10px] text-slate-500">{k}</dt>
-                        <dd className="text-slate-800 break-words">
+                        <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">{k}</dt>
+                        <dd className="text-slate-800 dark:text-slate-200 break-words">
                           {formatValuePreview(v)}
                         </dd>
                       </div>
                     ))}
                   </dl>
                 ) : (
-                  <p className="text-slate-400 italic">Tidak ada data sebelumnya</p>
+                  <p className="text-slate-400 dark:text-slate-500 italic">Tidak ada data sebelumnya</p>
                 )}
               </div>
 
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 space-y-1.5">
-                <p className="font-bold text-emerald-700">Nilai Sesudah</p>
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/30 p-3 space-y-1.5">
+                <p className="font-bold text-emerald-700 dark:text-emerald-400">Nilai Sesudah</p>
                 {selectedLog.after_data &&
                 Object.keys(selectedLog.after_data).length > 0 ? (
                   <dl className="space-y-1">
                     {Object.entries(selectedLog.after_data).map(([k, v]) => (
                       <div key={k} className="flex flex-col">
-                        <dt className="font-mono text-[10px] text-slate-500">{k}</dt>
-                        <dd className="text-slate-800 break-words">
+                        <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">{k}</dt>
+                        <dd className="text-slate-800 dark:text-slate-200 break-words">
                           {formatValuePreview(v)}
                         </dd>
                       </div>
                     ))}
                   </dl>
                 ) : (
-                  <p className="text-slate-400 italic">Tidak ada data sesudahnya</p>
+                  <p className="text-slate-400 dark:text-slate-500 italic">Tidak ada data sesudahnya</p>
                 )}
               </div>
             </div>
@@ -956,7 +955,7 @@ export const ActivityLogsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelectedLog(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Tutup
               </button>
@@ -981,24 +980,24 @@ export const ActivityLogsPage: React.FC = () => {
       >
         {selectedTrash && (
           <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5">
               <div>
-                <p className="text-slate-500">Nama Item</p>
-                <p className="mt-0.5 font-bold text-slate-900 break-words">
+                <p className="text-slate-500 dark:text-slate-400">Nama Item</p>
+                <p className="mt-0.5 font-bold text-slate-900 dark:text-slate-100 break-words">
                   {selectedTrash.item_label}
                 </p>
                 {selectedTrash.parent_label && (
-                  <p className="mt-0.5 text-[11px] text-slate-600">
+                  <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                     Induk: {selectedTrash.parent_label}
                   </p>
                 )}
               </div>
               <div>
-                <p className="text-slate-500">Dihapus Oleh</p>
-                <p className="mt-0.5 font-semibold text-slate-900">
+                <p className="text-slate-500 dark:text-slate-400">Dihapus Oleh</p>
+                <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
                   {selectedTrash.deleted_by_name} (NIP {selectedTrash.deleted_by_nip})
                 </p>
-                <p className="text-[11px] font-semibold text-orange-700">
+                <p className="text-[11px] font-semibold text-orange-700 dark:text-orange-400">
                   Role: {selectedTrash.deleted_by_role} ·{' '}
                   {selectedTrash.record_scope === 'sub_item'
                     ? 'Sub-Item Builder'
@@ -1008,26 +1007,26 @@ export const ActivityLogsPage: React.FC = () => {
             </div>
 
             {selectedTrash.related_summary && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50/50 px-3.5 py-2.5 text-amber-900">
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/30 px-3.5 py-2.5 text-amber-900 dark:text-amber-200">
                 <span className="font-semibold">Keterkaitan Data:</span>{' '}
                 {selectedTrash.related_summary}
               </div>
             )}
 
             <div>
-              <p className="font-semibold text-slate-700 mb-1.5">
+              <p className="font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Snapshot Payload Tersimpan (Siap Restore)
               </p>
-              <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3.5 font-mono text-[11px] leading-relaxed text-slate-100">
+              <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-900 dark:bg-slate-950 p-3.5 font-mono text-[11px] leading-relaxed text-slate-100">
                 {JSON.stringify(selectedTrash.payload, null, 2)}
               </pre>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/70 pt-3">
               <button
                 type="button"
                 onClick={() => setPermanentDeleteTarget(selectedTrash)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer whitespace-nowrap"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Hapus Permanen
@@ -1037,7 +1036,7 @@ export const ActivityLogsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSelectedTrash(null)}
-                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Tutup
                 </button>

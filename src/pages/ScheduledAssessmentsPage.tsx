@@ -16,9 +16,11 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import {
+  formatPositionCode,
   formatPositionLabel,
   formatStoreLabel,
   getEmploymentStatusOptions,
@@ -34,14 +36,28 @@ import type {
 } from '../types';
 import {
   canUserViewAssessorNames,
+  createAssessorBalanceState,
+  getEmployeeEffectiveAssessmentStoreId,
   getRubricScale,
   getVisibleStoreIdsForUser,
+  hasActiveAssessmentStoreOverride,
+  isEmployeeAssessable,
+  isEmployeeCanAssess,
+  isEmployeeSelfAssessable,
   matchEmployeeRolePair,
   normalizePresenceScore,
   pickRandomAssessors,
   resolveAssignedQuestions,
   scoreAssignment,
+  type QuarterlyAssessorIdentity,
 } from '../utils/scoringEngine';
+import {
+  buildQuarterlyResolutionMap,
+  getCurrentCalendarQuarter,
+  getQuarterMonthsSummary,
+  getQuarterMonthWindows,
+  resolveEmployeeQuarterlyRoles,
+} from '../utils/quarterlyRoleResolver';
 import { exportSchedulesToExcel } from '../utils/excelExport';
 import { softDeleteMainEntity } from '../utils/trashVault';
 import { stripHtmlToPlainText } from '../utils/richText';
@@ -56,29 +72,39 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
   type TableFilterField,
 } from '../components/TableControls';
 
-type SubTab = 'schedules' | 'my-tasks' | 'refresh-monitoring';
+type SubTab = 'schedules' | 'refresh-monitoring';
 
 const SCHEDULED_TAB_KEY = 'portal_penilaian_tab_scheduled';
 
-export const ScheduledAssessmentsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+interface ScheduledAssessmentsPageProps {
+  viewMode?: 'tasks' | 'scheduled';
+}
+
+export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> = ({
+  viewMode = 'scheduled',
+}) => {
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
+  const isTasksMode = viewMode === 'tasks';
 
   const [subTab, setSubTab] = useState<SubTab>(() => {
-    if (currentUser?.role === 'User') return 'my-tasks';
+    if (currentUser?.role === 'User') return 'refresh-monitoring';
     try {
       const saved = window.localStorage.getItem(SCHEDULED_TAB_KEY);
-      if (
-        saved === 'schedules' ||
-        saved === 'my-tasks' ||
-        saved === 'refresh-monitoring'
-      ) {
+      if (saved === 'schedules' || saved === 'refresh-monitoring') {
         return saved;
       }
     } catch {
@@ -88,12 +114,13 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   });
 
   useEffect(() => {
+    if (isTasksMode) return;
     try {
       window.localStorage.setItem(SCHEDULED_TAB_KEY, subTab);
     } catch {
       // ignore storage errors
     }
-  }, [subTab]);
+  }, [isTasksMode, subTab]);
   const [createOpen, setCreateOpen] = useState(false);
 
   // Schedule Form State
@@ -116,11 +143,19 @@ export const ScheduledAssessmentsPage: React.FC = () => {
   const [endDate, setEndDate] = useState('2026-12-31');
   const [detail, setDetail] = useState('');
   const [stageLabel, setStageLabel] = useState('');
+  const [trackingMonthNumber, setTrackingMonthNumber] = useState<string>('');
   const [selfTargetMode, setSelfTargetMode] = useState<'individual' | 'bulk'>('individual');
   const [selfStatusFilter, setSelfStatusFilter] = useState<string>('ALL');
   const [selfStoreFilter, setSelfStoreFilter] = useState<string>('ALL');
   const [selfPositionFilter, setSelfPositionFilter] = useState<string>('ALL');
   const [targetRoleContext, setTargetRoleContext] = useState<'official' | 'parallel'>('official');
+  const [useQuarterlyResolution, setUseQuarterlyResolution] = useState(false);
+  const [trackRecordQuarter, setTrackRecordQuarter] = useState<1 | 2 | 3 | 4>(() =>
+    getCurrentCalendarQuarter()
+  );
+  const [trackRecordYear, setTrackRecordYear] = useState<number>(() =>
+    new Date().getFullYear()
+  );
   const [deleteScheduleTarget, setDeleteScheduleTarget] =
     useState<ScheduledAssessment | null>(null);
 
@@ -198,12 +233,27 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         return true;
       if (s.target_employee_nip) {
         const emp = db.employees.find((e) => e.nip === s.target_employee_nip);
-        if (emp && visibleStoreIds.includes(emp.store_id)) return true;
+        if (
+          emp &&
+          (visibleStoreIds.includes(emp.store_id) ||
+            visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(emp)))
+        ) {
+          return true;
+        }
       }
       return db.assessment_assignments.some((asg) => {
         if (asg.scheduled_assessment_id !== s.id) return false;
+        if (
+          asg.target_store_id_snapshot &&
+          visibleStoreIds.includes(asg.target_store_id_snapshot)
+        ) {
+          return true;
+        }
         const targetEmp = db.employees.find((e) => e.nip === asg.target_employee_nip);
-        return targetEmp ? visibleStoreIds.includes(targetEmp.store_id) : false;
+        return targetEmp
+          ? visibleStoreIds.includes(targetEmp.store_id) ||
+              visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(targetEmp))
+          : false;
       });
     });
   }, [db.scheduled_assessments, db.employees, db.assessment_assignments, visibleStoreIds]);
@@ -213,6 +263,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       {
         key: 'scheduling_mode',
         label: 'Mode Penjadwalan',
+        multi: true,
         options: [
           {
             value: 'Penilai Random sesuai Komposisi',
@@ -229,6 +280,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       {
         key: 'assessment_group_id',
         label: 'Kelompok Penilaian',
+        multi: true,
         options: db.assessment_groups.map((ag) => ({
           value: ag.id,
           label: ag.name,
@@ -237,6 +289,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       {
         key: 'include_presence',
         label: 'Presensi',
+        multi: false,
         options: [
           { value: 'yes', label: 'Wajib Presensi' },
           { value: 'no', label: 'Tidak Aktif' },
@@ -250,14 +303,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     filterFn: (sch, searchLower, appliedFilters) => {
       const asm = db.assessments.find((a) => a.id === sch.assessment_id);
       if (
-        appliedFilters.scheduling_mode &&
-        sch.scheduling_mode !== appliedFilters.scheduling_mode
+        !matchesMultiFilter(appliedFilters.scheduling_mode, sch.scheduling_mode)
       ) {
         return false;
       }
       if (
-        appliedFilters.assessment_group_id &&
-        asm?.assessment_group_id !== appliedFilters.assessment_group_id
+        !matchesMultiFilter(
+          appliedFilters.assessment_group_id,
+          asm?.assessment_group_id
+        )
       ) {
         return false;
       }
@@ -291,6 +345,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         asm?.name || sch.assessment_id,
         sch.period_label,
         sch.stage_label || '',
+        sch.tracking_month_number ? `Bulan ke-${sch.tracking_month_number}` : '',
         sch.detail,
         sch.scheduling_mode,
         targetEmp?.name || '',
@@ -322,14 +377,119 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     });
   }, [db.employee_refresh_programs, currentUser, visibleStoreIds]);
 
-  if (!currentUser) return null;
+  const showRefreshMonitoringTab =
+    currentUser?.role === 'Admin' ||
+    currentUser?.role === 'SuperAdmin' ||
+    scopedRefreshPrograms.length > 0;
 
-  const canCreateSchedule =
-    currentUser.role === 'SuperAdmin' || currentUser.role === 'SuperUser';
+  const effectiveSubTab: SubTab =
+    currentUser?.role === 'User'
+      ? 'refresh-monitoring'
+      : !showRefreshMonitoringTab && subTab === 'refresh-monitoring'
+      ? 'schedules'
+      : subTab;
+
+  useEffect(() => {
+    if (isTasksMode) return;
+    if (
+      currentUser?.role !== 'User' &&
+      !showRefreshMonitoringTab &&
+      subTab === 'refresh-monitoring'
+    ) {
+      setSubTab('schedules');
+    }
+  }, [currentUser?.role, isTasksMode, showRefreshMonitoringTab, subTab]);
 
   const activeAssessmentObj = db.assessments.find(
     (a) => a.id === (selectedAssessmentId || availableAssessments[0]?.id)
   );
+
+  const applyTrackRecordPeriod = (nextQ: 1 | 2 | 3 | 4, nextY: number) => {
+    setTrackRecordQuarter(nextQ);
+    setTrackRecordYear(nextY);
+    setQuarterNum(nextQ);
+    setYearNum(nextY);
+    setPeriodLabel(`TW${nextQ} ${nextY}`);
+  };
+
+  const quarterlyResolutionPreview = useMemo(() => {
+    if (
+      !createOpen ||
+      activeAssessmentObj?.scheduling_mode !== 'Penilai Random sesuai Komposisi' ||
+      !useQuarterlyResolution
+    ) {
+      return null;
+    }
+
+    const safeYear =
+      Number.isFinite(trackRecordYear) && trackRecordYear >= 2000 && trackRecordYear <= 2100
+        ? trackRecordYear
+        : new Date().getFullYear();
+
+    const resolutionMap = buildQuarterlyResolutionMap(
+      db.employees,
+      db.employee_role_tracks,
+      safeYear,
+      trackRecordQuarter
+    );
+    const windows = getQuarterMonthWindows(safeYear, trackRecordQuarter);
+    const cleanTargetStatus = targetStatus.trim().toLowerCase();
+
+    const matchedTargets = db.employees.filter((em) => {
+      if (!isEmployeeAssessable(em)) return false;
+      const res = resolutionMap.get(em.nip);
+      if (!res) return false;
+      if (res.targetStoreId !== targetStoreId) return false;
+      if (res.targetPositionId !== targetPositionId) return false;
+      return res.targetStatus.toLowerCase() === cleanTargetStatus;
+    });
+
+    const shiftedAssessors = db.employees
+      .filter((em) => {
+        if (!isEmployeeCanAssess(em)) return false;
+        const res = resolutionMap.get(em.nip);
+        if (!res || !res.differsFromTarget) return false;
+        if (
+          !activeAssessmentObj.allow_cross_placement_assessor &&
+          res.targetStoreId !== targetStoreId
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((em) => ({
+        emp: em,
+        res: resolutionMap.get(em.nip)!,
+      }));
+
+    return {
+      quarter: trackRecordQuarter,
+      year: safeYear,
+      monthRangeLabel: `${windows[0]?.monthLabel}–${windows[2]?.monthLabel} ${safeYear}`,
+      lastMonthLabel: `${windows[2]?.monthLabel} ${safeYear}`,
+      matchedTargets: matchedTargets.map((em) => ({
+        emp: em,
+        res: resolutionMap.get(em.nip)!,
+      })),
+      shiftedAssessors,
+    };
+  }, [
+    createOpen,
+    activeAssessmentObj,
+    useQuarterlyResolution,
+    db.employees,
+    db.employee_role_tracks,
+    trackRecordYear,
+    trackRecordQuarter,
+    targetStatus,
+    targetStoreId,
+    targetPositionId,
+  ]);
+
+  if (!currentUser) return null;
+
+  const canCreateSchedule =
+    currentUser.role === 'SuperAdmin' || currentUser.role === 'SuperUser';
 
   const detectDefaultTargetContext = (
     emp?: Employee,
@@ -369,29 +529,38 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       (p) => p.id === selectedTargetEmpObj.parallel_position_id
     );
     return (
-      <div className="rounded-lg border border-orange-200 bg-orange-50/50 p-3 space-y-1.5">
-        <label className="block text-xs font-semibold text-slate-800">
+      <div className="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50/50 dark:bg-orange-950/35 p-3 space-y-1.5">
+        <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
           Konteks Penilaian Target (Karyawan dengan Peran Paralel)
         </label>
-        <select
+        <SearchableSelect
           value={targetRoleContext}
-          onChange={(e) =>
-            setTargetRoleContext(e.target.value as 'official' | 'parallel')
+          onChange={(val) =>
+            setTargetRoleContext(val as 'official' | 'parallel')
           }
-          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
-        >
-          <option value="official">
-            Peran Resmi: {selectedTargetEmpObj.employment_status} ·{' '}
-            {officialPos ? formatPositionLabel(officialPos) : selectedTargetEmpObj.position_id}
-          </option>
-          <option value="parallel">
-            Peran Paralel: {selectedTargetEmpObj.parallel_role_type} ·{' '}
-            {parallelPos
-              ? formatPositionLabel(parallelPos)
-              : selectedTargetEmpObj.parallel_position_id}
-          </option>
-        </select>
-        <p className="text-[11px] text-slate-600">
+          searchable={false}
+          compact
+          ariaLabel="Konteks Penilaian Target"
+          options={[
+            {
+              value: 'official',
+              label: `Peran Resmi: ${selectedTargetEmpObj.employment_status} · ${
+                officialPos
+                  ? formatPositionLabel(officialPos)
+                  : selectedTargetEmpObj.position_id
+              }`,
+            },
+            {
+              value: 'parallel',
+              label: `Peran Paralel: ${selectedTargetEmpObj.parallel_role_type} · ${
+                parallelPos
+                  ? formatPositionLabel(parallelPos)
+                  : selectedTargetEmpObj.parallel_position_id
+              }`,
+            },
+          ]}
+        />
+        <p className="text-[11px] text-slate-600 dark:text-slate-400">
           Menentukan butir soal posisi, pencocokan Standar Penilaian, serta tampilan konteks di Dashboard &amp; Grup Asesment.
         </p>
       </div>
@@ -410,20 +579,42 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     }
     setSelectedAssessmentId(firstAsm.id);
     setStageLabel(firstAsm.stage_options?.[0] || '');
+    setTrackingMonthNumber(firstAsm.track_month_sequence ? '1' : '');
+    const initialUseQuarterly =
+      firstAsm.scheduling_mode === 'Penilai Random sesuai Komposisi' &&
+      Boolean(firstAsm.use_quarterly_role_resolution);
+    setUseQuarterlyResolution(initialUseQuarterly);
+    if (initialUseQuarterly) {
+      const defQ = (firstAsm.quarterly_resolution_quarter ||
+        getCurrentCalendarQuarter()) as 1 | 2 | 3 | 4;
+      const defY = firstAsm.quarterly_resolution_year || new Date().getFullYear();
+      applyTrackRecordPeriod(defQ, defY);
+    } else {
+      setTrackRecordQuarter(
+        (firstAsm.quarterly_resolution_quarter || quarterNum) as 1 | 2 | 3 | 4
+      );
+      setTrackRecordYear(firstAsm.quarterly_resolution_year || yearNum);
+    }
     const defaultStore = visibleStoreIds ? visibleStoreIds[0] : db.stores[0]?.id || '';
     setTargetStoreId(defaultStore);
     setMassAssessorStoreId(defaultStore);
+    const targetFilterFn =
+      firstAsm.scheduling_mode === 'Self Asesment'
+        ? isEmployeeSelfAssessable
+        : isEmployeeAssessable;
     const firstUser =
       db.employees.find(
         (e) =>
-          e.is_active &&
+          targetFilterFn(e) &&
           e.role === 'User' &&
-          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
+          (!visibleStoreIds ||
+            visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(e)))
       ) ||
       db.employees.find(
         (e) =>
-          e.is_active &&
-          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
+          targetFilterFn(e) &&
+          (!visibleStoreIds ||
+            visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(e)))
       );
     setTargetEmployeeNip(firstUser?.nip || '');
     setTargetRoleContext(detectDefaultTargetContext(firstUser, firstAsm));
@@ -449,9 +640,34 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       ? stageLabel.trim() || activeAssessmentObj.stage_options![0]
       : undefined;
 
+    const hasTrackMonth = Boolean(activeAssessmentObj.track_month_sequence);
+    const maxTrackMonths = Math.max(
+      1,
+      Math.min(24, Number(activeAssessmentObj.max_tracking_months || 3))
+    );
+    const parsedTrackMonth = Number(trackingMonthNumber);
+    if (
+      hasTrackMonth &&
+      (!trackingMonthNumber.trim() ||
+        !Number.isInteger(parsedTrackMonth) ||
+        parsedTrackMonth < 1 ||
+        parsedTrackMonth > maxTrackMonths)
+    ) {
+      showToast(
+        'Bulan ke-n Wajib Dipilih',
+        `Pilih Bulan ke-n (Bulan ke-1 s.d. Bulan ke-${maxTrackMonths}) sebelum membuat jadwal.`,
+        'error'
+      );
+      return;
+    }
+    const resolvedTrackingMonthNumber = hasTrackMonth
+      ? parsedTrackMonth
+      : undefined;
+
     let resolvedSelfSingleNip: string | undefined;
     let resolvedSingleTargetStatus: EmploymentStatus | undefined;
     let resolvedSingleTargetPosId: string | undefined;
+    let resolvedSingleTargetStoreId: string | undefined;
 
     const resolveSingleContext = (emp: Employee) => {
       if (targetRoleContext === 'parallel' && hasActiveParallelRole(emp)) {
@@ -471,24 +687,31 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         emp: Employee;
         positionId: string;
         status: EmploymentStatus;
+        effectiveStoreId: string;
       }[] = [];
 
       if (selfTargetMode === 'individual') {
         const emp = db.employees.find(
           (em) =>
-            em.is_active &&
+            isEmployeeSelfAssessable(em) &&
             em.nip === targetEmployeeNip &&
-            (!visibleStoreIds || visibleStoreIds.includes(em.store_id))
+            (!visibleStoreIds ||
+              visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(em)))
         );
         if (emp) {
           const ctx = resolveSingleContext(emp);
-          selfMatchedEntries.push({ emp, ...ctx });
+          selfMatchedEntries.push({
+            emp,
+            ...ctx,
+            effectiveStoreId: getEmployeeEffectiveAssessmentStoreId(emp),
+          });
         }
       } else {
         for (const em of db.employees) {
-          if (!em.is_active) continue;
-          if (visibleStoreIds && !visibleStoreIds.includes(em.store_id)) continue;
-          if (selfStoreFilter !== 'ALL' && em.store_id !== selfStoreFilter) continue;
+          if (!isEmployeeSelfAssessable(em)) continue;
+          const effStoreId = getEmployeeEffectiveAssessmentStoreId(em);
+          if (visibleStoreIds && !visibleStoreIds.includes(effStoreId)) continue;
+          if (selfStoreFilter !== 'ALL' && effStoreId !== selfStoreFilter) continue;
           const matchedPair = matchEmployeeRolePair(
             em,
             selfStatusFilter === 'ALL' ? undefined : selfStatusFilter,
@@ -499,6 +722,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               emp: em,
               positionId: matchedPair.position_id,
               status: matchedPair.status,
+              effectiveStoreId: effStoreId,
             });
           }
         }
@@ -507,7 +731,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       if (selfMatchedEntries.length === 0) {
         showToast(
           'Peserta Tidak Ditemukan',
-          'Pilih minimal 1 karyawan aktif untuk menerima tugas Self Asesment.',
+          'Pilih minimal 1 karyawan aktif dengan izin Bisa Dinilai & Bisa Menilai aktif untuk Self Asesment.',
           'warning'
         );
         return;
@@ -517,6 +741,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         resolvedSelfSingleNip = selfMatchedEntries[0].emp.nip;
         resolvedSingleTargetStatus = selfMatchedEntries[0].status;
         resolvedSingleTargetPosId = selfMatchedEntries[0].positionId;
+        resolvedSingleTargetStoreId = selfMatchedEntries[0].effectiveStoreId;
       }
 
       for (const item of selfMatchedEntries) {
@@ -534,21 +759,21 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           status: 'pending',
           answers: [],
           target_position_id_snapshot: item.positionId,
-          target_store_id_snapshot: item.emp.store_id,
+          target_store_id_snapshot: item.effectiveStoreId,
           target_employment_status_snapshot: item.status,
         });
       }
     } else if (mode === 'Penilai Spesifik') {
       const targetEmp = db.employees.find(
-        (em) => em.nip === targetEmployeeNip && em.is_active
+        (em) => em.nip === targetEmployeeNip && isEmployeeAssessable(em)
       );
       const activeAssessorNips = selectedAssessorNips.filter((nip) =>
-        db.employees.some((em) => em.nip === nip && em.is_active)
+        db.employees.some((em) => em.nip === nip && isEmployeeCanAssess(em))
       );
       if (!targetEmp || activeAssessorNips.length === 0) {
         showToast(
           'Lengkapi Data',
-          'Pilih karyawan aktif yang dinilai dan minimal 1 penilai aktif.',
+          'Pilih karyawan yang berizin Bisa Dinilai dan minimal 1 penilai yang berizin Bisa Menilai.',
           'error'
         );
         return;
@@ -562,8 +787,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         return;
       }
       const ctx = resolveSingleContext(targetEmp);
+      const effectiveTargetStoreId = getEmployeeEffectiveAssessmentStoreId(targetEmp);
       resolvedSingleTargetStatus = ctx.status;
       resolvedSingleTargetPosId = ctx.positionId;
+      resolvedSingleTargetStoreId = effectiveTargetStoreId;
 
       for (const assessorNip of activeAssessorNips) {
         generatedAssignments.push({
@@ -580,7 +807,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           status: 'pending',
           answers: [],
           target_position_id_snapshot: ctx.positionId,
-          target_store_id_snapshot: targetEmp.store_id,
+          target_store_id_snapshot: effectiveTargetStoreId,
           target_employment_status_snapshot: ctx.status,
         });
       }
@@ -593,65 +820,168 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         );
         return;
       }
-      const targets = db.employees.filter((em) => {
-        if (!em.is_active || em.store_id !== targetStoreId) return false;
-        return Boolean(matchEmployeeRolePair(em, targetStatus, targetPositionId));
-      });
-      if (targets.length === 0) {
-        showToast(
-          'Target Tidak Ditemukan',
-          'Tidak ada karyawan aktif yang sesuai dengan tipe, toko, dan jabatan target.',
-          'warning'
+
+      if (useQuarterlyResolution) {
+        if (
+          !Number.isFinite(trackRecordYear) ||
+          trackRecordYear < 2000 ||
+          trackRecordYear > 2100
+        ) {
+          showToast(
+            'Tahun Track Record Tidak Valid',
+            'Masukkan Tahun Acuan Triwulan antara 2000 hingga 2100.',
+            'error'
+          );
+          return;
+        }
+
+        const resolutionMap = buildQuarterlyResolutionMap(
+          db.employees,
+          db.employee_role_tracks,
+          trackRecordYear,
+          trackRecordQuarter
         );
-        return;
-      }
-      for (const targetEmp of targets) {
-        const picked = pickRandomAssessors(
-          targetEmp,
-          { target_store_id: targetStoreId, target_position_id: targetPositionId },
-          activeAssessmentObj,
-          db,
-          targetPositionId
-        );
-        for (const assessor of picked) {
-          generatedAssignments.push({
-            id: newUuid(),
-            scheduled_assessment_id: newScheduleId,
-            assessment_id: activeAssessmentObj.id,
-            target_employee_nip: targetEmp.nip,
-            assessor_nip: assessor.nip,
-            assigned_question_ids: resolveAssignedQuestions(
-              activeAssessmentObj,
-              targetPositionId,
-              db.questions
-            ),
-            status: 'pending',
-            answers: [],
-            target_position_id_snapshot: targetPositionId,
-            target_store_id_snapshot: targetEmp.store_id,
-            target_employment_status_snapshot: targetStatus,
+        const cleanTargetStatus = targetStatus.trim().toLowerCase();
+        const targets = db.employees.filter((em) => {
+          if (!isEmployeeAssessable(em)) return false;
+          const res = resolutionMap.get(em.nip);
+          if (!res) return false;
+          if (res.targetStoreId !== targetStoreId) return false;
+          if (res.targetPositionId !== targetPositionId) return false;
+          return res.targetStatus.toLowerCase() === cleanTargetStatus;
+        });
+
+        if (targets.length === 0) {
+          showToast(
+            'Target Tidak Ditemukan',
+            `Tidak ada karyawan aktif berizin Bisa Dinilai pada posisi akhir TW${trackRecordQuarter} ${trackRecordYear} (${getQuarterMonthsSummary(trackRecordQuarter)}) yang sesuai dengan tipe, toko, dan jabatan target.`,
+            'warning'
+          );
+          return;
+        }
+
+        const assessorIdentityMap = new Map<string, QuarterlyAssessorIdentity>();
+        for (const [nip, res] of resolutionMap.entries()) {
+          assessorIdentityMap.set(nip, {
+            status: res.assessorStatus,
+            position_id: res.assessorPositionId,
+            store_id: res.targetStoreId,
           });
+        }
+
+        const scheduleBalance = createAssessorBalanceState();
+        for (const targetEmp of targets) {
+          const targetRes = resolutionMap.get(targetEmp.nip)!;
+          const picked = pickRandomAssessors(
+            targetEmp,
+            {
+              target_store_id: targetStoreId,
+              target_position_id: targetPositionId,
+            },
+            activeAssessmentObj,
+            db,
+            targetPositionId,
+            assessorIdentityMap,
+            scheduleBalance
+          );
+          for (const assessor of picked) {
+            const assessorRes = resolutionMap.get(assessor.nip);
+            generatedAssignments.push({
+              id: newUuid(),
+              scheduled_assessment_id: newScheduleId,
+              assessment_id: activeAssessmentObj.id,
+              target_employee_nip: targetEmp.nip,
+              assessor_nip: assessor.nip,
+              assigned_question_ids: resolveAssignedQuestions(
+                activeAssessmentObj,
+                targetRes.targetPositionId,
+                db.questions
+              ),
+              status: 'pending',
+              answers: [],
+              target_position_id_snapshot: targetRes.targetPositionId,
+              target_store_id_snapshot: targetRes.targetStoreId,
+              target_employment_status_snapshot: targetRes.targetStatus,
+              assessor_position_id_snapshot:
+                assessorRes?.assessorPositionId || assessor.position_id,
+              assessor_employment_status_snapshot:
+                assessorRes?.assessorStatus || assessor.employment_status,
+              assessor_source_category:
+                assessorRes?.assessorSourceCategory || 'Utama',
+            });
+          }
+        }
+      } else {
+        const targets = db.employees.filter((em) => {
+          if (
+            !isEmployeeAssessable(em) ||
+            getEmployeeEffectiveAssessmentStoreId(em) !== targetStoreId
+          ) {
+            return false;
+          }
+          return Boolean(matchEmployeeRolePair(em, targetStatus, targetPositionId));
+        });
+        if (targets.length === 0) {
+          showToast(
+            'Target Tidak Ditemukan',
+            'Tidak ada karyawan aktif berizin Bisa Dinilai yang sesuai dengan tipe, toko, dan jabatan target.',
+            'warning'
+          );
+          return;
+        }
+        const scheduleBalance = createAssessorBalanceState();
+        for (const targetEmp of targets) {
+          const picked = pickRandomAssessors(
+            targetEmp,
+            { target_store_id: targetStoreId, target_position_id: targetPositionId },
+            activeAssessmentObj,
+            db,
+            targetPositionId,
+            undefined,
+            scheduleBalance
+          );
+          for (const assessor of picked) {
+            generatedAssignments.push({
+              id: newUuid(),
+              scheduled_assessment_id: newScheduleId,
+              assessment_id: activeAssessmentObj.id,
+              target_employee_nip: targetEmp.nip,
+              assessor_nip: assessor.nip,
+              assigned_question_ids: resolveAssignedQuestions(
+                activeAssessmentObj,
+                targetPositionId,
+                db.questions
+              ),
+              status: 'pending',
+              answers: [],
+              target_position_id_snapshot: targetPositionId,
+              target_store_id_snapshot: targetStoreId,
+              target_employment_status_snapshot: targetStatus,
+            });
+          }
         }
       }
     } else if (mode === 'Penilai Massal per Penempatan') {
       const targetEmp = db.employees.find(
-        (em) => em.nip === targetEmployeeNip && em.is_active
+        (em) => em.nip === targetEmployeeNip && isEmployeeAssessable(em)
       );
       if (!targetEmp || !massAssessorStoreId) {
         showToast(
           'Lengkapi Data',
-          'Pilih karyawan aktif yang dinilai dan lokasi penilai massal.',
+          'Pilih karyawan berizin Bisa Dinilai dan lokasi penilai massal.',
           'error'
         );
         return;
       }
       const ctx = resolveSingleContext(targetEmp);
+      const effectiveTargetStoreId = getEmployeeEffectiveAssessmentStoreId(targetEmp);
       resolvedSingleTargetStatus = ctx.status;
       resolvedSingleTargetPosId = ctx.positionId;
+      resolvedSingleTargetStoreId = effectiveTargetStoreId;
       const massAssessors = db.employees.filter(
         (em) =>
-          em.is_active &&
-          em.store_id === massAssessorStoreId &&
+          isEmployeeCanAssess(em) &&
+          getEmployeeEffectiveAssessmentStoreId(em) === massAssessorStoreId &&
           em.nip !== targetEmployeeNip
       );
       for (const assessor of massAssessors) {
@@ -669,18 +999,28 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           status: 'pending',
           answers: [],
           target_position_id_snapshot: ctx.positionId,
-          target_store_id_snapshot: targetEmp.store_id,
+          target_store_id_snapshot: effectiveTargetStoreId,
           target_employment_status_snapshot: ctx.status,
         });
       }
     }
 
+    const isQuarterlyMode =
+      mode === 'Penilai Random sesuai Komposisi' && useQuarterlyResolution;
+    const effectiveYear = isQuarterlyMode ? trackRecordYear : yearNum;
+    const effectiveQuarter = isQuarterlyMode ? trackRecordQuarter : quarterNum;
+    const effectivePeriodLabel =
+      isQuarterlyMode && !periodLabel.trim()
+        ? `TW${trackRecordQuarter} ${trackRecordYear}`
+        : periodLabel.trim();
+
     const newSchedule: ScheduledAssessment = {
       id: newScheduleId,
       assessment_id: activeAssessmentObj.id,
-      period_label: periodLabel,
-      year: yearNum,
-      quarter: quarterNum,
+      period_label: effectivePeriodLabel,
+      year: effectiveYear,
+      quarter: effectiveQuarter,
+      month: undefined,
       scheduling_mode: mode,
       target_employee_nip:
         mode === 'Penilai Spesifik' || mode === 'Penilai Massal per Penempatan'
@@ -705,11 +1045,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       target_store_id:
         mode === 'Penilai Random sesuai Komposisi'
           ? targetStoreId
-          : mode === 'Self Asesment' &&
-              selfTargetMode === 'bulk' &&
-              selfStoreFilter !== 'ALL'
-            ? selfStoreFilter
-            : undefined,
+          : mode === 'Penilai Spesifik' || mode === 'Penilai Massal per Penempatan'
+            ? resolvedSingleTargetStoreId
+            : mode === 'Self Asesment' && selfTargetMode === 'individual'
+              ? resolvedSingleTargetStoreId
+              : mode === 'Self Asesment' &&
+                  selfTargetMode === 'bulk' &&
+                  selfStoreFilter !== 'ALL'
+                ? selfStoreFilter
+                : undefined,
       target_position_id:
         mode === 'Penilai Random sesuai Komposisi'
           ? targetPositionId
@@ -726,12 +1070,17 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         mode === 'Penilai Random sesuai Komposisi' || mode === 'Self Asesment'
           ? includePresence
           : false,
+      use_quarterly_role_resolution:
+        mode === 'Penilai Random sesuai Komposisi' ? useQuarterlyResolution : undefined,
+      track_record_quarter: isQuarterlyMode ? trackRecordQuarter : undefined,
+      track_record_year: isQuarterlyMode ? trackRecordYear : undefined,
       mass_assessor_store_id:
         mode === 'Penilai Massal per Penempatan' ? massAssessorStoreId : undefined,
       start_date: startDate,
       end_date: endDate,
       detail,
       stage_label: resolvedStageLabel,
+      tracking_month_number: resolvedTrackingMonthNumber,
       created_by_nip: currentUser.nip,
       created_at: new Date().toISOString(),
     };
@@ -855,6 +1204,49 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     setAnswersMap(initialMap);
     setActiveAssignment(asg);
   };
+
+  useEffect(() => {
+    if (!pendingNavTarget) return;
+    if (isTasksMode && pendingNavTarget.menu === 'my-assessments') {
+      if (pendingNavTarget.searchQuery) {
+        schedulesTable.setSearch(pendingNavTarget.searchQuery);
+      }
+      if (pendingNavTarget.entityId) {
+        const asg = db.assessment_assignments.find(
+          (a) =>
+            a.id === pendingNavTarget.entityId &&
+            a.assessor_nip === currentUser?.nip
+        );
+        if (asg) {
+          handleOpenAssignment(asg);
+        }
+      }
+      clearPendingNavTarget(pendingNavTarget.nonce);
+      return;
+    }
+    if (!isTasksMode && pendingNavTarget.menu === 'scheduled-assessments') {
+      setSubTab('schedules');
+      if (pendingNavTarget.searchQuery) {
+        schedulesTable.setSearch(pendingNavTarget.searchQuery);
+      }
+      if (pendingNavTarget.entityId) {
+        const exists = db.scheduled_assessments.some(
+          (s) => s.id === pendingNavTarget.entityId
+        );
+        if (exists) {
+          setMatrixScheduleId(pendingNavTarget.entityId);
+        }
+      }
+      clearPendingNavTarget(pendingNavTarget.nonce);
+    }
+  }, [
+    pendingNavTarget,
+    clearPendingNavTarget,
+    isTasksMode,
+    currentUser?.nip,
+    db.assessment_assignments,
+    db.scheduled_assessments,
+  ]);
 
   const handleSubmitAssignment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1038,8 +1430,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     const targetEmp = db.employees.find(
       (em) => em.nip === targetAsg.target_employee_nip
     );
-    if (!newAssessor || !newAssessor.is_active) {
-      showToast('Validasi', 'Penilai pengganti harus karyawan aktif.', 'error');
+    if (!newAssessor || !isEmployeeCanAssess(newAssessor)) {
+      showToast(
+        'Validasi',
+        'Penilai pengganti harus karyawan aktif dengan izin Bisa Menilai aktif.',
+        'error'
+      );
       return;
     }
     if (newAssessor.nip === targetAsg.target_employee_nip) {
@@ -1068,27 +1464,48 @@ export const ScheduledAssessmentsPage: React.FC = () => {
     const wasCompleted = targetAsg.status === 'completed';
 
     mutateDb(
-      (prev) => ({
-        ...prev,
-        assessment_assignments: prev.assessment_assignments.map((a) =>
-          a.id === targetAsg.id
-            ? {
-                ...a,
-                assessor_nip: newAssessor.nip,
-                status: 'pending',
-                submitted_at: undefined,
-                answers: [],
-                target_position_id_snapshot:
-                  a.target_position_id_snapshot || targetEmp?.position_id || '',
-                target_store_id_snapshot:
-                  a.target_store_id_snapshot || targetEmp?.store_id || '',
-                target_employment_status_snapshot:
-                  a.target_employment_status_snapshot ||
-                  targetEmp?.employment_status ||
-                  '',
-              }
-            : a
-        ),
+      (prev) => {
+        const assessorSnapshot = schedule?.use_quarterly_role_resolution
+          ? resolveEmployeeQuarterlyRoles(
+              newAssessor,
+              prev.employee_role_tracks,
+              schedule.track_record_year || schedule.year,
+              ((schedule.track_record_quarter || schedule.quarter || 1) as
+                | 1
+                | 2
+                | 3
+                | 4)
+            )
+          : null;
+
+        return {
+          ...prev,
+          assessment_assignments: prev.assessment_assignments.map((a) =>
+            a.id === targetAsg.id
+              ? {
+                  ...a,
+                  assessor_nip: newAssessor.nip,
+                  status: 'pending',
+                  submitted_at: undefined,
+                  answers: [],
+                  target_position_id_snapshot:
+                    a.target_position_id_snapshot || targetEmp?.position_id || '',
+                  target_store_id_snapshot:
+                    a.target_store_id_snapshot || targetEmp?.store_id || '',
+                  target_employment_status_snapshot:
+                    a.target_employment_status_snapshot ||
+                    targetEmp?.employment_status ||
+                    '',
+                  assessor_position_id_snapshot:
+                    assessorSnapshot?.assessorPositionId || newAssessor.position_id,
+                  assessor_employment_status_snapshot:
+                    assessorSnapshot?.assessorStatus ||
+                    newAssessor.employment_status,
+                  assessor_source_category:
+                    assessorSnapshot?.assessorSourceCategory || 'Utama',
+                }
+              : a
+          ),
         scheduled_assessments: prev.scheduled_assessments.map((s) => {
           if (s.id !== targetAsg.scheduled_assessment_id || !s.assessor_nips) {
             return s;
@@ -1100,7 +1517,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             ),
           };
         }),
-      }),
+        };
+      },
       {
         module_name: 'Penilaian Terjadwal',
         action_type: 'GANTI_PENILAI',
@@ -1195,76 +1613,80 @@ export const ScheduledAssessmentsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Penilaian Terjadwal & Tugas"
-        subtitle="Kelola jadwal evaluasi, kerjakan kuesioner penilaian, isi presensi toko, serta pantau progres bulanan program Refresh."
-        actions={
-          <>
+      {isTasksMode ? (
+        <PageHeader
+          title="Penilaian"
+          subtitle="Daftar tugas kuesioner penilaian yang harus Anda kerjakan serta riwayat pengisian Anda."
+        />
+      ) : (
+        <>
+          <PageHeader
+            title="Penilaian Terjadwal"
+            subtitle="Kelola jadwal evaluasi, isi presensi toko, serta pantau progres bulanan program Refresh."
+            actions={
+              <>
+                {currentUser.role !== 'User' && (
+                  <button
+                    type="button"
+                    onClick={() => exportSchedulesToExcel(scopedSchedules, db)}
+                    aria-label="Export Excel"
+                    title="Export Excel"
+                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="hidden sm:inline">Export Excel</span>
+                  </button>
+                )}
+                {canCreateSchedule && (
+                  <button
+                    type="button"
+                    onClick={openCreateModal}
+                    aria-label="Buat Penilaian Terjadwal"
+                    title="Buat Penilaian Terjadwal"
+                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+                  >
+                    <CalendarPlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    <span className="hidden sm:inline">Buat Penilaian Terjadwal</span>
+                  </button>
+                )}
+              </>
+            }
+          />
+
+          {/* Sub-Tabs */}
+          <div className="flex flex-wrap md:flex-nowrap items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 w-full">
             {currentUser.role !== 'User' && (
               <button
                 type="button"
-                onClick={() => exportSchedulesToExcel(scopedSchedules, db)}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                onClick={() => setSubTab('schedules')}
+                className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  effectiveSubTab === 'schedules'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
               >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-                Export Excel
+                Daftar Jadwal Penilaian
               </button>
             )}
-            {canCreateSchedule && (
+            {showRefreshMonitoringTab && (
               <button
                 type="button"
-                onClick={openCreateModal}
-                className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+                onClick={() => setSubTab('refresh-monitoring')}
+                className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  effectiveSubTab === 'refresh-monitoring'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
               >
-                <CalendarPlus className="h-3.5 w-3.5" />
-                Buat Penilaian Terjadwal
+                Monitoring Refresh Bulanan
               </button>
             )}
-          </>
-        }
-      />
-
-      {/* Sub-Tabs */}
-      <div className="flex flex-wrap md:flex-nowrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 w-full">
-        {currentUser.role !== 'User' && (
-          <button
-            type="button"
-            onClick={() => setSubTab('schedules')}
-            className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              subTab === 'schedules'
-                ? 'bg-orange-600 text-white'
-                : 'text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            Daftar Jadwal Penilaian ({scopedSchedules.length})
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setSubTab('my-tasks')}
-          className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-            subTab === 'my-tasks'
-              ? 'bg-orange-600 text-white'
-              : 'text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          Tugas Penilaian Saya ({myAssignments.filter((a) => a.status === 'pending').length} Pending)
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('refresh-monitoring')}
-          className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-            subTab === 'refresh-monitoring'
-              ? 'bg-orange-600 text-white'
-              : 'text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          Monitoring Refresh Bulanan ({scopedRefreshPrograms.length})
-        </button>
-      </div>
+          </div>
+        </>
+      )}
 
       {/* SUB-TAB 1: DAFTAR JADWAL */}
-      {subTab === 'schedules' && currentUser.role !== 'User' && (
+      {!isTasksMode && effectiveSubTab === 'schedules' && currentUser.role !== 'User' && (
         <Card className="overflow-hidden">
           {scopedSchedules.length === 0 ? (
             <div className="p-6">
@@ -1289,7 +1711,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               />
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1080px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[230px] px-4 py-3 font-semibold">
                         Instrumen &amp; Periode
@@ -1312,7 +1734,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {schedulesTable.totalItems === 0 ? (
                       <EmptyTableRow colSpan={7} onReset={schedulesTable.resetAll} />
                     ) : (
@@ -1341,24 +1763,34 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           <tr
                             key={sch.id}
                             onClick={openMatrix}
-                            className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                            className="hover:bg-slate-50/80 dark:hover:bg-slate-800/80 cursor-pointer transition-colors"
                           >
                             <td className="px-4 py-3">
-                              <p className="font-semibold text-slate-900">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100">
                                 {asm?.name || sch.assessment_id}
                                 {sch.stage_label ? (
-                                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-orange-700">
+                                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-400">
                                     · {sch.stage_label}
                                   </span>
                                 ) : null}
+                                {sch.tracking_month_number ? (
+                                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                                    · Bulan ke-{sch.tracking_month_number}
+                                  </span>
+                                ) : null}
                               </p>
-                              <p className="text-[11px] text-slate-500">
-                                Periode {sch.period_label} · {sch.detail || 'Tanpa catatan'}
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Periode {sch.period_label}
+                                {sch.use_quarterly_role_resolution
+                                  ? ` · Track Record TW${sch.track_record_quarter || sch.quarter} (${getQuarterMonthsSummary(((sch.track_record_quarter || sch.quarter || 1) as 1 | 2 | 3 | 4))} ${sch.track_record_year || sch.year})`
+                                  : ''}
+                                {' · '}
+                                {sch.detail || 'Tanpa catatan'}
                               </p>
                             </td>
-                            <td className="px-4 py-3 text-slate-700">{sch.scheduling_mode}</td>
+                            <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{sch.scheduling_mode}</td>
                             <td className="px-4 py-3">
-                              <p className="font-medium text-slate-800">
+                              <p className="font-medium text-slate-800 dark:text-slate-200">
                                 {targetEmp
                                   ? `${targetEmp.name} (NIP ${targetEmp.nip})`
                                   : sch.scheduling_mode === 'Self Asesment'
@@ -1375,7 +1807,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                         return pos ? formatPositionLabel(pos) : '-';
                                       })()}`}
                               </p>
-                              <p className="text-[11px] text-slate-500">
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {store
                                   ? formatStoreLabel(store)
                                   : targetEmp
@@ -1388,10 +1820,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                       : '-'}
                               </p>
                             </td>
-                            <td className="px-4 py-3 font-mono text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
+                            <td className="px-4 py-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
                               {sch.start_date} s.d. {sch.end_date}
                             </td>
-                            <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900">
+                            <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                               {done}/{tasks.length}
                             </td>
                             <td
@@ -1410,15 +1842,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                       setUnexcusedAbsence(0);
                                       setPresenceModalSchedule(sch);
                                     }}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-[11px] font-semibold text-orange-700 hover:bg-orange-100 cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer"
                                   >
                                     Input Presensi
                                   </button>
                                 ) : (
-                                  <span className="text-[11px] text-slate-500">Wajib SuperUser</span>
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Wajib SuperUser</span>
                                 )
                               ) : (
-                                <span className="text-[11px] text-slate-400">Tidak aktif</span>
+                                <span className="text-[11px] text-slate-400 dark:text-slate-500">Tidak aktif</span>
                               )}
                             </td>
                             <td
@@ -1429,9 +1861,9 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={openMatrix}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer transition-colors"
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer transition-colors"
                                 >
-                                  <Users className="h-3.5 w-3.5 text-orange-600" />
+                                  <Users className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                                   Rekap Penilai
                                 </button>
                                 {currentUser.role === 'SuperAdmin' && (
@@ -1439,7 +1871,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                     type="button"
                                     onClick={() => setDeleteScheduleTarget(sch)}
                                     title="Hapus jadwal penilaian"
-                                    className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-400 dark:text-slate-500 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -1465,8 +1897,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         </Card>
       )}
 
-      {/* SUB-TAB 2: TUGAS PENILAIAN SAYA */}
-      {subTab === 'my-tasks' && (
+      {/* TUGAS PENILAIAN SAYA (Menu Penilaian) */}
+      {isTasksMode && (
         <div className="space-y-4">
           {myAssignments.length === 0 ? (
             <EmptyState
@@ -1493,16 +1925,19 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <p className="text-xs font-medium text-slate-500">
+                          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                             {asm?.name} · {sch?.period_label}
                             {sch?.stage_label ? ` · ${sch.stage_label}` : ''}
+                            {sch?.tracking_month_number
+                              ? ` · Bulan ke-${sch.tracking_month_number}`
+                              : ''}
                           </p>
-                          <h3 className="mt-1 text-base font-bold text-slate-900">
+                          <h3 className="mt-1 text-base font-bold text-slate-900 dark:text-slate-100">
                             {asg.assessor_nip === asg.target_employee_nip
                               ? `Self Asesment: ${target?.name || asg.target_employee_nip}`
                               : `Menilai: ${target?.name || asg.target_employee_nip}`}
                           </h3>
-                          <p className="text-xs text-slate-500">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             NIP {target?.nip} · {formatPositionLabel(targetPos)} · Batas {sch?.end_date}
                           </p>
                         </div>
@@ -1511,7 +1946,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           label={asg.status === 'completed' ? 'Selesai' : 'Menunggu'}
                         />
                       </div>
-                      <p className="mt-3 text-xs text-slate-600">
+                      <p className="mt-3 text-xs text-slate-600 dark:text-slate-400">
                         Total butir pertanyaan: {asg.assigned_question_ids.length} soal
                       </p>
                     </div>
@@ -1521,7 +1956,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       onClick={() => handleOpenAssignment(asg)}
                       className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                         asg.status === 'completed'
-                          ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          ? 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                           : 'bg-orange-600 text-white hover:bg-orange-700'
                       }`}
                     >
@@ -1537,7 +1972,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
       )}
 
       {/* SUB-TAB 3: MONITORING REFRESH BULANAN */}
-      {subTab === 'refresh-monitoring' && (
+      {!isTasksMode && effectiveSubTab === 'refresh-monitoring' && showRefreshMonitoringTab && (
         <div className="space-y-4">
           {scopedRefreshPrograms.length === 0 ? (
             <EmptyState
@@ -1555,19 +1990,19 @@ export const ScheduledAssessmentsPage: React.FC = () => {
 
               return (
                 <Card key={prog.id} className="p-5 space-y-4">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 dark:border-slate-800/70 pb-4">
                     <div>
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span>{formatStoreLabel(store)}</span>
                         <span aria-hidden="true">·</span>
                         <span>Mulai {prog.start_period}</span>
                         <span aria-hidden="true">·</span>
                         <span>Durasi {prog.duration_months} Bulan</span>
                       </div>
-                      <h3 className="mt-1 text-base font-bold text-slate-900">
+                      <h3 className="mt-1 text-base font-bold text-slate-900 dark:text-slate-100">
                         {emp?.name} (NIP {emp?.nip}) — Sanksi {prog.sanction_level}
                       </h3>
-                      <p className="text-xs text-slate-500">{ga?.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{ga?.name}</p>
                     </div>
                     <div className="flex items-center gap-3">
                       <SemanticStatusText
@@ -1612,31 +2047,31 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           key={mNum}
                           className={`rounded-xl border p-3.5 text-xs ${
                             log
-                              ? 'border-slate-200 bg-slate-50/70'
-                              : 'border-dashed border-slate-200 bg-white'
+                              ? 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60'
+                              : 'border-dashed border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-900">
+                            <span className="font-bold text-slate-900 dark:text-slate-100">
                               Bulan ke-{mNum}
                             </span>
                             {log ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
-                                <Lock className="h-3 w-3 text-orange-600" />
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                <Lock className="h-3 w-3 text-orange-600 dark:text-orange-400" />
                                 Terkunci ({filler?.name || log.filled_by_nip})
                               </span>
                             ) : (
-                              <span className="text-[11px] text-slate-400">Belum diisi</span>
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">Belum diisi</span>
                             )}
                           </div>
                           {roadmapItem && (
-                            <p className="mt-1.5 font-medium text-slate-700">
+                            <p className="mt-1.5 font-medium text-slate-700 dark:text-slate-300">
                               {roadmapItem.activity_focus}
                             </p>
                           )}
                           {log ? (
-                            <div className="mt-2 space-y-1 border-t border-slate-200 pt-2">
-                              <p className="text-slate-600">{log.actual_achievement}</p>
+                            <div className="mt-2 space-y-1 border-t border-slate-200 dark:border-slate-800 pt-2">
+                              <p className="text-slate-600 dark:text-slate-400">{log.actual_achievement}</p>
                               <SemanticStatusText
                                 tone={
                                   log.monthly_result === 'Tercapai / On Track'
@@ -1649,7 +2084,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                               />
                             </div>
                           ) : (
-                            <p className="mt-1 text-[11px] text-slate-400">
+                            <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
                               Target: {roadmapItem?.monthly_target || '-'}
                             </p>
                           )}
@@ -1675,57 +2110,140 @@ export const ScheduledAssessmentsPage: React.FC = () => {
         <form onSubmit={handleCreateSchedule} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Instrumen Penilaian
               </label>
-              <select
+              <SearchableSelect
                 value={selectedAssessmentId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
+                onChange={(nextId) => {
                   const nextAsm = availableAssessments.find((a) => a.id === nextId);
                   setSelectedAssessmentId(nextId);
                   setStageLabel(nextAsm?.stage_options?.[0] || '');
+                  setTrackingMonthNumber(nextAsm?.track_month_sequence ? '1' : '');
+                  const nextQuarterly =
+                    nextAsm?.scheduling_mode === 'Penilai Random sesuai Komposisi' &&
+                    Boolean(nextAsm.use_quarterly_role_resolution);
+                  setUseQuarterlyResolution(nextQuarterly);
+                  if (nextQuarterly && nextAsm) {
+                    const defQ = (nextAsm.quarterly_resolution_quarter ||
+                      getCurrentCalendarQuarter()) as 1 | 2 | 3 | 4;
+                    const defY =
+                      nextAsm.quarterly_resolution_year || new Date().getFullYear();
+                    applyTrackRecordPeriod(defQ, defY);
+                  }
                   setSelectedAssessorNips([]);
-                  const targetEmp = db.employees.find(
-                    (em) => em.nip === targetEmployeeNip
+                  const targetFilterFn =
+                    nextAsm?.scheduling_mode === 'Self Asesment'
+                      ? isEmployeeSelfAssessable
+                      : isEmployeeAssessable;
+                  const currentTargetEmp = db.employees.find(
+                    (em) => em.nip === targetEmployeeNip && targetFilterFn(em)
                   );
+                  const resolvedTarget =
+                    currentTargetEmp ||
+                    db.employees.find(
+                      (em) =>
+                        targetFilterFn(em) &&
+                        em.role === 'User' &&
+                        (!visibleStoreIds ||
+                          visibleStoreIds.includes(
+                            getEmployeeEffectiveAssessmentStoreId(em)
+                          ))
+                    ) ||
+                    db.employees.find(
+                      (em) =>
+                        targetFilterFn(em) &&
+                        (!visibleStoreIds ||
+                          visibleStoreIds.includes(
+                            getEmployeeEffectiveAssessmentStoreId(em)
+                          ))
+                    );
+                  if (resolvedTarget && resolvedTarget.nip !== targetEmployeeNip) {
+                    setTargetEmployeeNip(resolvedTarget.nip);
+                  } else if (!resolvedTarget) {
+                    setTargetEmployeeNip('');
+                  }
                   setTargetRoleContext(
-                    detectDefaultTargetContext(targetEmp, nextAsm)
+                    detectDefaultTargetContext(resolvedTarget, nextAsm)
                   );
                 }}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                required
-              >
-                {availableAssessments.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name} ({a.scheduling_mode})
-                  </option>
-                ))}
-              </select>
+                searchable
+                placeholder="-- Pilih Instrumen Penilaian --"
+                searchPlaceholder="Cari instrumen penilaian..."
+                ariaLabel="Instrumen Penilaian"
+                options={availableAssessments.map((a) => ({
+                  value: a.id,
+                  label: a.name,
+                  sublabel: a.scheduling_mode,
+                }))}
+              />
             </div>
 
-            {(activeAssessmentObj?.stage_options?.length || 0) > 0 && (
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Urutan / Tahap Penilaian
-                </label>
-                <select
-                  value={stageLabel}
-                  onChange={(e) => setStageLabel(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                  required
-                >
-                  {activeAssessmentObj!.stage_options!.map((stage) => (
-                    <option key={stage} value={stage}>
-                      {stage}
-                    </option>
-                  ))}
-                </select>
+            {((activeAssessmentObj?.stage_options?.length || 0) > 0 ||
+              Boolean(activeAssessmentObj?.track_month_sequence)) && (
+              <div
+                className={`sm:col-span-2 grid grid-cols-1 gap-3 ${
+                  (activeAssessmentObj?.stage_options?.length || 0) > 0 &&
+                  Boolean(activeAssessmentObj?.track_month_sequence)
+                    ? 'sm:grid-cols-2'
+                    : ''
+                }`}
+              >
+                {(activeAssessmentObj?.stage_options?.length || 0) > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Urutan / Tahap Penilaian
+                    </label>
+                    <SearchableSelect
+                      value={stageLabel}
+                      onChange={(val) => setStageLabel(val)}
+                      searchable
+                      placeholder="-- Pilih Tahap --"
+                      searchPlaceholder="Cari tahap penilaian..."
+                      ariaLabel="Urutan / Tahap Penilaian"
+                      options={activeAssessmentObj!.stage_options!.map((stage) => ({
+                        value: stage,
+                        label: stage,
+                      }))}
+                    />
+                  </div>
+                )}
+
+                {Boolean(activeAssessmentObj?.track_month_sequence) && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Bulan ke-n <span className="text-red-600 dark:text-red-400">*</span>
+                    </label>
+                    <SearchableSelect
+                      value={trackingMonthNumber}
+                      onChange={(val) => setTrackingMonthNumber(val)}
+                      placeholder="-- Pilih Bulan ke-n --"
+                      searchPlaceholder="Cari bulan..."
+                      ariaLabel="Bulan ke-n"
+                      buttonClassName="font-mono tabular-nums"
+                      options={Array.from(
+                        {
+                          length: Math.max(
+                            1,
+                            Math.min(
+                              24,
+                              Number(activeAssessmentObj?.max_tracking_months || 3)
+                            )
+                          ),
+                        },
+                        (_, idx) => idx + 1
+                      ).map((m) => ({
+                        value: String(m),
+                        label: `Bulan ke-${m}`,
+                      }))}
+                    />
+                  </div>
+                )}
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Label Periode
               </label>
               <input
@@ -1733,100 +2251,140 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 value={periodLabel}
                 onChange={(e) => setPeriodLabel(e.target.value)}
                 placeholder="Contoh: TW3 2026"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                 required
               />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Tahun
                 </label>
                 <input
                   type="number"
                   value={yearNum}
-                  onChange={(e) => setYearNum(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                  onChange={(e) => {
+                    const nextY = Number(e.target.value);
+                    setYearNum(nextY);
+                    if (
+                      activeAssessmentObj?.scheduling_mode ===
+                        'Penilai Random sesuai Komposisi' &&
+                      useQuarterlyResolution
+                    ) {
+                      setTrackRecordYear(nextY);
+                      setPeriodLabel(`TW${quarterNum} ${nextY}`);
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono tabular-nums"
                   required
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Triwulan
                 </label>
-                <select
-                  value={quarterNum}
-                  onChange={(e) =>
-                    setQuarterNum(Number(e.target.value) as 1 | 2 | 3 | 4)
-                  }
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                >
-                  <option value={1}>TW 1</option>
-                  <option value={2}>TW 2</option>
-                  <option value={3}>TW 3</option>
-                  <option value={4}>TW 4</option>
-                </select>
+                <SearchableSelect
+                  value={String(quarterNum)}
+                  onChange={(val) => {
+                    const nextQ = Number(val) as 1 | 2 | 3 | 4;
+                    setQuarterNum(nextQ);
+                    if (
+                      activeAssessmentObj?.scheduling_mode ===
+                        'Penilai Random sesuai Komposisi' &&
+                      useQuarterlyResolution
+                    ) {
+                      setTrackRecordQuarter(nextQ);
+                      setPeriodLabel(`TW${nextQ} ${yearNum}`);
+                    }
+                  }}
+                  searchable={false}
+                  ariaLabel="Triwulan"
+                  options={[
+                    { value: '1', label: 'TW 1' },
+                    { value: '2', label: 'TW 2' },
+                    { value: '3', label: 'TW 3' },
+                    { value: '4', label: 'TW 4' },
+                  ]}
+                />
               </div>
             </div>
           </div>
 
           {/* MODE 1: PENILAI SPESIFIK */}
           {activeAssessmentObj?.scheduling_mode === 'Penilai Spesifik' && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p className="text-xs font-bold text-slate-800">
+            <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
                 Mode: Penilai Spesifik (Kuota Maksimal {activeAssessmentObj.assessor_quota} Penilai)
               </p>
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Karyawan yang Dinilai
                 </label>
-                <select
-                  value={targetEmployeeNip}
-                  onChange={(e) => {
-                    const nip = e.target.value;
-                    setTargetEmployeeNip(nip);
-                    const nextEmp = db.employees.find((em) => em.nip === nip);
-                    setTargetRoleContext(
-                      detectDefaultTargetContext(nextEmp, activeAssessmentObj)
-                    );
-                  }}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                  required
-                >
-                  {(() => {
-                    const activeTargets = db.employees.filter(
-                      (e) =>
-                        e.is_active &&
-                        (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
-                    );
-                    if (activeTargets.length === 0) {
-                      return <option value="">-- Tidak ada karyawan aktif --</option>;
-                    }
-                    return activeTargets.map((e) => (
-                      <option key={e.nip} value={e.nip}>
-                        {e.name}
-                        {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} (NIP {e.nip})
-                      </option>
-                    ));
-                  })()}
-                </select>
+                {(() => {
+                  const activeTargets = db.employees.filter(
+                    (e) =>
+                      isEmployeeAssessable(e) &&
+                      (!visibleStoreIds ||
+                        visibleStoreIds.includes(
+                          getEmployeeEffectiveAssessmentStoreId(e)
+                        ))
+                  );
+                  return (
+                    <SearchableSelect
+                      value={targetEmployeeNip}
+                      onChange={(nip) => {
+                        setTargetEmployeeNip(nip);
+                        const nextEmp = db.employees.find((em) => em.nip === nip);
+                        setTargetRoleContext(
+                          detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                        );
+                      }}
+                      searchable
+                      placeholder={
+                        activeTargets.length === 0
+                          ? '-- Tidak ada karyawan yang dapat dinilai --'
+                          : '-- Pilih Karyawan --'
+                      }
+                      searchPlaceholder="Cari nama, panggilan, NIP..."
+                      ariaLabel="Karyawan yang Dinilai"
+                      disabled={activeTargets.length === 0}
+                      options={activeTargets.map((e) => {
+                        const ovStore = hasActiveAssessmentStoreOverride(e)
+                          ? db.stores.find(
+                              (s) => s.id === getEmployeeEffectiveAssessmentStoreId(e)
+                            )
+                          : undefined;
+                        return {
+                          value: e.nip,
+                          label: e.name,
+                          secondaryLabel: e.nickname?.trim()
+                            ? `(${e.nickname.trim()})`
+                            : undefined,
+                          sublabel: ovStore
+                            ? `${e.nip} · Penilaian: ${ovStore.code?.trim() || ovStore.name}`
+                            : e.nip,
+                        };
+                      })}
+                    />
+                  );
+                })()}
               </div>
               {renderTargetContextSelector()}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Pilih Penilai ({selectedAssessorNips.length}/
                   {activeAssessmentObj.assessor_quota})
                 </label>
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2.5">
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5">
                   {(() => {
                     const activeAssessors = db.employees.filter(
-                      (e) => e.is_active && e.nip !== targetEmployeeNip
+                      (e) => isEmployeeCanAssess(e) && e.nip !== targetEmployeeNip
                     );
                     if (activeAssessors.length === 0) {
                       return (
-                        <p className="col-span-2 text-xs text-slate-400">
-                          Tidak ada penilai aktif yang tersedia.
+                        <p className="col-span-2 text-xs text-slate-400 dark:text-slate-500">
+                          Tidak ada penilai aktif (izin Bisa Menilai) yang tersedia.
                         </p>
                       );
                     }
@@ -1835,7 +2393,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       return (
                         <label
                           key={e.nip}
-                          className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
+                          className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer"
                         >
                           <input
                             type="checkbox"
@@ -1865,6 +2423,16 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           <span>
                             {e.name}
                             {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} ({e.role})
+                            {hasActiveAssessmentStoreOverride(e) && (() => {
+                              const ovSt = db.stores.find(
+                                (s) => s.id === getEmployeeEffectiveAssessmentStoreId(e)
+                              );
+                              return ovSt ? (
+                                <span className="ml-1 text-[11px] font-medium text-orange-700 dark:text-orange-400">
+                                  · Penilaian: {ovSt.code?.trim() || ovSt.name}
+                                </span>
+                              ) : null;
+                            })()}
                           </span>
                         </label>
                       );
@@ -1878,76 +2446,277 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           {/* MODE 2: PENILAI RANDOM SESUAI KOMPOSISI */}
           {activeAssessmentObj?.scheduling_mode ===
             'Penilai Random sesuai Komposisi' && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p className="text-xs font-bold text-slate-800">
+            <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
                 Mode: Penilai Random sesuai Komposisi
               </p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Tipe Karyawan Target
                   </label>
-                  <select
+                  <SearchableSelect
                     value={targetStatus}
-                    onChange={(e) =>
-                      setTargetStatus(e.target.value as EmploymentStatus)
+                    onChange={(val) =>
+                      setTargetStatus(val as EmploymentStatus)
                     }
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                  >
-                    {getEmploymentStatusOptions(db).length === 0 && !targetStatus ? (
-                      <option value="">-- Belum ada Status Karyawan --</option>
-                    ) : (
-                      Array.from(
-                        new Set([
-                          ...getEmploymentStatusOptions(db),
-                          ...(targetStatus ? [targetStatus] : []),
-                        ])
-                      ).map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))
-                    )}
-                  </select>
+                    searchable
+                    placeholder="-- Belum ada Status Karyawan --"
+                    searchPlaceholder="Cari tipe karyawan..."
+                    ariaLabel="Tipe Karyawan Target"
+                    options={Array.from(
+                      new Set([
+                        ...getEmploymentStatusOptions(db),
+                        ...(targetStatus ? [targetStatus] : []),
+                      ])
+                    ).map((s) => ({
+                      value: s,
+                      label: s,
+                    }))}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Lokasi Target (Toko)
                   </label>
-                  <select
+                  <SearchableSelect
                     value={targetStoreId}
-                    onChange={(e) => setTargetStoreId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                  >
-                    {db.stores
+                    onChange={(val) => setTargetStoreId(val)}
+                    searchable
+                    placeholder="-- Pilih Lokasi Target --"
+                    searchPlaceholder="Cari lokasi / toko..."
+                    ariaLabel="Lokasi Target (Toko)"
+                    options={db.stores
                       .filter(
                         (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
                       )
-                      .map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {formatStoreLabel(st)}
-                        </option>
-                      ))}
-                  </select>
+                      .map((st) => ({
+                        value: st.id,
+                        label: formatStoreLabel(st),
+                      }))}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Jabatan Target
                   </label>
-                  <select
+                  <SearchableSelect
                     value={targetPositionId}
-                    onChange={(e) => setTargetPositionId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                  >
-                    {db.positions.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {formatPositionLabel(p)}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setTargetPositionId(val)}
+                    searchable
+                    placeholder="-- Pilih Jabatan Target --"
+                    searchPlaceholder="Cari jabatan / posisi..."
+                    ariaLabel="Jabatan Target"
+                    options={db.positions.map((p) => ({
+                      value: p.id,
+                      label: formatPositionLabel(p),
+                    }))}
+                  />
                 </div>
               </div>
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer pt-1">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Resolusi Posisi Triwulan (Track Record)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Menilai = posisi dominan 3 bulan TW termasuk Magang/Refresh/PLT (seri ambil terlama) · Dinilai = posisi utama aktual bulan terakhir TW.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useQuarterlyResolution}
+                    aria-label="Aktifkan Resolusi Posisi Triwulan pada Jadwal"
+                    onClick={() => {
+                      const nextOn = !useQuarterlyResolution;
+                      setUseQuarterlyResolution(nextOn);
+                      if (nextOn) {
+                        const defQ = (activeAssessmentObj?.quarterly_resolution_quarter ||
+                          trackRecordQuarter ||
+                          quarterNum) as 1 | 2 | 3 | 4;
+                        const defY =
+                          activeAssessmentObj?.quarterly_resolution_year ||
+                          trackRecordYear ||
+                          yearNum;
+                        applyTrackRecordPeriod(defQ, defY);
+                      }
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      useQuarterlyResolution ? 'bg-orange-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white dark:bg-slate-900 shadow transition-transform ${
+                        useQuarterlyResolution ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {useQuarterlyResolution && (
+                  <div className="border-t border-slate-200 dark:border-slate-800 pt-2.5 space-y-2">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Rentang Triwulan Track Record
+                        </label>
+                        <SearchableSelect
+                          value={String(trackRecordQuarter)}
+                          onChange={(val) =>
+                            applyTrackRecordPeriod(
+                              Number(val) as 1 | 2 | 3 | 4,
+                              trackRecordYear
+                            )
+                          }
+                          searchable={false}
+                          compact
+                          ariaLabel="Rentang Triwulan Track Record"
+                          options={[
+                            { value: '1', label: 'TW 1 (Jan – Mar)' },
+                            { value: '2', label: 'TW 2 (Apr – Jun)' },
+                            { value: '3', label: 'TW 3 (Jul – Sep)' },
+                            { value: '4', label: 'TW 4 (Okt – Des)' },
+                          ]}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Tahun Track Record
+                        </label>
+                        <input
+                          type="number"
+                          min={2020}
+                          max={2100}
+                          value={trackRecordYear}
+                          onChange={(e) =>
+                            applyTrackRecordPeriod(
+                              trackRecordQuarter,
+                              Number(e.target.value)
+                            )
+                          }
+                          className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Histori diambil:{' '}
+                      <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                        {getQuarterMonthsSummary(trackRecordQuarter)} {trackRecordYear}
+                      </strong>
+                      {' · '}Posisi dinilai: Akhir{' '}
+                      <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                        {quarterlyResolutionPreview?.lastMonthLabel ||
+                          `${getQuarterMonthsSummary(trackRecordQuarter).split('–')[1]} ${trackRecordYear}`}
+                      </strong>
+                      {' · '}Pelaporan Dashboard &amp; Grup Asesment:{' '}
+                      <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                        TW{trackRecordQuarter} {trackRecordYear}
+                      </strong>
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {useQuarterlyResolution && quarterlyResolutionPreview && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/70 pb-2">
+                    <p className="font-semibold text-slate-800 dark:text-slate-200">
+                      Ringkasan Resolusi TW{quarterlyResolutionPreview.quarter}{' '}
+                      {quarterlyResolutionPreview.year} (
+                      {quarterlyResolutionPreview.monthRangeLabel})
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      Target terpilih ({quarterlyResolutionPreview.lastMonthLabel}):{' '}
+                      <strong className="text-slate-900 dark:text-slate-100">
+                        {quarterlyResolutionPreview.matchedTargets.length} karyawan
+                      </strong>
+                    </p>
+                  </div>
+
+                  {quarterlyResolutionPreview.matchedTargets.length === 0 ? (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      Tidak ada karyawan aktif dengan posisi resmi aktual (
+                      {quarterlyResolutionPreview.lastMonthLabel}) yang cocok untuk filter target di atas.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                        Dinilai sesuai posisi resmi akhir {quarterlyResolutionPreview.lastMonthLabel}:{' '}
+                        <span className="text-slate-800 dark:text-slate-200">
+                          {quarterlyResolutionPreview.matchedTargets
+                            .slice(0, 6)
+                            .map((item) =>
+                              item.res.hasAssessmentStoreOverride
+                                ? `${item.emp.name} (Pengalihan Toko)`
+                                : item.emp.name
+                            )
+                            .join(', ')}
+                          {quarterlyResolutionPreview.matchedTargets.length > 6
+                            ? ` +${quarterlyResolutionPreview.matchedTargets.length - 6} lainnya`
+                            : ''}
+                        </span>
+                      </p>
+                    </div>
+                  )}
+
+                  {quarterlyResolutionPreview.shiftedAssessors.length > 0 && (
+                    <div className="border-t border-slate-100 dark:border-slate-800/70 pt-2 space-y-1">
+                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                        Penyesuaian Peran Menilai vs Dinilai ({quarterlyResolutionPreview.shiftedAssessors.length}):
+                      </p>
+                      <div className="max-h-28 overflow-y-auto space-y-1">
+                        {quarterlyResolutionPreview.shiftedAssessors.map(({ emp, res }) => {
+                          const assessorPos = db.positions.find(
+                            (p) => p.id === res.assessorPositionId
+                          );
+                          const targetPos = db.positions.find(
+                            (p) => p.id === res.targetPositionId
+                          );
+                          const assessorPosCode = formatPositionCode(
+                            assessorPos,
+                            res.assessorPositionId
+                          );
+                          const targetPosCode = formatPositionCode(
+                            targetPos,
+                            res.targetPositionId
+                          );
+                          return (
+                            <p
+                              key={emp.nip}
+                              className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums"
+                            >
+                              <span className="font-medium text-slate-800 dark:text-slate-200">
+                                {emp.name}
+                              </span>
+                              {' · '}
+                              <span>
+                                Menilai:{' '}
+                                <strong className="text-orange-700 dark:text-orange-400">
+                                  {assessorPosCode}
+                                  {res.assessorSourceCategory !== 'Utama'
+                                    ? ` (${res.assessorSourceCategory})`
+                                    : ''}
+                                </strong>
+                              </span>
+                              {' · '}
+                              <span>
+                                Dinilai:{' '}
+                                <strong className="text-slate-800 dark:text-slate-200">
+                                  {targetPosCode}
+                                </strong>
+                              </span>
+                            </p>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer pt-1">
                 <input
                   type="checkbox"
                   checked={includePresence}
@@ -1962,88 +2731,116 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           {/* MODE 3: PENILAI MASSAL PER PENEMPATAN */}
           {activeAssessmentObj?.scheduling_mode ===
             'Penilai Massal per Penempatan' && (
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p className="text-xs font-bold text-slate-800">
+            <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
                 Mode: Penilai Massal per Penempatan
               </p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Karyawan yang Dinilai
                   </label>
-                  <select
-                    value={targetEmployeeNip}
-                    onChange={(e) => {
-                      const nip = e.target.value;
-                      setTargetEmployeeNip(nip);
-                      const nextEmp = db.employees.find((em) => em.nip === nip);
-                      setTargetRoleContext(
-                        detectDefaultTargetContext(nextEmp, activeAssessmentObj)
-                      );
-                    }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                  >
-                    {(() => {
-                      const activeTargets = db.employees.filter(
-                        (e) =>
-                          e.is_active &&
-                          (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
-                      );
-                      if (activeTargets.length === 0) {
-                        return <option value="">-- Tidak ada karyawan aktif --</option>;
-                      }
-                      return activeTargets.map((e) => (
-                        <option key={e.nip} value={e.nip}>
-                          {e.name}
-                          {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} (NIP {e.nip})
-                        </option>
-                      ));
-                    })()}
-                  </select>
+                  {(() => {
+                    const activeTargets = db.employees.filter(
+                      (e) =>
+                        isEmployeeAssessable(e) &&
+                        (!visibleStoreIds ||
+                          visibleStoreIds.includes(
+                            getEmployeeEffectiveAssessmentStoreId(e)
+                          ))
+                    );
+                    return (
+                      <SearchableSelect
+                        value={targetEmployeeNip}
+                        onChange={(nip) => {
+                          setTargetEmployeeNip(nip);
+                          const nextEmp = db.employees.find((em) => em.nip === nip);
+                          setTargetRoleContext(
+                            detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                          );
+                        }}
+                        searchable
+                        placeholder={
+                          activeTargets.length === 0
+                            ? '-- Tidak ada karyawan yang dapat dinilai --'
+                            : '-- Pilih Karyawan --'
+                        }
+                        searchPlaceholder="Cari nama, panggilan, NIP..."
+                        ariaLabel="Karyawan yang Dinilai"
+                        disabled={activeTargets.length === 0}
+                        options={activeTargets.map((e) => {
+                          const ovStore = hasActiveAssessmentStoreOverride(e)
+                            ? db.stores.find(
+                                (s) => s.id === getEmployeeEffectiveAssessmentStoreId(e)
+                              )
+                            : undefined;
+                          return {
+                            value: e.nip,
+                            label: e.name,
+                            secondaryLabel: e.nickname?.trim()
+                              ? `(${e.nickname.trim()})`
+                              : undefined,
+                            sublabel: ovStore
+                              ? `${e.nip} · Penilaian: ${ovStore.code?.trim() || ovStore.name}`
+                              : e.nip,
+                          };
+                        })}
+                      />
+                    );
+                  })()}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Lokasi Penilai Massal (Toko)
                   </label>
-                  <select
+                  <SearchableSelect
                     value={massAssessorStoreId}
-                    onChange={(e) => setMassAssessorStoreId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                  >
-                    {db.stores
+                    onChange={(val) => setMassAssessorStoreId(val)}
+                    searchable
+                    placeholder="-- Pilih Lokasi Penilai --"
+                    searchPlaceholder="Cari lokasi / toko..."
+                    ariaLabel="Lokasi Penilai Massal (Toko)"
+                    options={db.stores
                       .filter(
                         (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
                       )
-                      .map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {formatStoreLabel(st)}
-                        </option>
-                      ))}
-                  </select>
+                      .map((st) => ({
+                        value: st.id,
+                        label: formatStoreLabel(st),
+                      }))}
+                  />
                 </div>
               </div>
               {renderTargetContextSelector()}
-              <p className="text-[11px] text-slate-500">
-                Seluruh karyawan aktif di toko terpilih (selain karyawan target) akan otomatis ditugaskan sebagai penilai.
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {(() => {
+                  const massCount = db.employees.filter(
+                    (em) =>
+                      isEmployeeCanAssess(em) &&
+                      getEmployeeEffectiveAssessmentStoreId(em) === massAssessorStoreId &&
+                      em.nip !== targetEmployeeNip
+                  ).length;
+                  return `${massCount} karyawan aktif berizin Bisa Menilai di toko acuan terpilih (selain karyawan target) akan otomatis ditugaskan sebagai penilai.`;
+                })()}
               </p>
             </div>
           )}
 
           {/* MODE 4: SELF ASESMENT */}
           {activeAssessmentObj?.scheduling_mode === 'Self Asesment' && (
-            <div className="space-y-3 rounded-xl border border-orange-200 bg-orange-50/40 p-4">
+            <div className="space-y-3 rounded-xl border border-orange-200 dark:border-orange-800/70 bg-orange-50/40 dark:bg-orange-950/30 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-bold text-slate-900">
+                <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
                   Mode: Self Asesment (Peserta Menilai Diri Sendiri)
                 </p>
-                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5 text-[11px]">
+                <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => setSelfTargetMode('individual')}
                     className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
                       selfTargetMode === 'individual'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     Per Karyawan
@@ -2053,8 +2850,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                     onClick={() => setSelfTargetMode('bulk')}
                     className={`rounded-md px-2.5 py-1 font-semibold cursor-pointer ${
                       selfTargetMode === 'bulk'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     Massal per Filter
@@ -2065,39 +2862,57 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               {selfTargetMode === 'individual' ? (
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Peserta Self Asesment
                     </label>
-                    <select
-                      value={targetEmployeeNip}
-                      onChange={(e) => {
-                        const nip = e.target.value;
-                        setTargetEmployeeNip(nip);
-                        const nextEmp = db.employees.find((em) => em.nip === nip);
-                        setTargetRoleContext(
-                          detectDefaultTargetContext(nextEmp, activeAssessmentObj)
-                        );
-                      }}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                      required
-                    >
-                      {(() => {
-                        const activeTargets = db.employees.filter(
-                          (e) =>
-                            e.is_active &&
-                            (!visibleStoreIds || visibleStoreIds.includes(e.store_id))
-                        );
-                        if (activeTargets.length === 0) {
-                          return <option value="">-- Tidak ada karyawan aktif --</option>;
-                        }
-                        return activeTargets.map((e) => (
-                          <option key={e.nip} value={e.nip}>
-                            {e.name}
-                            {e.nickname?.trim() ? ` (${e.nickname.trim()})` : ''} (NIP {e.nip})
-                          </option>
-                        ));
-                      })()}
-                    </select>
+                    {(() => {
+                      const activeTargets = db.employees.filter(
+                        (e) =>
+                          isEmployeeSelfAssessable(e) &&
+                          (!visibleStoreIds ||
+                            visibleStoreIds.includes(
+                              getEmployeeEffectiveAssessmentStoreId(e)
+                            ))
+                      );
+                      return (
+                        <SearchableSelect
+                          value={targetEmployeeNip}
+                          onChange={(nip) => {
+                            setTargetEmployeeNip(nip);
+                            const nextEmp = db.employees.find((em) => em.nip === nip);
+                            setTargetRoleContext(
+                              detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                            );
+                          }}
+                          searchable
+                          placeholder={
+                            activeTargets.length === 0
+                              ? '-- Tidak ada peserta memenuhi izin Dinilai & Menilai --'
+                              : '-- Pilih Peserta --'
+                          }
+                          searchPlaceholder="Cari nama, panggilan, NIP..."
+                          ariaLabel="Peserta Self Asesment"
+                          disabled={activeTargets.length === 0}
+                          options={activeTargets.map((e) => {
+                            const ovStore = hasActiveAssessmentStoreOverride(e)
+                              ? db.stores.find(
+                                  (s) => s.id === getEmployeeEffectiveAssessmentStoreId(e)
+                                )
+                              : undefined;
+                            return {
+                              value: e.nip,
+                              label: e.name,
+                              secondaryLabel: e.nickname?.trim()
+                                ? `(${e.nickname.trim()})`
+                                : undefined,
+                              sublabel: ovStore
+                                ? `${e.nip} · Penilaian: ${ovStore.code?.trim() || ovStore.name}`
+                                : e.nip,
+                            };
+                          })}
+                        />
+                      );
+                    })()}
                   </div>
                   {renderTargetContextSelector()}
                 </div>
@@ -2105,69 +2920,79 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Filter Toko
                       </label>
-                      <select
+                      <SearchableSelect
                         value={selfStoreFilter}
-                        onChange={(e) => setSelfStoreFilter(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                      >
-                        <option value="ALL">Semua Toko</option>
-                        {db.stores
-                          .filter(
-                            (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
-                          )
-                          .map((st) => (
-                            <option key={st.id} value={st.id}>
-                              {formatStoreLabel(st)}
-                            </option>
-                          ))}
-                      </select>
+                        onChange={(val) => setSelfStoreFilter(val)}
+                        searchable
+                        placeholder="Semua Toko"
+                        searchPlaceholder="Cari toko / lokasi..."
+                        ariaLabel="Filter Toko"
+                        options={[
+                          { value: 'ALL', label: 'Semua Toko' },
+                          ...db.stores
+                            .filter(
+                              (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
+                            )
+                            .map((st) => ({
+                              value: st.id,
+                              label: formatStoreLabel(st),
+                            })),
+                        ]}
+                      />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Filter Posisi
                       </label>
-                      <select
+                      <SearchableSelect
                         value={selfPositionFilter}
-                        onChange={(e) => setSelfPositionFilter(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                      >
-                        <option value="ALL">Semua Posisi</option>
-                        {db.positions.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {formatPositionLabel(p)}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => setSelfPositionFilter(val)}
+                        searchable
+                        placeholder="Semua Posisi"
+                        searchPlaceholder="Cari posisi..."
+                        ariaLabel="Filter Posisi"
+                        options={[
+                          { value: 'ALL', label: 'Semua Posisi' },
+                          ...db.positions.map((p) => ({
+                            value: p.id,
+                            label: formatPositionLabel(p),
+                          })),
+                        ]}
+                      />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Filter Status Karyawan
                       </label>
-                      <select
+                      <SearchableSelect
                         value={selfStatusFilter}
-                        onChange={(e) => setSelfStatusFilter(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-                      >
-                        <option value="ALL">Semua Status</option>
-                        {getEmploymentStatusOptions(db).map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => setSelfStatusFilter(val)}
+                        searchable
+                        placeholder="Semua Status"
+                        searchPlaceholder="Cari status karyawan..."
+                        ariaLabel="Filter Status Karyawan"
+                        options={[
+                          { value: 'ALL', label: 'Semua Status' },
+                          ...getEmploymentStatusOptions(db).map((s) => ({
+                            value: s,
+                            label: s,
+                          })),
+                        ]}
+                      />
                     </div>
                   </div>
-                  <p className="text-[11px] font-medium text-orange-800">
+                  <p className="text-[11px] font-medium text-orange-800 dark:text-orange-300">
                     {(() => {
                       const matchedCount = db.employees.filter((em) => {
-                        if (!em.is_active) return false;
-                        if (visibleStoreIds && !visibleStoreIds.includes(em.store_id)) {
+                        if (!isEmployeeSelfAssessable(em)) return false;
+                        const effStoreId = getEmployeeEffectiveAssessmentStoreId(em);
+                        if (visibleStoreIds && !visibleStoreIds.includes(effStoreId)) {
                           return false;
                         }
-                        if (selfStoreFilter !== 'ALL' && em.store_id !== selfStoreFilter) {
+                        if (selfStoreFilter !== 'ALL' && effStoreId !== selfStoreFilter) {
                           return false;
                         }
                         return Boolean(
@@ -2178,13 +3003,13 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           )
                         );
                       }).length;
-                      return `${matchedCount} karyawan aktif cocok dengan filter ini dan akan menerima tugas di tab Tugas Penilaian Saya.`;
+                      return `${matchedCount} karyawan aktif (Bisa Dinilai & Bisa Menilai) cocok dengan filter ini dan akan menerima tugas di menu Penilaian.`;
                     })()}
                   </p>
                 </div>
               )}
 
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer pt-1">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer pt-1">
                 <input
                   type="checkbox"
                   checked={includePresence}
@@ -2193,7 +3018,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 />
                 Sertakan Nilai Presensi (20% — wajib diisi 1x oleh SuperUser toko target)
               </label>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Sistem otomatis menetapkan peserta sebagai penilai bagi dirinya sendiri (hasil tetap menunggu Bagikan Hasil sebelum tampil di Dashboard peserta).
               </p>
             </div>
@@ -2201,33 +3026,33 @@ export const ScheduledAssessmentsPage: React.FC = () => {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Tanggal Mulai
               </label>
               <input
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                 required
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Tanggal Berakhir
               </label>
               <input
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                 required
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Detail / Keterangan Jadwal
             </label>
             <textarea
@@ -2235,7 +3060,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               onChange={(e) => setDetail(e.target.value)}
               rows={2}
               placeholder="Catatan pelaksanaan jadwal penilaian..."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
             />
           </div>
 
@@ -2243,7 +3068,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setCreateOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
             >
               Batal
             </button>
@@ -2290,29 +3115,34 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               return (
                 <>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Karyawan Target
                     </label>
-                    <select
+                    <SearchableSelect
                       value={presenceTargetNip}
-                      onChange={(e) => setPresenceTargetNip(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                    >
-                      {targetNips.map((nip) => {
+                      onChange={(val) => setPresenceTargetNip(val)}
+                      searchable
+                      placeholder="-- Pilih Karyawan Target --"
+                      searchPlaceholder="Cari nama atau NIP..."
+                      ariaLabel="Karyawan Target"
+                      options={targetNips.map((nip) => {
                         const emp = db.employees.find((e) => e.nip === nip);
-                        return (
-                          <option key={nip} value={nip}>
-                            {emp?.name || nip} (NIP {nip})
-                          </option>
-                        );
+                        return {
+                          value: nip,
+                          label: emp?.name || nip,
+                          secondaryLabel: emp?.nickname?.trim()
+                            ? `(${emp.nickname.trim()})`
+                            : undefined,
+                          sublabel: nip,
+                        };
                       })}
-                    </select>
+                    />
                   </div>
 
                   {existingEntry ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-1">
+                    <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1">
                       <p className="font-bold flex items-center gap-1.5">
-                        <Lock className="h-4 w-4 text-amber-700" />
+                        <Lock className="h-4 w-4 text-amber-700 dark:text-amber-400" />
                         Terkunci (Sudah Diisi SuperUser Pertama)
                       </p>
                       <p>
@@ -2338,7 +3168,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                     <>
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Jumlah Terlambat
                           </label>
                           <input
@@ -2346,12 +3176,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                             min={0}
                             value={lateCount}
                             onChange={(e) => setLateCount(Number(e.target.value))}
-                            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                             required
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Tanpa Kabar (Alpa)
                           </label>
                           <input
@@ -2361,7 +3191,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                             onChange={(e) =>
                               setUnexcusedAbsence(Number(e.target.value))
                             }
-                            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                             required
                           />
                         </div>
@@ -2370,7 +3200,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setPresenceModalSchedule(null)}
-                          className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
                         >
                           Tutup
                         </button>
@@ -2414,19 +3244,19 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               return (
                 <div
                   key={q.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3"
                 >
                   <div>
-                    <p className="text-[11px] font-semibold text-orange-600">
+                    <p className="text-[11px] font-semibold text-orange-600 dark:text-orange-400">
                       Pertanyaan {idx + 1} · {q.type}
                     </p>
                     <RichTextContent
                       html={q.title}
-                      className="mt-0.5 text-sm font-bold text-slate-900"
+                      className="mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100"
                     />
                     <RichTextContent
                       html={q.description}
-                      className="mt-1 text-xs text-slate-600"
+                      className="mt-1 text-xs text-slate-600 dark:text-slate-400"
                     />
                   </div>
 
@@ -2442,14 +3272,14 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           }))
                         }
                         placeholder="Tuliskan evaluasi kualitatif atau catatan pembinaan..."
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
                         required
                       />
                       {(currentUser.role === 'SuperAdmin' ||
                         currentUser.role === 'Admin' ||
                         currentUser.role === 'SuperUser') && (
                         <div className="flex items-center gap-2">
-                          <label className="text-[11px] text-slate-600">
+                          <label className="text-[11px] text-slate-600 dark:text-slate-400">
                             Skor Manual Essay (opsional, 0–100):
                           </label>
                           <input
@@ -2469,7 +3299,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                 },
                               }))
                             }
-                            className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-mono"
+                            className="w-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono"
                           />
                         </div>
                       )}
@@ -2481,8 +3311,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           key={customOpt.id}
                           className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer transition-colors ${
                             val.customOptionId === customOpt.id
-                              ? 'border-orange-500 bg-orange-50 text-slate-900 font-medium'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-slate-900 dark:text-slate-100 font-medium'
+                              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                           }`}
                         >
                           <input
@@ -2513,8 +3343,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           key={opt.id}
                           className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer transition-colors ${
                             val.optionId === opt.id
-                              ? 'border-orange-500 bg-orange-50 text-slate-900 font-medium'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-slate-900 dark:text-slate-100 font-medium'
+                              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                           }`}
                         >
                           <input
@@ -2547,7 +3377,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveAssignment(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
                 Batal
               </button>
@@ -2583,13 +3413,13 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             );
             return (
               roadmapItem && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-                  <p className="font-bold text-slate-900">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 text-xs space-y-1">
+                  <p className="font-bold text-slate-900 dark:text-slate-100">
                     Fokus: {roadmapItem.activity_focus}
                   </p>
-                  <p className="text-slate-600">Target: {roadmapItem.monthly_target}</p>
+                  <p className="text-slate-600 dark:text-slate-400">Target: {roadmapItem.monthly_target}</p>
                   {roadmapItem.simple_prompt && (
-                    <p className="text-orange-700 font-medium">
+                    <p className="text-orange-700 dark:text-orange-400 font-medium">
                       Pertanyaan Monitoring: {roadmapItem.simple_prompt}
                     </p>
                   )}
@@ -2599,7 +3429,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           })()}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Capaian Aktual
             </label>
             <textarea
@@ -2607,13 +3437,13 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               value={actualAchievement}
               onChange={(e) => setActualAchievement(e.target.value)}
               placeholder="Deskripsikan realisasi target bulan ini..."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Catatan Pembinaan Tambahan
             </label>
             <input
@@ -2621,32 +3451,34 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               value={monitoringNotes}
               onChange={(e) => setMonitoringNotes(e.target.value)}
               placeholder="Catatan evaluasi SuperUser..."
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Hasil Bulanan
             </label>
-            <select
+            <SearchableSelect
               value={monthlyResult}
-              onChange={(e) =>
-                setMonthlyResult(e.target.value as MonthlyMonitoringResult)
+              onChange={(val) =>
+                setMonthlyResult(val as MonthlyMonitoringResult)
               }
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              <option value="Tercapai / On Track">Tercapai / On Track</option>
-              <option value="Perlu Perhatian">Perlu Perhatian</option>
-              <option value="Tidak Tercapai">Tidak Tercapai</option>
-            </select>
+              searchable={false}
+              ariaLabel="Hasil Bulanan"
+              options={[
+                { value: 'Tercapai / On Track', label: 'Tercapai / On Track' },
+                { value: 'Perlu Perhatian', label: 'Perlu Perhatian' },
+                { value: 'Tidak Tercapai', label: 'Tidak Tercapai' },
+              ]}
+            />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setRefreshProgramId(null)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
             >
               Batal
             </button>
@@ -2677,7 +3509,16 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           const asm = db.assessments.find((a) => a.id === sch?.assessment_id);
           const ag = db.assessment_groups.find((g) => g.id === asm?.assessment_group_id);
           if (!sch) return '';
-          return `Periode ${sch.period_label}${sch.stage_label ? ` · ${sch.stage_label}` : ''} · Kelompok ${ag?.name || '-'} · Mode ${sch.scheduling_mode}`;
+          const trQuarter = ((sch.track_record_quarter || sch.quarter || 1) as
+            | 1
+            | 2
+            | 3
+            | 4);
+          const trYear = sch.track_record_year || sch.year;
+          const trNote = sch.use_quarterly_role_resolution
+            ? ` · Track Record TW${trQuarter} (${getQuarterMonthsSummary(trQuarter)} ${trYear})`
+            : '';
+          return `Periode ${sch.period_label}${sch.stage_label ? ` · ${sch.stage_label}` : ''}${sch.tracking_month_number ? ` · Bulan ke-${sch.tracking_month_number}` : ''}${trNote} · Kelompok ${ag?.name || '-'} · Mode ${sch.scheduling_mode}`;
         })()}
         maxWidthClass="max-w-6xl"
       >
@@ -2700,9 +3541,22 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           const targetMap = new Map<string, AssessmentAssignment[]>();
           for (const asg of allScheduleAssignments) {
             const emp = db.employees.find((e) => e.nip === asg.target_employee_nip);
-            const storeId = emp?.store_id || sch.target_store_id || '';
-            if (visibleStoreIds && storeId && !visibleStoreIds.includes(storeId)) {
-              continue;
+            if (visibleStoreIds) {
+              const matchesSnapshot = Boolean(
+                asg.target_store_id_snapshot &&
+                  visibleStoreIds.includes(asg.target_store_id_snapshot)
+              );
+              const matchesEmpStore = Boolean(
+                emp &&
+                  (visibleStoreIds.includes(emp.store_id) ||
+                    visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(emp)))
+              );
+              const matchesScheduleStore = Boolean(
+                sch.target_store_id && visibleStoreIds.includes(sch.target_store_id)
+              );
+              if (!matchesSnapshot && !matchesEmpStore && !matchesScheduleStore) {
+                continue;
+              }
             }
             const list = targetMap.get(asg.target_employee_nip) || [];
             list.push(asg);
@@ -2811,8 +3665,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           return (
             <div className="space-y-4">
               {!canSeeAssessorNames && (
-                <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-                  <EyeOff className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                  <EyeOff className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                   <p>
                     Identitas penilai pada kelompok <strong>{ag?.name || '-'}</strong> disamarkan sebagai{' '}
                     <strong>Penilai 1, Penilai 2 (Anonim)</strong> sesuai pengaturan Hak Akses Penilai. Anda tetap dapat melihat progres dan isi penilaian tiap penilai.
@@ -2821,10 +3675,10 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               )}
 
               {/* Filter & Summary Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <div className="relative w-full sm:w-56">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                     <input
                       type="text"
                       value={matrixSearch}
@@ -2835,27 +3689,35 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                           : 'Cari karyawan atau NIP...'
                       }
                       aria-label="Cari karyawan dalam matriks penilai"
-                      className="h-8 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none"
+                      className="h-8 w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-8 pr-2.5 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
                     />
                   </div>
 
-                  <select
+                  <SearchableSelect
                     value={matrixStoreFilter}
-                    onChange={(e) => setMatrixStoreFilter(e.target.value)}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Toko ({availableStoreIds.length})</option>
-                    {availableStoreIds.map((stId) => {
-                      const st = db.stores.find((s) => s.id === stId);
-                      return (
-                        <option key={stId} value={stId}>
-                          {st ? formatStoreLabel(st) : 'Penempatan Umum'}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    onChange={(val) => setMatrixStoreFilter(val)}
+                    searchable
+                    compact
+                    placeholder={`Semua Toko (${availableStoreIds.length})`}
+                    searchPlaceholder="Cari toko / lokasi..."
+                    ariaLabel="Filter Toko Matriks"
+                    buttonClassName="w-auto min-w-[160px]"
+                    options={[
+                      {
+                        value: 'ALL',
+                        label: `Semua Toko (${availableStoreIds.length})`,
+                      },
+                      ...availableStoreIds.map((stId) => {
+                        const st = db.stores.find((s) => s.id === stId);
+                        return {
+                          value: stId,
+                          label: st ? formatStoreLabel(st) : 'Penempatan Umum',
+                        };
+                      }),
+                    ]}
+                  />
 
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-0.5 text-xs">
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5 text-xs">
                     {(
                       [
                         { id: 'ALL', label: 'Semua' },
@@ -2869,8 +3731,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                         onClick={() => setMatrixStatusFilter(opt.id)}
                         className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                           matrixStatusFilter === opt.id
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                         }`}
                       >
                         {opt.label}
@@ -2879,16 +3741,16 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-4 text-xs text-slate-600 font-mono tabular-nums">
+                <div className="flex items-center gap-4 text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
                   <span>{targetMap.size} Karyawan</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-semibold text-slate-900">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
                     {totalDone}/{scopedAssignmentsAll.length} Selesai
                   </span>
                   {canSeeAssessorNames && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 font-sans text-emerald-700 font-medium">
+                      <span className="inline-flex items-center gap-1 font-sans text-emerald-700 dark:text-emerald-400 font-medium">
                         <Eye className="h-3.5 w-3.5" />
                         Identitas Terbuka
                       </span>
@@ -2898,15 +3760,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               </div>
 
               {/* Legend */}
-              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 px-1">
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 dark:text-slate-400 px-1">
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="inline-flex h-4 w-4 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-700">
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="h-3 w-3" />
                   </span>
                   Sudah Menilai (klik sel untuk lihat detail jawaban &amp; nilai)
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="inline-flex h-4 w-4 items-center justify-center rounded border border-amber-200 bg-amber-50 text-amber-700">
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400">
                     <Clock className="h-3 w-3" />
                   </span>
                   Belum Menilai
@@ -2914,7 +3776,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               </div>
 
               {storeBuckets.size === 0 ? (
-                <div className="rounded-xl border border-slate-200 bg-white px-6 py-10 text-center text-xs text-slate-500">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-6 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
                   Tidak ada data penugasan penilai yang sesuai filter saat ini.
                 </div>
               ) : (
@@ -2934,16 +3796,16 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                     return (
                       <div
                         key={storeId}
-                        className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+                        className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-                          <h3 className="text-xs font-bold text-slate-900">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-4 py-2.5">
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             {st ? formatStoreLabel(st) : 'Penempatan Umum'}
                           </h3>
-                          <div className="flex items-center gap-2 text-[11px] text-slate-600 font-mono tabular-nums">
+                          <div className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
                             <span>{sortedRows.length} karyawan</span>
                             <span aria-hidden="true">·</span>
-                            <span className="font-semibold text-slate-800">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
                               {storeDone}/{storeAssignments.length} selesai
                             </span>
                           </div>
@@ -2951,12 +3813,12 @@ export const ScheduledAssessmentsPage: React.FC = () => {
 
                         <div className="overflow-x-auto">
                           <table className="w-full min-w-[780px] border-collapse text-left text-xs">
-                            <thead className="border-b border-slate-200 bg-slate-50/60 text-slate-600">
+                            <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/50 text-slate-600 dark:text-slate-400">
                               <tr>
-                                <th className="min-w-[190px] bg-slate-50 px-3.5 py-2.5 font-semibold whitespace-nowrap border-r border-slate-200">
+                                <th className="min-w-[190px] bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2.5 font-semibold whitespace-nowrap border-r border-slate-200 dark:border-slate-800">
                                   Nama Karyawan
                                 </th>
-                                <th className="min-w-[80px] px-3 py-2.5 font-semibold text-center whitespace-nowrap border-r border-slate-200">
+                                <th className="min-w-[80px] px-3 py-2.5 font-semibold text-center whitespace-nowrap border-r border-slate-200 dark:border-slate-800">
                                   Aktual
                                 </th>
                                 {slotColumns.map((colIdx) => (
@@ -2969,24 +3831,24 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                 ))}
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                               {sortedRows.map((row) => {
                                 const displayEmpName = row.employee?.nickname?.trim()
                                   ? `${row.employee.name} (${row.employee.nickname.trim()})`
                                   : row.employee?.name || row.targetNip;
 
                                 return (
-                                  <tr key={row.targetNip} className="hover:bg-slate-50/50">
-                                    <td className="bg-white px-3.5 py-2.5 border-r border-slate-200 min-w-[190px]">
-                                      <p className="font-semibold text-slate-900 leading-snug">
+                                  <tr key={row.targetNip} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/50">
+                                    <td className="bg-white dark:bg-slate-900 px-3.5 py-2.5 border-r border-slate-200 dark:border-slate-800 min-w-[190px]">
+                                      <p className="font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                                         {displayEmpName}
                                       </p>
-                                      <p className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                      <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                                         NIP {row.targetNip}
                                       </p>
                                     </td>
-                                    <td className="px-3 py-2.5 text-center border-r border-slate-200 bg-slate-50/40">
-                                      <span className="font-mono text-[11px] font-semibold text-slate-700">
+                                    <td className="px-3 py-2.5 text-center border-r border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/40">
+                                      <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                                         {row.positionCode}
                                       </span>
                                     </td>
@@ -2996,7 +3858,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                         return (
                                           <td
                                             key={colIdx}
-                                            className="px-2.5 py-2 text-center text-slate-300"
+                                            className="px-2.5 py-2 text-center text-slate-300 dark:text-slate-600"
                                           >
                                             —
                                           </td>
@@ -3030,8 +3892,8 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                             }
                                             className={`w-full rounded-lg border px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
                                               isDone
-                                                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                                                : 'border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                                                ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                                                : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50'
                                             } ${isDimmed ? 'opacity-35' : ''}`}
                                           >
                                             <div className="flex items-center justify-between gap-1.5">
@@ -3039,21 +3901,21 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                                 {assessorLabel}
                                               </span>
                                               {isDone ? (
-                                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                               ) : (
-                                                <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                                                <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                                               )}
                                             </div>
                                             <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono tabular-nums">
                                               <span
                                                 className={
-                                                  isDone ? 'text-emerald-700' : 'text-amber-700'
+                                                  isDone ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
                                                 }
                                               >
                                                 {isDone ? 'Selesai' : 'Belum'}
                                               </span>
                                               {isDone && evalScore !== null && (
-                                                <span className="font-bold text-emerald-800">
+                                                <span className="font-bold text-emerald-800 dark:text-emerald-300">
                                                   {evalScore}
                                                 </span>
                                               )}
@@ -3107,7 +3969,11 @@ export const ScheduledAssessmentsPage: React.FC = () => {
           if (!asg) return null;
           const asm = db.assessments.find((a) => a.id === asg.assessment_id);
           const assessor = db.employees.find((e) => e.nip === asg.assessor_nip);
-          const assessorPos = db.positions.find((p) => p.id === assessor?.position_id);
+          const effectiveAssessorPosId =
+            asg.assessor_position_id_snapshot || assessor?.position_id;
+          const assessorPos = db.positions.find(
+            (p) => p.id === effectiveAssessorPosId
+          );
           const canSeeAssessorNames = canUserViewAssessorNames(
             currentUser,
             asm?.assessment_group_id,
@@ -3128,43 +3994,53 @@ export const ScheduledAssessmentsPage: React.FC = () => {
 
           return (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs">
                 <div>
-                  <p className="text-slate-500">Penilai (P{selectedMatrixAssignment.slotNumber})</p>
-                  <p className="mt-0.5 font-semibold text-slate-900">
+                  <p className="text-slate-500 dark:text-slate-400">Penilai (P{selectedMatrixAssignment.slotNumber})</p>
+                  <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
                     {canSeeAssessorNames
                       ? assessor?.name || asg.assessor_nip
                       : `Penilai ${selectedMatrixAssignment.slotNumber} (Anonim)`}
                   </p>
                   {canSeeAssessorNames && (
-                    <p className="font-mono text-[11px] text-slate-500">
-                      NIP {asg.assessor_nip}
-                      {assessorPos ? ` · ${formatPositionLabel(assessorPos)}` : ''}
-                    </p>
+                    <>
+                      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        NIP {asg.assessor_nip}
+                        {assessorPos
+                          ? ` · Menilai sebagai ${formatPositionLabel(assessorPos)}`
+                          : ''}
+                      </p>
+                      {asg.assessor_source_category &&
+                        asg.assessor_source_category !== 'Utama' && (
+                          <p className="mt-0.5 text-[11px] font-medium text-orange-700 dark:text-orange-400">
+                            Jalur Track Record: {asg.assessor_source_category}
+                          </p>
+                        )}
+                    </>
                   )}
                 </div>
                 <div>
-                  <p className="text-slate-500">Status Pengisian</p>
+                  <p className="text-slate-500 dark:text-slate-400">Status Pengisian</p>
                   <p
                     className={`mt-0.5 font-semibold ${
-                      asg.status === 'completed' ? 'text-emerald-700' : 'text-amber-700'
+                      asg.status === 'completed' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
                     }`}
                   >
                     {asg.status === 'completed' ? 'Sudah Menilai' : 'Belum Menilai'}
                   </p>
                   {asg.submitted_at && (
-                    <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       {new Date(asg.submitted_at).toLocaleString('id-ID')}
                     </p>
                   )}
                 </div>
                 <div className="sm:text-right">
-                  <p className="text-slate-500">Skor Penilai Ini</p>
-                  <p className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900">
+                  <p className="text-slate-500 dark:text-slate-400">Skor Penilai Ini</p>
+                  <p className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                     {scoreResult.score !== null ? scoreResult.score : '—'}
                   </p>
                   {scoreResult.pendingEssayCount > 0 && (
-                    <p className="text-[11px] text-amber-700">
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
                       {scoreResult.pendingEssayCount} essay belum dinilai
                     </p>
                   )}
@@ -3172,15 +4048,15 @@ export const ScheduledAssessmentsPage: React.FC = () => {
               </div>
 
               <div className="space-y-2.5">
-                <h4 className="text-xs font-bold text-slate-800">
+                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
                   Daftar Pertanyaan &amp; Jawaban ({questionIds.length} butir)
                 </h4>
                 {questionIds.length === 0 ? (
-                  <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-4 text-xs text-slate-500">
+                  <p className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-4 py-4 text-xs text-slate-500 dark:text-slate-400">
                     Belum ada butir pertanyaan yang ditugaskan.
                   </p>
                 ) : (
-                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                     {questionIds.map((qId, qIdx) => {
                       const q = db.questions.find((qq) => qq.id === qId);
                       const ans = asg.answers.find((a) => a.question_id === qId);
@@ -3197,39 +4073,39 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       return (
                         <div key={qId} className="p-3.5 text-xs space-y-1.5">
                           <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-1.5 font-semibold text-slate-900 min-w-0">
+                            <div className="flex items-start gap-1.5 font-semibold text-slate-900 dark:text-slate-100 min-w-0">
                               <span className="font-mono shrink-0">{qIdx + 1}.</span>
                               <div className="min-w-0 space-y-0.5">
                                 <RichTextContent html={q?.title || qId} />
                                 {q?.description && (
                                   <RichTextContent
                                     html={q.description}
-                                    className="font-normal text-[11px] text-slate-500"
+                                    className="font-normal text-[11px] text-slate-500 dark:text-slate-400"
                                   />
                                 )}
                               </div>
                             </div>
-                            <span className="shrink-0 text-[11px] text-slate-500">
+                            <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">
                               {q?.type || 'Pertanyaan'}
                             </span>
                           </div>
 
                           {!ans ? (
-                            <p className="text-slate-400 italic">Belum diisi oleh penilai.</p>
+                            <p className="text-slate-400 dark:text-slate-500 italic">Belum diisi oleh penilai.</p>
                           ) : q?.type === 'Essay' ? (
                             <div className="space-y-1">
-                              <p className="rounded border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-700">
+                              <p className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-2 text-slate-700 dark:text-slate-300">
                                 {ans.essay_text || '(Kosong)'}
                               </p>
-                              <p className="font-mono text-[11px] text-slate-600 tabular-nums">
+                              <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                                 {ans.is_essay_graded
                                   ? `Skor manual: ${ans.numeric_score}`
                                   : 'Belum diberi skor numerik'}
                               </p>
                             </div>
                           ) : (
-                            <div className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-                              <span className="text-slate-800">
+                            <div className="flex items-center justify-between gap-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5">
+                              <span className="text-slate-800 dark:text-slate-200">
                                 {opt?.description ||
                                   customOpt?.label ||
                                   ans.selected_option_label ||
@@ -3237,7 +4113,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                                   ans.custom_option_id ||
                                   'Terisi'}
                               </span>
-                              <span className="font-mono font-bold tabular-nums text-slate-900 shrink-0">
+                              <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100 shrink-0">
                                 Skor: {ans.numeric_score ?? opt?.score ?? customOpt?.score ?? '—'}
                               </span>
                             </div>
@@ -3255,21 +4131,21 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openSwapModal(asg)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-orange-700 hover:bg-orange-100 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 px-3.5 py-2 text-xs font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Ganti Penilai
                     </button>
                   ) : (
                     swapEligibility.reason && (
-                      <p className="text-[11px] text-slate-400">{swapEligibility.reason}</p>
+                      <p className="text-[11px] text-slate-400 dark:text-slate-500">{swapEligibility.reason}</p>
                     )
                   )}
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedMatrixAssignment(null)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Tutup
                 </button>
@@ -3308,68 +4184,78 @@ export const ScheduledAssessmentsPage: React.FC = () => {
             )
             .map((a) => a.assessor_nip);
 
+          const targetCompareStoreId =
+            targetAsg.target_store_id_snapshot ||
+            (targetEmp ? getEmployeeEffectiveAssessmentStoreId(targetEmp) : '');
+
           const candidates = db.employees
             .filter((e) => {
-              if (!e.is_active) return false;
+              if (!isEmployeeCanAssess(e)) return false;
               if (e.nip === targetAsg.target_employee_nip) return false;
               if (e.nip === targetAsg.assessor_nip) return false;
               if (siblingAssessorNips.includes(e.nip)) return false;
               const q = swapSearch.trim().toLowerCase();
               if (!q) return true;
               const st = db.stores.find((s) => s.id === e.store_id);
+              const ovSt = hasActiveAssessmentStoreOverride(e)
+                ? db.stores.find((s) => s.id === getEmployeeEffectiveAssessmentStoreId(e))
+                : undefined;
               const pos = db.positions.find((p) => p.id === e.position_id);
               return (
                 e.name.toLowerCase().includes(q) ||
                 (e.nickname || '').toLowerCase().includes(q) ||
                 e.nip.toLowerCase().includes(q) ||
                 (st ? formatStoreLabel(st).toLowerCase().includes(q) : false) ||
+                (ovSt ? formatStoreLabel(ovSt).toLowerCase().includes(q) : false) ||
                 (pos ? formatPositionLabel(pos).toLowerCase().includes(q) : false)
               );
             })
             .sort((a, b) => {
-              const aSameStore = a.store_id === targetEmp?.store_id ? 0 : 1;
-              const bSameStore = b.store_id === targetEmp?.store_id ? 0 : 1;
+              const aSameStore =
+                getEmployeeEffectiveAssessmentStoreId(a) === targetCompareStoreId ? 0 : 1;
+              const bSameStore =
+                getEmployeeEffectiveAssessmentStoreId(b) === targetCompareStoreId ? 0 : 1;
               if (aSameStore !== bSameStore) return aSameStore - bSameStore;
               return a.name.localeCompare(b.name);
             });
 
           return (
             <form onSubmit={handleConfirmSwapAssessor} className="space-y-4">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 text-xs space-y-1">
                 <p>
                   Karyawan Dinilai:{' '}
-                  <strong className="text-slate-900">
+                  <strong className="text-slate-900 dark:text-slate-100">
                     {targetEmp?.name || targetAsg.target_employee_nip}
                   </strong>
                 </p>
                 <p>
                   Penilai Saat Ini:{' '}
-                  <strong className="text-slate-900">
+                  <strong className="text-slate-900 dark:text-slate-100">
                     {oldAssessor?.name || targetAsg.assessor_nip} (NIP {targetAsg.assessor_nip})
                   </strong>
                 </p>
               </div>
 
               {targetAsg.status === 'completed' && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
                   Penugasan ini sudah berstatus <strong>Selesai</strong>. Mengganti penilai (hak khusus SuperAdmin) akan mengatur ulang status penugasan ini menjadi <strong>Pending</strong> dan menghapus jawaban penilai sebelumnya agar penilai baru dapat mengisi ulang.
                 </div>
               )}
 
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                 <input
                   type="text"
                   value={swapSearch}
                   onChange={(e) => setSwapSearch(e.target.value)}
                   placeholder="Cari nama, panggilan, NIP, toko, atau posisi pengganti..."
-                  className="w-full rounded-lg border border-slate-200 pl-8 pr-3 py-2 text-xs text-slate-800 focus:border-orange-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 pl-8 pr-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:border-orange-500 focus:outline-none"
                 />
               </div>
 
-              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                 {candidates.length === 0 ? (
-                  <p className="px-4 py-6 text-center text-xs text-slate-400">
+                  <p className="px-4 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
                     Tidak ada penilai pengganti aktif yang memenuhi kriteria.
                   </p>
                 ) : (
@@ -3381,7 +4267,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                       <label
                         key={cand.nip}
                         className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs cursor-pointer transition-colors ${
-                          selected ? 'bg-orange-50' : 'hover:bg-slate-50'
+                          selected ? 'bg-orange-50 dark:bg-orange-950/40' : 'hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -3393,18 +4279,26 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                             className="accent-orange-600 h-4 w-4 shrink-0"
                           />
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 truncate">
+                            <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {cand.name}
                               {cand.nickname?.trim() ? ` (${cand.nickname.trim()})` : ''}
                             </p>
-                            <p className="font-mono text-[11px] text-slate-500 truncate">
+                            <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
                               NIP {cand.nip} · {pos ? formatPositionLabel(pos) : cand.position_id} ·{' '}
                               {st ? formatStoreLabel(st) : cand.store_id}
+                              {hasActiveAssessmentStoreOverride(cand) && (() => {
+                                const ovSt = db.stores.find(
+                                  (s) => s.id === getEmployeeEffectiveAssessmentStoreId(cand)
+                                );
+                                return ovSt
+                                  ? ` · Penilaian: ${ovSt.code?.trim() || ovSt.name}`
+                                  : '';
+                              })()}
                             </p>
                           </div>
                         </div>
                         {cand.store_id === targetEmp?.store_id && (
-                          <span className="shrink-0 text-[10px] font-semibold text-emerald-700">
+                          <span className="shrink-0 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
                             Satu Toko
                           </span>
                         )}
@@ -3418,7 +4312,7 @@ export const ScheduledAssessmentsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setSwapAssignmentId(null)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Batal
                 </button>

@@ -1,11 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  ClipboardCheck,
   History,
   KeyRound,
   LogOut,
   Menu,
+  Monitor,
+  Moon,
   RefreshCw,
+  Sun,
+  UserCircle2,
   Users,
   X,
 } from 'lucide-react';
@@ -21,13 +27,18 @@ import {
   StandardAwardFilledIcon,
 } from './SidebarIcons';
 import { useApp } from '../context/AppContext';
+import { useTheme } from '../context/ThemeContext';
 import type { MenuId } from '../types';
 import { MENU_ROUTES } from '../utils/routes';
 import { PWAInstallButton } from './PWAInstallButton';
 import { OfflineIndicator } from './OfflineIndicator';
-import { EmployeeProfileTrackModal } from './EmployeeProfileTrackModal';
+import { TopBarSearch } from './TopBarSearch';
 import { Modal } from './UIPrimitives';
-import { getVisibleStoreIdsForUser } from '../utils/scoringEngine';
+import {
+  getEmployeeEffectiveAssessmentStoreId,
+  getVisibleStoreIdsForUser,
+  hasActiveAssessmentStoreOverride,
+} from '../utils/scoringEngine';
 import { formatStoreLabel } from '../utils/formatters';
 
 interface MenuItemDef {
@@ -41,9 +52,10 @@ interface MenuItemDef {
 const ALL_MENUS: MenuItemDef[] = [
   { id: 'dashboard', label: 'Dashboard Penilaian', shortLabel: 'Dashboard', group: 'primary', icon: DashboardHomeIcon },
   { id: 'employees', label: 'Karyawan', shortLabel: 'Karyawan', group: 'primary', icon: Users },
+  { id: 'my-assessments', label: 'Penilaian', shortLabel: 'Penilaian', group: 'primary', icon: ClipboardCheck },
   { id: 'scheduled-assessments', label: 'Penilaian Terjadwal', shortLabel: 'Terjadwal', group: 'primary', icon: ScheduledDeckIcon },
   { id: 'group-assessments', label: 'Grup Asesment', shortLabel: 'Grup Asesmen', group: 'primary', icon: GroupAssessmentFilledIcon },
-  { id: 'assessments', label: 'Penilaian', shortLabel: 'Penilaian', group: 'configure', icon: AssessmentBoardIcon },
+  { id: 'assessments', label: 'Instrumen Penilaian', shortLabel: 'Instrumen', group: 'configure', icon: AssessmentBoardIcon },
   { id: 'assessment-standards', label: 'Standar Penilaian', shortLabel: 'Standar', group: 'configure', icon: StandardAwardFilledIcon },
   { id: 'assessment-groups', label: 'Kelompok Penilaian', shortLabel: 'Kelompok', group: 'configure', icon: AssessmentGroupFolderFilledIcon },
   { id: 'questions', label: 'Pertanyaan', shortLabel: 'Pertanyaan', group: 'configure', icon: QuestionCircleFilledIcon },
@@ -60,6 +72,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     currentUser,
     activeMenu,
     setActiveMenu,
+    navigateToTarget,
     canAccessMenu,
     logout,
     db,
@@ -67,6 +80,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     refreshFromSupabase,
     updatePassword,
   } = useApp();
+  const { theme, setTheme } = useTheme();
   const [retryingSync, setRetryingSync] = useState(false);
 
   const [expanded, setExpanded] = useState<boolean>(() => {
@@ -78,8 +92,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   });
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [profileTrackOpen, setProfileTrackOpen] = useState(false);
+  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [hoveredTooltip, setHoveredTooltip] = useState<{ label: string; top: number } | null>(
@@ -87,19 +102,22 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   );
 
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const notifMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
-      if (
-        accountMenuRef.current &&
-        !accountMenuRef.current.contains(e.target as Node)
-      ) {
+      const target = e.target as Node;
+      if (accountMenuRef.current && !accountMenuRef.current.contains(target)) {
         setAccountMenuOpen(false);
+      }
+      if (notifMenuRef.current && !notifMenuRef.current.contains(target)) {
+        setNotifMenuOpen(false);
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setAccountMenuOpen(false);
+        setNotifMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -150,9 +168,82 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           .filter(Boolean)
           .join(', ') || 'Toko Penempatan';
 
-  const pendingTaskCount = db.assessment_assignments.filter(
+  const pendingAssignments = db.assessment_assignments.filter(
     (a) => a.assessor_nip === currentUser.nip && a.status === 'pending'
-  ).length;
+  );
+  const pendingTaskCount = pendingAssignments.length;
+
+  const scopedEmployeeCount =
+    visibleStoreIds === null
+      ? db.employees.length
+      : db.employees.filter(
+          (emp) =>
+            visibleStoreIds.includes(emp.store_id) ||
+            (hasActiveAssessmentStoreOverride(emp) &&
+              visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(emp)))
+        ).length;
+
+  const scopedScheduleCount =
+    visibleStoreIds === null
+      ? db.scheduled_assessments.length
+      : db.scheduled_assessments.filter((s) => {
+          if (s.target_store_id && visibleStoreIds.includes(s.target_store_id)) {
+            return true;
+          }
+          if (
+            s.mass_assessor_store_id &&
+            visibleStoreIds.includes(s.mass_assessor_store_id)
+          ) {
+            return true;
+          }
+          if (s.target_employee_nip) {
+            const emp = db.employees.find((e) => e.nip === s.target_employee_nip);
+            if (
+              emp &&
+              (visibleStoreIds.includes(emp.store_id) ||
+                visibleStoreIds.includes(getEmployeeEffectiveAssessmentStoreId(emp)))
+            ) {
+              return true;
+            }
+          }
+          return db.assessment_assignments.some((asg) => {
+            if (asg.scheduled_assessment_id !== s.id) return false;
+            if (
+              asg.target_store_id_snapshot &&
+              visibleStoreIds.includes(asg.target_store_id_snapshot)
+            ) {
+              return true;
+            }
+            const targetEmp = db.employees.find(
+              (e) => e.nip === asg.target_employee_nip
+            );
+            return targetEmp
+              ? visibleStoreIds.includes(targetEmp.store_id) ||
+                  visibleStoreIds.includes(
+                    getEmployeeEffectiveAssessmentStoreId(targetEmp)
+                  )
+              : false;
+          });
+        }).length;
+
+  const menuCounts: Partial<Record<MenuId, number>> = {
+    employees: scopedEmployeeCount,
+    'my-assessments': pendingTaskCount,
+    'scheduled-assessments': scopedScheduleCount,
+    'group-assessments': db.group_assessments.length,
+    assessments: db.assessments.length,
+    'assessment-standards': db.assessment_standards.length,
+    'assessment-groups': db.assessment_groups.length,
+    questions: db.questions.length,
+    'question-groups': db.question_groups.length,
+    'answer-options': db.answer_options.length,
+  };
+
+  const renderCountBadge = (count: number) => (
+    <span className="ml-auto inline-flex min-w-[24px] shrink-0 items-center justify-center rounded-md border border-[#fde5a0] bg-[#fffbeb] px-1.5 py-0.5 text-[11px] font-semibold leading-none text-[#ad540d] tabular-nums dark:border-orange-900/60 dark:bg-orange-950/60 dark:text-orange-300">
+      {count}
+    </span>
+  );
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,7 +269,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     const Icon = item.icon;
     const isActive = activeMenu === item.id;
     const showTaskBadge =
-      item.id === 'scheduled-assessments' && pendingTaskCount > 0;
+      item.id === 'my-assessments' && pendingTaskCount > 0;
+    const rawCount = menuCounts[item.id];
+    const showCountBadge = typeof rawCount === 'number' && rawCount > 0;
 
     if (!expanded) {
       return (
@@ -200,13 +293,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             aria-label={item.label}
             className={`relative flex h-11 w-11 items-center justify-center rounded-xl transition-colors ${
               isActive
-                ? 'bg-orange-50 text-orange-600'
-                : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                ? 'bg-[#f4f4f5] dark:bg-slate-800 text-[#ad540d] dark:text-orange-400'
+                : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200'
             }`}
           >
             <Icon className="h-5 w-5" />
             {showTaskBadge && (
-              <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-orange-600" />
+              <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#ad540d] dark:bg-orange-400" />
             )}
           </a>
         </div>
@@ -223,40 +316,36 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         }}
         className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
           isActive
-            ? 'bg-orange-50 text-orange-700 font-semibold'
-            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            ? 'bg-[#f4f4f5] dark:bg-slate-800 text-[#ad540d] dark:text-orange-400 font-semibold'
+            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
         }`}
       >
         <Icon
           className={`h-[18px] w-[18px] shrink-0 ${
-            isActive ? 'text-orange-600' : 'text-slate-400'
+            isActive ? 'text-[#ad540d] dark:text-orange-400' : 'text-slate-400 dark:text-slate-500'
           }`}
         />
         <span className="flex-1 truncate text-left">{item.label}</span>
-        {showTaskBadge && (
-          <span className="font-mono text-[11px] font-bold text-orange-600 tabular-nums">
-            {pendingTaskCount}
-          </span>
-        )}
+        {showCountBadge && renderCountBadge(rawCount)}
       </a>
     );
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
       {/* Unified Full-Width Top Bar (Straight continuous bottom border, no sidebar line cutting through) */}
-      <header className="no-print sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b border-slate-200 bg-white pr-4 sm:pr-6">
+      <header className="no-print sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pr-4 sm:pr-6">
         {/* Left: Hamburger aligned with 72px rail + Logo & Portal Penilaian */}
         <div className="flex items-center min-w-0">
           <div className="hidden md:flex w-[72px] items-center justify-center shrink-0">
             <button
               type="button"
               onClick={toggleExpanded}
-              className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+              className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer"
               aria-label={expanded ? 'Ciutkan sidebar' : 'Perluas sidebar'}
               title={expanded ? 'Ciutkan menu' : 'Perluas menu'}
             >
-              <Menu className="h-5 w-5" />
+              {expanded ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
           <a
@@ -272,21 +361,150 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               alt="Portal Penilaian"
               className="h-8 w-8 object-contain shrink-0"
             />
-            <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
               Portal Penilaian
             </span>
           </a>
         </div>
 
-        {/* Right: PWA Install (optional) + Account Avatar Dropdown */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Right: Global Search + Notification Bell + Account Avatar Dropdown */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <PWAInstallButton />
 
+          <TopBarSearch />
+
+          {/* Notification Bell (Pending Assessment Tasks) */}
+          <div className="relative" ref={notifMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setNotifMenuOpen((o) => !o);
+                setAccountMenuOpen(false);
+              }}
+              aria-label={
+                pendingTaskCount > 0
+                  ? `Pemberitahuan, ${pendingTaskCount} tugas penilaian belum selesai`
+                  : 'Pemberitahuan'
+              }
+              aria-expanded={notifMenuOpen}
+              title={
+                pendingTaskCount > 0
+                  ? `${pendingTaskCount} tugas penilaian belum selesai`
+                  : 'Tidak ada tugas penilaian tertunda'
+              }
+              className={`relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                notifMenuOpen
+                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100'
+              }`}
+            >
+              <Bell className="h-[22px] w-[22px]" />
+              {pendingTaskCount > 0 && (
+                <span className="absolute -right-0.5 top-0.5 inline-flex min-w-[20px] items-center justify-center rounded-full border border-[#fde5a0] bg-[#fffbeb] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#ad540d] tabular-nums dark:border-orange-900/60 dark:bg-orange-950/90 dark:text-orange-300">
+                  {pendingTaskCount > 99 ? '99+' : pendingTaskCount}
+                </span>
+              )}
+            </button>
+
+            {notifMenuOpen && (
+              <div
+                role="dialog"
+                aria-label="Pemberitahuan Tugas Penilaian"
+                className="absolute right-0 mt-2 w-80 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 z-50"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 px-4 py-3">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Pemberitahuan
+                  </span>
+                  {pendingTaskCount > 0 && (
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                      {pendingTaskCount} belum selesai
+                    </span>
+                  )}
+                </div>
+
+                {pendingTaskCount === 0 ? (
+                  <div className="px-4 py-8 text-center">
+                    <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Tidak ada tugas penilaian tertunda
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+                      Semua tugas penilaian Anda sudah selesai.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {pendingAssignments.slice(0, 6).map((asg) => {
+                        const targetEmp = db.employees.find(
+                          (e) => e.nip === asg.target_employee_nip
+                        );
+                        const sch = db.scheduled_assessments.find(
+                          (s) => s.id === asg.scheduled_assessment_id
+                        );
+                        const assessment = sch
+                          ? db.assessments.find((a) => a.id === sch.assessment_id)
+                          : undefined;
+                        return (
+                          <button
+                            key={asg.id}
+                            type="button"
+                            onClick={() => {
+                              setNotifMenuOpen(false);
+                              navigateToTarget({
+                                menu: 'my-assessments',
+                                entityId: asg.id,
+                                searchQuery:
+                                  sch?.period_label ||
+                                  assessment?.name ||
+                                  targetEmp?.name ||
+                                  '',
+                              });
+                            }}
+                            className="flex w-full items-start gap-2.5 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                          >
+                            <ClipboardCheck className="mt-0.5 h-4 w-4 shrink-0 text-orange-600 dark:text-orange-400" />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                {targetEmp ? targetEmp.name : asg.target_employee_nip}
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                {[assessment?.name || 'Penilaian', sch?.period_label]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="border-t border-slate-100 dark:border-slate-800 p-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifMenuOpen(false);
+                          setActiveMenu('my-assessments');
+                        }}
+                        className="w-full rounded-lg py-2 text-center text-xs font-semibold text-[#ad540d] dark:text-orange-400 hover:bg-[#fffbeb] dark:hover:bg-orange-950/40 transition-colors cursor-pointer"
+                      >
+                        Lihat semua penilaian
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Account Avatar Dropdown (Minimal Reference Style) */}
           <div className="relative" ref={accountMenuRef}>
             <button
               type="button"
-              onClick={() => setAccountMenuOpen((o) => !o)}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-50 text-xs font-bold text-orange-700 border border-orange-200 hover:bg-orange-100 hover:border-orange-300 transition-colors cursor-pointer"
+              onClick={() => {
+                setAccountMenuOpen((o) => !o);
+                setNotifMenuOpen(false);
+              }}
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-950 dark:bg-slate-100 text-xs font-bold tracking-wide text-white dark:text-slate-950 hover:opacity-90 transition-opacity cursor-pointer"
               aria-label="Menu Akun"
               aria-expanded={accountMenuOpen}
               title={currentUser.name}
@@ -295,59 +513,91 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
 
             {accountMenuOpen && (
-              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 bg-white shadow-lg py-1.5 z-50">
-                <div className="px-4 py-2.5 border-b border-slate-100">
-                  <p className="text-sm font-semibold text-slate-900 truncate">
+              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 overflow-hidden z-50">
+                {/* User Name Header */}
+                <div className="flex items-center gap-2.5 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
+                  <UserCircle2 className="h-5 w-5 shrink-0 text-slate-400 dark:text-slate-500" />
+                  <p
+                    className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate"
+                    title={currentUser.name}
+                  >
                     {currentUser.name}
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-500 truncate">
-                    {currentUser.role} ·{' '}
-                    {currentUser.nip === 'MASTER'
-                      ? 'Non-Karyawan'
-                      : `NIP ${currentUser.nip}`}
-                  </p>
-                  {currentUser.email && (
-                    <p className="mt-0.5 text-[11px] text-slate-400 truncate">
-                      {currentUser.email}
-                    </p>
-                  )}
                 </div>
 
-                <div className="py-1">
-                  {currentUser.nip !== 'MASTER' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setProfileTrackOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <History className="h-4 w-4 text-slate-400" />
-                      <span>Profil &amp; Track Record Saya</span>
-                    </button>
-                  )}
+                {/* 3-Mode Theme Switcher (Light | Dark | Sesuai Perangkat) */}
+                <div
+                  role="group"
+                  aria-label="Pilih mode tampilan"
+                  className="grid grid-cols-3 gap-1 p-2 border-b border-slate-100 dark:border-slate-800"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setTheme('light')}
+                    aria-label="Mode Terang"
+                    aria-pressed={theme === 'light'}
+                    title="Mode Terang"
+                    className={`flex h-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      theme === 'light'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-[#f09e0f] dark:text-orange-400'
+                        : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-700 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    <Sun className="h-[18px] w-[18px]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme('dark')}
+                    aria-label="Mode Gelap"
+                    aria-pressed={theme === 'dark'}
+                    title="Mode Gelap"
+                    className={`flex h-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-[#f09e0f] dark:text-orange-400'
+                        : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-700 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    <Moon className="h-[18px] w-[18px]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTheme('system')}
+                    aria-label="Sesuai Perangkat"
+                    aria-pressed={theme === 'system'}
+                    title="Sesuai Perangkat"
+                    className={`flex h-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      theme === 'system'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-[#f09e0f] dark:text-orange-400'
+                        : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/60 hover:text-slate-700 dark:hover:text-slate-300'
+                    }`}
+                  >
+                    <Monitor className="h-[18px] w-[18px]" />
+                  </button>
+                </div>
+
+                {/* Actions: Only Ubah Password & Keluar */}
+                <div className="py-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setAccountMenuOpen(false);
                       setPasswordModalOpen(true);
                     }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
                   >
-                    <KeyRound className="h-4 w-4 text-slate-400" />
+                    <KeyRound className="h-4 w-4 text-slate-400 dark:text-slate-500" />
                     <span>Ubah Password</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setAccountMenuOpen(false);
-                      logout();
+                      setLogoutConfirmOpen(true);
                     }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2 text-xs font-medium text-red-600 hover:bg-red-50 cursor-pointer"
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
                   >
-                    <LogOut className="h-4 w-4 text-red-500" />
-                    <span>Log Out</span>
+                    <LogOut className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+                    <span>Keluar</span>
                   </button>
                 </div>
               </div>
@@ -360,12 +610,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <div className="flex flex-1 min-w-0">
         {/* Desktop Sidebar (Starts cleanly below Top Bar, no footer account card, no horizontal scroll) */}
         <aside
-          className={`no-print hidden md:flex md:sticky md:top-16 md:h-[calc(100vh-4rem)] flex-col border-r border-slate-200 bg-white transition-all duration-150 shrink-0 z-30 ${
+          className={`no-print hidden md:flex md:sticky md:top-16 md:h-[calc(100vh-4rem)] flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition-all duration-150 shrink-0 z-30 ${
             expanded ? 'w-[256px]' : 'w-[72px]'
           }`}
         >
           <nav
-            className={`flex-1 overflow-y-auto overflow-x-hidden ${
+            className={`no-scrollbar flex-1 overflow-y-auto overflow-x-hidden ${
               expanded ? 'px-3 py-4' : 'px-2 py-4'
             }`}
           >
@@ -378,12 +628,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 <div
                   className={
                     expanded
-                      ? 'my-4 border-t border-slate-100 pt-4'
-                      : 'my-4 mx-auto w-7 border-t border-slate-200'
+                      ? 'my-4 border-t border-slate-100 dark:border-slate-800 pt-4'
+                      : 'my-4 mx-auto w-7 border-t border-slate-200 dark:border-slate-800'
                   }
                 >
                   {expanded && (
-                    <p className="px-3 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                    <p className="px-3 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 dark:text-slate-500 uppercase">
                       Configure
                     </p>
                   )}
@@ -397,7 +647,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           {(activityLogsMenu || configMenu) && (
             <div
-              className={`mt-auto shrink-0 border-t border-slate-200/80 ${
+              className={`mt-auto shrink-0 border-t border-slate-200/80 dark:border-slate-800 ${
                 expanded ? 'px-3 py-3 space-y-1' : 'px-2 py-3 space-y-1.5'
               }`}
             >
@@ -407,15 +657,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           )}
         </aside>
 
-        {/* Fixed White Speech-Bubble Tooltip with Left Caret for Collapsed Rail */}
+        {/* Fixed Speech-Bubble Tooltip with Left Caret for Collapsed Rail */}
         {!expanded && hoveredTooltip && (
           <div
             style={{ top: hoveredTooltip.top, left: 80 }}
-            className="pointer-events-none fixed z-50 -translate-y-1/2 whitespace-nowrap rounded-lg border border-slate-200/90 bg-white px-3.5 py-2 text-sm font-medium text-slate-900 shadow-[0_4px_16px_rgba(15,23,42,0.12)] hidden md:block"
+            className="pointer-events-none fixed z-50 -translate-y-1/2 whitespace-nowrap rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-sm font-medium text-slate-900 dark:text-slate-100 shadow-[0_4px_16px_rgba(15,23,42,0.12)] dark:shadow-[0_4px_16px_rgba(0,0,0,0.45)] hidden md:block"
           >
             <span
               aria-hidden="true"
-              className="absolute -left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 rotate-45 border-b border-l border-slate-200/90 bg-white"
+              className="absolute -left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 rotate-45 border-b border-l border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800"
             />
             <span className="relative z-10">{hoveredTooltip.label}</span>
           </div>
@@ -425,14 +675,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <div className="flex flex-1 flex-col min-w-0 pb-20 md:pb-0">
           <main className="flex-1 w-full p-4 sm:p-6 lg:p-8">
             {tableErrors.length > 0 && (
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-800 dark:text-red-200">
                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                  <AlertTriangle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                   <div className="min-w-0">
-                    <p className="font-semibold text-red-900">
+                    <p className="font-semibold text-red-900 dark:text-red-100">
                       Koneksi pembacaan data Supabase mengalami kendala ({tableErrors.length} tabel)
                     </p>
-                    <p className="mt-0.5 text-[11px] text-red-700 break-words">
+                    <p className="mt-0.5 text-[11px] text-red-700 dark:text-red-300 break-words">
                       {tableErrors[0]}
                     </p>
                   </div>
@@ -448,7 +698,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       setRetryingSync(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100/60 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100/60 dark:hover:bg-red-950/60 disabled:opacity-60 cursor-pointer whitespace-nowrap"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${retryingSync ? 'animate-spin' : ''}`} />
                   {retryingSync ? 'Memuat Ulang...' : 'Muat Ulang Data'}
@@ -461,7 +711,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </div>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md">
+      <nav className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md">
         <div className="grid grid-cols-4 h-16">
           {mobileBottomMenus.map((item) => {
             const Icon = item.icon;
@@ -475,7 +725,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   setActiveMenu(item.id);
                 }}
                 className={`flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium transition-colors ${
-                  isActive ? 'text-orange-600 font-semibold' : 'text-slate-500'
+                  isActive
+                    ? 'text-[#ad540d] dark:text-orange-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 <Icon className="h-5 w-5 mb-1" />
@@ -488,8 +740,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             onClick={() => setMobileDrawerOpen(true)}
             className={`flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium ${
               !mobileBottomMenus.some((m) => m.id === activeMenu)
-                ? 'text-orange-600 font-semibold'
-                : 'text-slate-500'
+                ? 'text-[#ad540d] dark:text-orange-400 font-semibold'
+                : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <Menu className="h-5 w-5 mb-1" />
@@ -500,29 +752,82 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Mobile Slide-Up Menu Drawer */}
       {mobileDrawerOpen && (
-        <div className="no-print md:hidden fixed inset-0 z-50 flex items-end bg-slate-900/50">
-          <div className="w-full rounded-t-2xl bg-white p-5 max-h-[82vh] overflow-y-auto">
-            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-300" />
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div className="no-print md:hidden fixed inset-0 z-50 flex items-end bg-slate-900/50 dark:bg-black/70">
+          <div className="w-full rounded-t-2xl bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 p-5 max-h-[82vh] overflow-y-auto">
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <div>
-                <p className="text-sm font-bold text-slate-900">{currentUser.name}</p>
-                <p className="text-xs text-slate-500">
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100">{currentUser.name}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {currentUser.role} · {scopeLabel}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(false)}
-                className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-2 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-5 w-5" />
               </button>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-3.5 py-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Mode Tampilan
+              </span>
+              <div
+                role="group"
+                aria-label="Pilih mode tampilan"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-700"
+              >
+                <button
+                  type="button"
+                  onClick={() => setTheme('light')}
+                  aria-label="Mode Terang"
+                  aria-pressed={theme === 'light'}
+                  className={`inline-flex h-7 w-8 items-center justify-center rounded-md transition-colors ${
+                    theme === 'light'
+                      ? 'bg-white dark:bg-slate-800 text-[#f09e0f] dark:text-orange-400 shadow-xs'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme('dark')}
+                  aria-label="Mode Gelap"
+                  aria-pressed={theme === 'dark'}
+                  className={`inline-flex h-7 w-8 items-center justify-center rounded-md transition-colors ${
+                    theme === 'dark'
+                      ? 'bg-white dark:bg-slate-800 text-[#f09e0f] dark:text-orange-400 shadow-xs'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  <Moon className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme('system')}
+                  aria-label="Sesuai Perangkat"
+                  aria-pressed={theme === 'system'}
+                  className={`inline-flex h-7 w-8 items-center justify-center rounded-md transition-colors ${
+                    theme === 'system'
+                      ? 'bg-white dark:bg-slate-800 text-[#f09e0f] dark:text-orange-400 shadow-xs'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-3 grid grid-cols-1 gap-1.5">
               {accessibleMenus.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeMenu === item.id;
+                const rawCount = menuCounts[item.id];
+                const showCountBadge = typeof rawCount === 'number' && rawCount > 0;
                 return (
                   <a
                     key={item.id}
@@ -534,32 +839,36 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     }}
                     className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium min-h-[44px] ${
                       isActive
-                        ? 'bg-orange-50 text-orange-700 font-semibold'
-                        : 'text-slate-700 hover:bg-slate-50'
+                        ? 'bg-[#f4f4f5] dark:bg-slate-800 text-[#ad540d] dark:text-orange-400 font-semibold'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70'
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span className="flex-1 text-left">{item.label}</span>
+                    <span className="flex-1 text-left truncate">{item.label}</span>
+                    {showCountBadge && renderCountBadge(rawCount)}
                   </a>
                 );
               })}
             </div>
 
-            <div className="mt-4 flex gap-2 border-t border-slate-100 pt-4">
+            <div className="mt-4 flex gap-2 border-t border-slate-100 dark:border-slate-800 pt-4">
               <button
                 type="button"
                 onClick={() => {
                   setMobileDrawerOpen(false);
                   setPasswordModalOpen(true);
                 }}
-                className="flex-1 rounded-xl border border-slate-200 py-2.5 text-xs font-semibold text-slate-700"
+                className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
                 Ubah Password
               </button>
               <button
                 type="button"
-                onClick={logout}
-                className="flex-1 rounded-xl bg-red-50 py-2.5 text-xs font-semibold text-red-700"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setLogoutConfirmOpen(true);
+                }}
+                className="flex-1 rounded-xl bg-red-50 dark:bg-red-950/50 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300"
               >
                 Log Out
               </button>
@@ -578,39 +887,39 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       >
         <form onSubmit={handleSavePassword} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Password Baru (min. 6 karakter)
             </label>
             <input
               type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
               minLength={6}
               required
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Konfirmasi Password Baru
             </label>
             <input
               type="password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
               minLength={6}
               required
             />
             {confirmPassword && newPassword !== confirmPassword && (
-              <p className="mt-1 text-xs text-red-600">Konfirmasi password tidak sama.</p>
+              <p className="mt-1 text-xs text-red-600 dark:text-red-400">Konfirmasi password tidak sama.</p>
             )}
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setPasswordModalOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               Batal
             </button>
@@ -626,17 +935,42 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </form>
       </Modal>
 
-      <OfflineIndicator />
+      {/* Logout Confirmation Modal */}
+      <Modal
+        open={logoutConfirmOpen}
+        onClose={() => setLogoutConfirmOpen(false)}
+        title="Konfirmasi Log Out"
+        maxWidthClass="max-w-sm"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            Apakah Anda yakin ingin keluar dari akun{' '}
+            <strong className="text-slate-900 dark:text-slate-100">{currentUser.name}</strong>?
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setLogoutConfirmOpen(false)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLogoutConfirmOpen(false);
+                void logout();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Ya, Log Out
+            </button>
+          </div>
+        </div>
+      </Modal>
 
-      {profileTrackOpen && currentUser.nip !== 'MASTER' && (
-        <EmployeeProfileTrackModal
-          employee={
-            db.employees.find((e) => e.nip === currentUser.nip) || currentUser
-          }
-          onClose={() => setProfileTrackOpen(false)}
-          canManage={currentUser.role === 'SuperAdmin'}
-        />
-      )}
+      <OfflineIndicator />
     </div>
   );
 };

@@ -10,12 +10,14 @@ import type {
   AssessorCompositionRule,
   AuditMutationMeta,
   DeletedRecordEntry,
+  Division,
   Employee,
   EmployeeHandlingStore,
   EmployeeRoleTrack,
   EmploymentStatusConfig,
   GroupAssessment,
   GroupAssessmentComponent,
+  LocationType,
   Position,
   PresenceRubric,
   Question,
@@ -29,6 +31,8 @@ import type {
 } from '../types';
 import {
   formatAreaLabel,
+  formatDivisionLabel,
+  formatLocationTypeLabel,
   formatPositionLabel,
   formatStoreLabel,
 } from './formatters';
@@ -111,18 +115,61 @@ export function softDeleteMainEntity(
       });
     }
 
+    case 'location_type': {
+      const target = (prev.location_types || []).find((x) => x.id === entityKey);
+      if (!target) return prev;
+      const entry = buildTrashEntry(actor, {
+        entity_type: 'location_type',
+        record_scope: 'main',
+        entity_key: target.id,
+        module_name: 'Konfigurasi · Jenis Lokasi',
+        item_label: formatLocationTypeLabel(target),
+        payload: { record: target },
+      });
+      return pushTrash(entry, {
+        ...prev,
+        location_types: (prev.location_types || []).filter((x) => x.id !== entityKey),
+      });
+    }
+
+    case 'division': {
+      const target = (prev.divisions || []).find((x) => x.id === entityKey);
+      if (!target) return prev;
+      const locType = (prev.location_types || []).find((lt) => lt.id === target.location_type_id);
+      const entry = buildTrashEntry(actor, {
+        entity_type: 'division',
+        record_scope: 'main',
+        entity_key: target.id,
+        module_name: 'Konfigurasi · Divisi',
+        item_label: formatDivisionLabel(target),
+        parent_ref: target.location_type_id || '',
+        parent_label: locType ? formatLocationTypeLabel(locType) : '',
+        payload: { record: target },
+      });
+      return pushTrash(entry, {
+        ...prev,
+        divisions: (prev.divisions || []).filter((x) => x.id !== entityKey),
+      });
+    }
+
     case 'store': {
       const target = prev.stores.find((x) => x.id === entityKey);
       if (!target) return prev;
       const area = prev.areas.find((a) => a.id === target.area_id);
+      const locType = (prev.location_types || []).find((lt) => lt.id === target.location_type_id);
       const entry = buildTrashEntry(actor, {
         entity_type: 'store',
         record_scope: 'main',
         entity_key: target.id,
-        module_name: 'Konfigurasi · Toko',
+        module_name: 'Konfigurasi · Lokasi Penempatan',
         item_label: formatStoreLabel(target),
         parent_ref: target.area_id,
-        parent_label: area ? formatAreaLabel(area) : '',
+        parent_label: [
+          area ? formatAreaLabel(area) : '',
+          locType ? formatLocationTypeLabel(locType) : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
         payload: { record: target },
         store_id: target.id,
         area_id: target.area_id,
@@ -136,12 +183,15 @@ export function softDeleteMainEntity(
     case 'position': {
       const target = prev.positions.find((x) => x.id === entityKey);
       if (!target) return prev;
+      const div = (prev.divisions || []).find((d) => d.id === target.division_id);
       const entry = buildTrashEntry(actor, {
         entity_type: 'position',
         record_scope: 'main',
         entity_key: target.id,
         module_name: 'Konfigurasi · Posisi',
         item_label: formatPositionLabel(target),
+        parent_ref: target.division_id || '',
+        parent_label: div ? formatDivisionLabel(div) : '',
         payload: { record: target },
       });
       return pushTrash(entry, {
@@ -467,28 +517,86 @@ export function restoreTrashRecord(
       return makeSuccess({ ...prev, areas: [...prev.areas, record] }, `Area "${entry.item_label}" dipulihkan.`);
     }
 
+    case 'location_type': {
+      const record = payload.record as LocationType | undefined;
+      if (!record?.id) {
+        return { ok: false, errorTitle: 'Payload Tidak Valid', errorMessage: 'Data Jenis Lokasi tidak lengkap.' };
+      }
+      if ((prev.location_types || []).some((x) => x.id === record.id)) {
+        return { ok: false, errorTitle: 'Sudah Ada', errorMessage: `Jenis Lokasi "${entry.item_label}" sudah ada di daftar aktif.` };
+      }
+      return makeSuccess(
+        { ...prev, location_types: [...(prev.location_types || []), record] },
+        `Jenis Lokasi "${entry.item_label}" dipulihkan.`
+      );
+    }
+
+    case 'division': {
+      const record = payload.record as Division | undefined;
+      if (!record?.id) {
+        return { ok: false, errorTitle: 'Payload Tidak Valid', errorMessage: 'Data Divisi tidak lengkap.' };
+      }
+      if (
+        record.location_type_id &&
+        !(prev.location_types || []).some((lt) => lt.id === record.location_type_id)
+      ) {
+        return {
+          ok: false,
+          errorTitle: 'Jenis Lokasi Induk Belum Aktif',
+          errorMessage: 'Jenis Lokasi induk divisi ini masih berada di Data Terhapus atau telah dihapus permanen. Pulihkan Jenis Lokasi induknya terlebih dahulu.',
+        };
+      }
+      if ((prev.divisions || []).some((x) => x.id === record.id)) {
+        return { ok: false, errorTitle: 'Sudah Ada', errorMessage: `Divisi "${entry.item_label}" sudah ada di daftar aktif.` };
+      }
+      return makeSuccess(
+        { ...prev, divisions: [...(prev.divisions || []), record] },
+        `Divisi "${entry.item_label}" dipulihkan.`
+      );
+    }
+
     case 'store': {
       const record = payload.record as Store | undefined;
       if (!record?.id) {
-        return { ok: false, errorTitle: 'Payload Tidak Valid', errorMessage: 'Data Toko tidak lengkap.' };
+        return { ok: false, errorTitle: 'Payload Tidak Valid', errorMessage: 'Data Lokasi Penempatan tidak lengkap.' };
       }
       if (record.area_id && !prev.areas.some((a) => a.id === record.area_id)) {
         return {
           ok: false,
           errorTitle: 'Area Induk Belum Aktif',
-          errorMessage: 'Area induk toko ini masih berada di Data Terhapus atau telah dihapus permanen. Pulihkan Area induknya terlebih dahulu.',
+          errorMessage: 'Area induk lokasi ini masih berada di Data Terhapus atau telah dihapus permanen. Pulihkan Area induknya terlebih dahulu.',
+        };
+      }
+      if (
+        record.location_type_id &&
+        !(prev.location_types || []).some((lt) => lt.id === record.location_type_id)
+      ) {
+        return {
+          ok: false,
+          errorTitle: 'Jenis Lokasi Induk Belum Aktif',
+          errorMessage: 'Jenis Lokasi induk lokasi ini masih berada di Data Terhapus atau telah dihapus permanen. Pulihkan Jenis Lokasi induknya terlebih dahulu.',
         };
       }
       if (prev.stores.some((x) => x.id === record.id)) {
-        return { ok: false, errorTitle: 'Sudah Ada', errorMessage: `Toko "${entry.item_label}" sudah ada di daftar aktif.` };
+        return { ok: false, errorTitle: 'Sudah Ada', errorMessage: `Lokasi Penempatan "${entry.item_label}" sudah ada di daftar aktif.` };
       }
-      return makeSuccess({ ...prev, stores: [...prev.stores, record] }, `Toko "${entry.item_label}" dipulihkan.`);
+      return makeSuccess({ ...prev, stores: [...prev.stores, record] }, `Lokasi Penempatan "${entry.item_label}" dipulihkan.`);
     }
 
     case 'position': {
       const record = payload.record as Position | undefined;
       if (!record?.id) {
         return { ok: false, errorTitle: 'Payload Tidak Valid', errorMessage: 'Data Posisi tidak lengkap.' };
+      }
+      if (
+        record.division_id &&
+        !(prev.divisions || []).some((d) => d.id === record.division_id)
+      ) {
+        return {
+          ok: false,
+          errorTitle: 'Divisi Induk Belum Aktif',
+          errorMessage: 'Divisi induk posisi ini masih berada di Data Terhapus atau telah dihapus permanen. Pulihkan Divisi induknya terlebih dahulu.',
+        };
       }
       if (prev.positions.some((x) => x.id === record.id)) {
         return { ok: false, errorTitle: 'Sudah Ada', errorMessage: `Posisi "${entry.item_label}" sudah ada di daftar aktif.` };

@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Database, Edit2, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
@@ -20,7 +20,13 @@ import {
 } from '../components/TableControls';
 
 export const AnswerOptionsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -40,6 +46,14 @@ export const AnswerOptionsPage: React.FC = () => {
   }, []);
 
   const table = useTableState(db.answer_options, { filterFn });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'answer-options') return;
+    if (pendingNavTarget.searchQuery) {
+      table.setSearch(pendingNavTarget.searchQuery);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget]);
 
   const openCreate = () => {
     setEditingId(null);
@@ -119,10 +133,12 @@ export const AnswerOptionsPage: React.FC = () => {
           <button
             type="button"
             onClick={openCreate}
-            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+            aria-label="Tambah Pilihan Jawaban"
+            title="Tambah Pilihan Jawaban"
+            className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Pilihan Jawaban
+            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span className="hidden sm:inline">Tambah Pilihan Jawaban</span>
           </button>
         }
       />
@@ -144,7 +160,7 @@ export const AnswerOptionsPage: React.FC = () => {
           />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="min-w-[240px] px-4 py-3 font-semibold">Deskripsi Opsi</th>
                   <th className="min-w-[190px] w-[30%] px-4 py-3 font-semibold">Catatan</th>
@@ -156,19 +172,19 @@ export const AnswerOptionsPage: React.FC = () => {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {table.paginatedItems.length === 0 ? (
                   <EmptyTableRow colSpan={4} onReset={table.resetAll} />
                 ) : (
                   table.paginatedItems.map((opt) => (
-                    <tr key={opt.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 font-medium text-slate-900 break-words">
+                    <tr key={opt.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100 break-words">
                         {opt.description}
                       </td>
-                      <td className="px-4 py-3 text-slate-500 break-words">
+                      <td className="px-4 py-3 text-slate-500 dark:text-slate-400 break-words">
                         {opt.notes || '-'}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold text-orange-600 tabular-nums">
+                      <td className="px-4 py-3 text-right font-mono font-bold text-orange-600 dark:text-orange-400 tabular-nums">
                         {opt.score}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -176,14 +192,14 @@ export const AnswerOptionsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openEdit(opt)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                           >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                           </button>
                           <button
                             type="button"
                             onClick={() => setDeleteTarget(opt)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -213,30 +229,30 @@ export const AnswerOptionsPage: React.FC = () => {
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Deskripsi *
             </label>
             <textarea
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Catatan (Opsional)
             </label>
             <textarea
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Nilai *
             </label>
             <input
@@ -244,7 +260,7 @@ export const AnswerOptionsPage: React.FC = () => {
               step="0.1"
               value={score}
               onChange={(e) => setScore(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
               required
             />
           </div>
@@ -252,7 +268,7 @@ export const AnswerOptionsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setFormOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
             >
               Batal
             </button>

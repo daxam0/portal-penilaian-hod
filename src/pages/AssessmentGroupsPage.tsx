@@ -1,9 +1,14 @@
-import React, { useCallback, useState } from 'react';
-import { Edit2, FolderKanban, Plus, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Edit2, FolderKanban, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { softDeleteMainEntity } from '../utils/trashVault';
+import {
+  getNextGroupSortOrder,
+  moveOrderedGroup,
+  sortOrderedGroups,
+} from '../utils/groupOrdering';
 import type { AssessmentGroup } from '../types';
 import {
   Card,
@@ -20,7 +25,13 @@ import {
 } from '../components/TableControls';
 
 export const AssessmentGroupsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -37,7 +48,33 @@ export const AssessmentGroupsPage: React.FC = () => {
     );
   }, []);
 
-  const table = useTableState(db.assessment_groups, { filterFn });
+  const orderedAssessmentGroups = useMemo(
+    () => sortOrderedGroups(db.assessment_groups),
+    [db.assessment_groups]
+  );
+
+  const table = useTableState(orderedAssessmentGroups, { filterFn });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'assessment-groups') return;
+    if (pendingNavTarget.searchQuery) {
+      table.setSearch(pendingNavTarget.searchQuery);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget]);
+  const isOrderingBlocked =
+    Boolean(table.search.trim()) || table.activeFilterCount > 0;
+
+  const moveAssessmentGroup = useCallback(
+    (groupId: string, direction: 'up' | 'down') => {
+      mutateDb((prev) => {
+        const nextGroups = moveOrderedGroup(prev.assessment_groups, groupId, direction);
+        if (!nextGroups) return prev;
+        return { ...prev, assessment_groups: nextGroups };
+      });
+    },
+    [mutateDb]
+  );
 
   const openCreate = () => {
     setEditingId(null);
@@ -73,7 +110,12 @@ export const AssessmentGroupsPage: React.FC = () => {
         ...prev,
         assessment_groups: [
           ...prev.assessment_groups,
-          { id: newUuid(), name: name.trim(), notes: notes.trim() },
+          {
+            id: newUuid(),
+            name: name.trim(),
+            notes: notes.trim(),
+            sort_order: getNextGroupSortOrder(prev.assessment_groups),
+          },
         ],
       };
     });
@@ -103,10 +145,12 @@ export const AssessmentGroupsPage: React.FC = () => {
           <button
             type="button"
             onClick={openCreate}
-            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+            aria-label="Tambah Kelompok"
+            title="Tambah Kelompok"
+            className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Tambah Kelompok
+            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span className="hidden sm:inline">Tambah Kelompok</span>
           </button>
         }
       />
@@ -128,47 +172,83 @@ export const AssessmentGroupsPage: React.FC = () => {
           />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
                   <th className="min-w-[280px] px-4 py-3 font-semibold">Nama Kelompok</th>
                   <th className="min-w-[200px] w-[32%] px-4 py-3 font-semibold">Catatan</th>
-                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <th className="min-w-[165px] w-40 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {table.paginatedItems.length === 0 ? (
                   <EmptyTableRow colSpan={3} onReset={table.resetAll} />
                 ) : (
-                  table.paginatedItems.map((ag) => (
-                    <tr key={ag.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="px-4 py-3 font-semibold text-slate-900 break-words">
-                        {ag.name}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 break-words">
-                        {ag.notes}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(ag)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(ag)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                  table.paginatedItems.map((ag, rowIdx) => {
+                    const globalIdx = (table.page - 1) * table.pageSize + rowIdx;
+                    return (
+                      <tr key={ag.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                        <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
+                          {ag.name}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
+                          {ag.notes}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
+                              <button
+                                type="button"
+                                disabled={isOrderingBlocked || globalIdx <= 0}
+                                onClick={() => moveAssessmentGroup(ag.id, 'up')}
+                                title={
+                                  isOrderingBlocked
+                                    ? 'Hapus pencarian/filter untuk mengubah urutan'
+                                    : `Naikkan urutan "${ag.name}"`
+                                }
+                                aria-label={`Naikkan urutan ${ag.name}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  isOrderingBlocked ||
+                                  globalIdx >= orderedAssessmentGroups.length - 1
+                                }
+                                onClick={() => moveAssessmentGroup(ag.id, 'down')}
+                                title={
+                                  isOrderingBlocked
+                                    ? 'Hapus pencarian/filter untuk mengubah urutan'
+                                    : `Turunkan urutan "${ag.name}"`
+                                }
+                                aria-label={`Turunkan urutan ${ag.name}`}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openEdit(ag)}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(ag)}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -191,26 +271,26 @@ export const AssessmentGroupsPage: React.FC = () => {
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Nama *
             </label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Catatan *
             </label>
             <textarea
               rows={3}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
@@ -218,7 +298,7 @@ export const AssessmentGroupsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setFormOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
             >
               Batal
             </button>

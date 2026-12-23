@@ -1,6 +1,9 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { SearchableSelect } from '../components/SearchableSelect';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Award,
   ChevronRight,
   Edit2,
@@ -16,12 +19,19 @@ import { newUuid } from '../utils/uuid';
 import { getEmploymentStatusOptions, formatPositionLabel } from '../utils/formatters';
 import { isAllYearsStandard } from '../utils/scoringEngine';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
+import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
 import type {
   AssessmentStandard,
   DeletedRecordEntry,
+  PsychometricStandardConfig,
   StandardInterval,
   StandardMode,
 } from '../types';
+import {
+  PsychometricConfigBuilder,
+  createDefaultPsychometricConfig,
+  createDefaultPsychometricIntervals,
+} from '../components/PsychometricConfigBuilder';
 import {
   Card,
   ConfirmDeleteModal,
@@ -31,6 +41,7 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
@@ -52,6 +63,7 @@ interface StandardDraftItem {
   mode: StandardMode;
   passing_score: number;
   intervals: StandardInterval[];
+  psychometric_config?: PsychometricStandardConfig;
 }
 
 interface StandardBatchFormState {
@@ -79,7 +91,13 @@ const createDefaultIntervals = (): StandardInterval[] => [
 ];
 
 export const AssessmentStandardsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -126,7 +144,9 @@ export const AssessmentStandardsPage: React.FC = () => {
   }, [db.assessment_standards, groupIdSet]);
 
   const folderSections = useMemo<StandardFolderSection[]>(() => {
-    const sections: StandardFolderSection[] = db.assessment_groups.map((ag) => ({
+    const orderedGroups = sortOrderedGroups(db.assessment_groups);
+
+    const sections: StandardFolderSection[] = orderedGroups.map((ag) => ({
       id: ag.id,
       name: ag.name,
       notes: ag.notes,
@@ -146,6 +166,17 @@ export const AssessmentStandardsPage: React.FC = () => {
     return sections;
   }, [db.assessment_groups, groupCountMap]);
 
+  const moveAssessmentGroup = useCallback(
+    (groupId: string, direction: 'up' | 'down') => {
+      mutateDb((prev) => {
+        const nextGroups = moveOrderedGroup(prev.assessment_groups, groupId, direction);
+        if (!nextGroups) return prev;
+        return { ...prev, assessment_groups: nextGroups };
+      });
+    },
+    [mutateDb]
+  );
+
   const selectedFolder = useMemo(
     () =>
       selectedGroupId
@@ -164,11 +195,13 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'assessment_group_id',
         label: 'Kelompok Penilaian',
+        multi: true,
         options: db.assessment_groups.map((ag) => ({ value: ag.id, label: ag.name })),
       },
       {
         key: 'employment_status',
         label: 'Jenis Karyawan',
+        multi: true,
         options: [
           { value: '__ALL_TYPES__', label: 'Semua Jenis Karyawan' },
           ...employmentStatusOptions.map((st) => ({ value: st, label: st })),
@@ -177,6 +210,7 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'position_id',
         label: 'Posisi',
+        multi: true,
         options: db.positions.map((p) => ({
           value: p.id,
           label: formatPositionLabel(p),
@@ -185,6 +219,7 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'year_scope',
         label: 'Cakupan Tahun',
+        multi: false,
         options: [
           { value: 'ALL_YEARS', label: 'Semua Tahun' },
           { value: 'PER_YEAR', label: 'Per Tahun Tertentu' },
@@ -193,9 +228,14 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'mode',
         label: 'Mode Standar',
+        multi: true,
         options: [
           { value: 'Batas Aman', label: 'Batas Aman' },
           { value: 'Matriks Interval', label: 'Matriks Interval' },
+          {
+            value: 'Psikotest / Profiling Dimensi',
+            label: 'Psikotest / Profiling Dimensi',
+          },
         ],
       },
     ],
@@ -207,6 +247,7 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'employment_status',
         label: 'Jenis Karyawan',
+        multi: true,
         options: [
           { value: '__ALL_TYPES__', label: 'Semua Jenis Karyawan' },
           ...employmentStatusOptions.map((st) => ({ value: st, label: st })),
@@ -215,6 +256,7 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'position_id',
         label: 'Posisi',
+        multi: true,
         options: db.positions.map((p) => ({
           value: p.id,
           label: formatPositionLabel(p),
@@ -223,6 +265,7 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'year_scope',
         label: 'Cakupan Tahun',
+        multi: false,
         options: [
           { value: 'ALL_YEARS', label: 'Semua Tahun' },
           { value: 'PER_YEAR', label: 'Per Tahun Tertentu' },
@@ -231,9 +274,14 @@ export const AssessmentStandardsPage: React.FC = () => {
       {
         key: 'mode',
         label: 'Mode Standar',
+        multi: true,
         options: [
           { value: 'Batas Aman', label: 'Batas Aman' },
           { value: 'Matriks Interval', label: 'Matriks Interval' },
+          {
+            value: 'Psikotest / Profiling Dimensi',
+            label: 'Psikotest / Profiling Dimensi',
+          },
         ],
       },
     ],
@@ -243,26 +291,25 @@ export const AssessmentStandardsPage: React.FC = () => {
   const matchStandard = useCallback(
     (std: AssessmentStandard, searchLower: string, filters: Record<string, string>) => {
       if (
-        filters.assessment_group_id &&
-        std.assessment_group_id !== filters.assessment_group_id
+        !matchesMultiFilter(filters.assessment_group_id, std.assessment_group_id)
       ) {
         return false;
       }
       const stdEmpType = (std.employment_status || '').trim();
-      if (filters.employment_status === '__ALL_TYPES__' && stdEmpType !== '') {
-        return false;
-      }
       if (
-        filters.employment_status &&
-        filters.employment_status !== '__ALL_TYPES__' &&
-        stdEmpType !== filters.employment_status
+        !matchesMultiFilter(
+          filters.employment_status,
+          stdEmpType || '__ALL_TYPES__'
+        )
       ) {
         return false;
       }
-      if (filters.position_id && std.position_id !== filters.position_id) return false;
+      if (!matchesMultiFilter(filters.position_id, std.position_id)) {
+        return false;
+      }
       if (filters.year_scope === 'ALL_YEARS' && !isAllYearsStandard(std)) return false;
       if (filters.year_scope === 'PER_YEAR' && isAllYearsStandard(std)) return false;
-      if (filters.mode && std.mode !== filters.mode) return false;
+      if (!matchesMultiFilter(filters.mode, std.mode)) return false;
       if (!searchLower) return true;
 
       const agName =
@@ -303,6 +350,15 @@ export const AssessmentStandardsPage: React.FC = () => {
   }, [db.assessment_standards, selectedFolder, groupIdSet]);
 
   const folderTable = useTableState(folderStandards, { filterFn: matchStandard });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'assessment-standards') return;
+    setSelectedGroupId(null);
+    if (pendingNavTarget.searchQuery) {
+      globalTable.setSearch(pendingNavTarget.searchQuery);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget]);
 
   const hasGlobalQuery =
     globalTable.search.trim().length > 0 || globalTable.activeFilterCount > 0;
@@ -397,6 +453,7 @@ export const AssessmentStandardsPage: React.FC = () => {
           mode: 'Batas Aman',
           passing_score: 75,
           intervals: createDefaultIntervals(),
+          psychometric_config: createDefaultPsychometricConfig(db.question_groups),
         },
       ],
     });
@@ -424,7 +481,12 @@ export const AssessmentStandardsPage: React.FC = () => {
           intervals:
             std.intervals && std.intervals.length > 0
               ? structuredClone(std.intervals)
-              : createDefaultIntervals(),
+              : std.mode === 'Psikotest / Profiling Dimensi'
+                ? createDefaultPsychometricIntervals('normalized_100')
+                : createDefaultIntervals(),
+          psychometric_config: std.psychometric_config
+            ? structuredClone(std.psychometric_config)
+            : createDefaultPsychometricConfig(db.question_groups),
         },
       ],
     });
@@ -445,6 +507,7 @@ export const AssessmentStandardsPage: React.FC = () => {
       db.positions[0]?.id ||
       '';
 
+    const inheritedMode = lastItem?.mode || 'Batas Aman';
     setFormState({
       ...formState,
       items: [
@@ -453,9 +516,16 @@ export const AssessmentStandardsPage: React.FC = () => {
           id: newUuid(),
           employment_status: inheritedEmpStatus,
           position_id: nextPos,
-          mode: lastItem?.mode || 'Batas Aman',
+          mode: inheritedMode,
           passing_score: lastItem?.passing_score ?? 75,
-          intervals: createDefaultIntervals(),
+          intervals:
+            inheritedMode === 'Psikotest / Profiling Dimensi'
+              ? createDefaultPsychometricIntervals('normalized_100')
+              : createDefaultIntervals(),
+          psychometric_config:
+            lastItem?.psychometric_config
+              ? structuredClone(lastItem.psychometric_config)
+              : createDefaultPsychometricConfig(db.question_groups),
         },
       ],
     });
@@ -569,6 +639,33 @@ export const AssessmentStandardsPage: React.FC = () => {
         );
         return;
       }
+      if (item.mode === 'Psikotest / Profiling Dimensi') {
+        const pCfg = item.psychometric_config;
+        if (!pCfg || !pCfg.question_group_id) {
+          showToast(
+            'Validasi Mode Psikotest',
+            `Standar #${idx + 1}: Kelompok Pertanyaan Sumber Dimensi wajib dipilih.`,
+            'error'
+          );
+          return;
+        }
+        if (item.intervals.length === 0) {
+          showToast(
+            'Validasi Mode Psikotest',
+            `Standar #${idx + 1}: Minimal harus ada 1 interval kelayakan total.`,
+            'error'
+          );
+          return;
+        }
+        if (pCfg.dimension_default_intervals.length === 0) {
+          showToast(
+            'Validasi Mode Psikotest',
+            `Standar #${idx + 1}: Minimal harus ada 1 interval standar per dimensi.`,
+            'error'
+          );
+          return;
+        }
+      }
     }
 
     const recordsToSave: AssessmentStandard[] = formState.items.map((item) => ({
@@ -581,6 +678,10 @@ export const AssessmentStandardsPage: React.FC = () => {
       mode: item.mode,
       passing_score: item.mode === 'Batas Aman' ? item.passing_score : undefined,
       intervals: item.intervals,
+      psychometric_config:
+        item.mode === 'Psikotest / Profiling Dimensi'
+          ? item.psychometric_config
+          : undefined,
     }));
 
     mutateDb((prev) => {
@@ -693,8 +794,8 @@ export const AssessmentStandardsPage: React.FC = () => {
     const targetFolderId = ag ? ag.id : '__orphaned__';
 
     return (
-      <tr key={std.id} className="hover:bg-slate-50/70 align-top">
-        <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
+      <tr key={std.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+        <td className="px-4 py-3 text-center font-mono text-slate-400 dark:text-slate-500 tabular-nums align-top">
           {rowNumber}
         </td>
         {options?.showGroupColumn && (
@@ -702,40 +803,68 @@ export const AssessmentStandardsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => enterFolder(targetFolderId)}
-              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 hover:text-orange-600 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 dark:text-slate-300 hover:text-orange-600 dark:hover:text-orange-400 cursor-pointer"
               title="Buka folder kelompok ini"
             >
-              <Folder className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <Folder className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
               <span>{ag?.name || 'Tanpa Kelompok Aktif'}</span>
             </button>
           </td>
         )}
-        <td className="px-4 py-3 whitespace-nowrap text-slate-700">
+        <td className="px-4 py-3 whitespace-nowrap text-slate-700 dark:text-slate-300">
           {empTypeLabel ? (
-            <span className="font-medium text-slate-800">{empTypeLabel}</span>
+            <span className="font-medium text-slate-800 dark:text-slate-200">{empTypeLabel}</span>
           ) : (
-            <span className="text-slate-500">Semua Jenis</span>
+            <span className="text-slate-500 dark:text-slate-400">Semua Jenis</span>
           )}
         </td>
-        <td className="px-4 py-3 font-medium text-slate-800 whitespace-normal break-words">
+        <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200 whitespace-normal break-words">
           {pos ? formatPositionLabel(pos) : std.position_id}
         </td>
         <td className="px-4 py-3 text-center">
           {isAllYearsStandard(std) ? (
-            <span className="inline-block rounded-md border border-orange-200 bg-orange-50 px-2 py-0.5 text-[11px] font-semibold text-orange-700 whitespace-nowrap">
+            <span className="inline-block rounded-md border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 text-[11px] font-semibold text-orange-700 dark:text-orange-400 whitespace-nowrap">
               Semua Tahun
             </span>
           ) : (
-            <span className="font-mono tabular-nums text-slate-800">{std.year}</span>
+            <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{std.year}</span>
           )}
         </td>
-        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{std.mode}</td>
-        <td className="min-w-[260px] px-4 py-3 text-slate-600 whitespace-normal break-words leading-relaxed">
-          {std.mode === 'Batas Aman'
-            ? `Nilai Batas Aman >= ${std.passing_score}`
-            : std.intervals
-                .map((i) => `${i.min_score}–${i.max_score}: ${i.label}`)
-                .join(' · ')}
+        <td className="px-4 py-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">{std.mode}</td>
+        <td className="min-w-[260px] px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-normal break-words leading-relaxed">
+          {std.mode === 'Batas Aman' ? (
+            `Nilai Batas Aman >= ${std.passing_score}`
+          ) : std.mode === 'Psikotest / Profiling Dimensi' ? (
+            <div className="space-y-0.5 text-[11px]">
+              <div className="font-medium text-slate-800 dark:text-slate-200">
+                {(() => {
+                  const pCfg = std.psychometric_config;
+                  const qg = pCfg
+                    ? db.question_groups.find((g) => g.id === pCfg.question_group_id)
+                    : undefined;
+                  const dimCount = qg?.sub_categories?.length || 0;
+                  const modeLabel =
+                    pCfg?.total_score_mode === 'raw_sum'
+                      ? 'Skor Mentah'
+                      : 'Skala 0–100';
+                  return `${qg?.name || 'Sumber Dimensi'} (${dimCount} Dimensi) · ${modeLabel}${
+                    pCfg?.critical_factor_config?.enabled
+                      ? ` · Guardrail (${pCfg.critical_factor_config.critical_sub_category_ids.length} Kritis)`
+                      : ''
+                  }`;
+                })()}
+              </div>
+              <div className="text-slate-500 dark:text-slate-400">
+                {std.intervals
+                  .map((i) => `${i.min_score}–${i.max_score}: ${i.label}`)
+                  .join(' · ')}
+              </div>
+            </div>
+          ) : (
+            std.intervals
+              .map((i) => `${i.min_score}–${i.max_score}: ${i.label}`)
+              .join(' · ')
+          )}
         </td>
         {canEdit && (
           <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -745,9 +874,9 @@ export const AssessmentStandardsPage: React.FC = () => {
                 onClick={() => openEdit(std)}
                 title="Ubah standar penilaian"
                 aria-label="Ubah standar penilaian"
-                className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+                <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
               </button>
               <button
                 type="button"
@@ -764,7 +893,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                 }
                 title="Hapus standar penilaian"
                 aria-label="Hapus standar penilaian"
-                className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -795,10 +924,12 @@ export const AssessmentStandardsPage: React.FC = () => {
                     : undefined
                 )
               }
-              className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+              aria-label="Tambah Standar"
+              title="Tambah Standar"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Standar
+              <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden sm:inline">Tambah Standar</span>
             </button>
           )
         }
@@ -813,42 +944,42 @@ export const AssessmentStandardsPage: React.FC = () => {
       ) : selectedFolder ? (
         /* LEVEL 2: SUB-VIEW KHUSUS KELOMPOK PENILAIAN */
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50/70 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-4">
             <div className="flex min-w-0 flex-1 items-start sm:items-center gap-3.5">
               <button
                 type="button"
                 onClick={exitFolder}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Kembali
               </button>
 
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
                 <FolderOpen className="h-5 w-5" />
               </div>
 
               <div className="min-w-0 flex-1">
                 <nav
                   aria-label="Breadcrumb folder standar penilaian"
-                  className="flex items-center gap-1.5 text-[11px] text-slate-500"
+                  className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400"
                 >
                   <button
                     type="button"
                     onClick={exitFolder}
-                    className="hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                    className="hover:text-orange-600 dark:hover:text-orange-400 cursor-pointer whitespace-nowrap"
                   >
                     Semua Kelompok
                   </button>
-                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
-                  <span className="truncate font-medium text-slate-700">
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
+                  <span className="truncate font-medium text-slate-700 dark:text-slate-300">
                     {selectedFolder.name}
                   </span>
                 </nav>
-                <h2 className="mt-0.5 text-base font-bold text-slate-900 truncate">
+                <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                   {selectedFolder.name}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                   <span>{selectedFolder.totalCount} total standar</span>
                   {selectedFolder.notes && (
                     <>
@@ -865,9 +996,9 @@ export const AssessmentStandardsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={openGroupSettings}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
                 >
-                  <Settings className="h-3.5 w-3.5 text-slate-500" />
+                  <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                   Pengaturan Kelompok
                 </button>
               </div>
@@ -883,13 +1014,13 @@ export const AssessmentStandardsPage: React.FC = () => {
             onApplyFilters={folderTable.setAppliedFilters}
             onResetFilters={folderTable.resetFilters}
             leftContent={
-              <span className="text-xs text-slate-600 tabular-nums">
+              <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                 Menampilkan{' '}
-                <strong className="font-semibold text-slate-900">
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
                   {folderTable.totalItems}
                 </strong>{' '}
                 dari{' '}
-                <strong className="font-semibold text-slate-900">
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
                   {selectedFolder.totalCount}
                 </strong>{' '}
                 standar di kelompok ini
@@ -898,12 +1029,12 @@ export const AssessmentStandardsPage: React.FC = () => {
           />
 
           {selectedFolder.totalCount === 0 ? (
-            <div className="px-6 py-12 text-center text-xs text-slate-500">
-              <p className="font-medium text-slate-700">
+            <div className="px-6 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p className="font-medium text-slate-700 dark:text-slate-300">
                 Belum ada standar penilaian di kelompok &ldquo;{selectedFolder.name}
                 &rdquo;.
               </p>
-              <p className="mt-1 text-slate-500">
+              <p className="mt-1 text-slate-500 dark:text-slate-400">
                 {canEdit
                   ? 'Tambahkan standar kelulusan baru atau sesuaikan detail kelompok lewat Pengaturan Kelompok.'
                   : 'Belum ada aturan kelulusan yang ditetapkan untuk kelompok ini.'}
@@ -923,7 +1054,7 @@ export const AssessmentStandardsPage: React.FC = () => {
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[890px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
                       <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
@@ -944,7 +1075,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                       )}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {folderTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow
                         colSpan={canEdit ? 7 : 6}
@@ -985,10 +1116,10 @@ export const AssessmentStandardsPage: React.FC = () => {
             onResetFilters={globalTable.resetFilters}
             leftContent={
               hasGlobalQuery ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   <span>
                     Pencarian global:{' '}
-                    <strong className="font-semibold text-slate-900">
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
                       {globalTable.totalItems}
                     </strong>{' '}
                     standar ditemukan
@@ -997,18 +1128,18 @@ export const AssessmentStandardsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={globalTable.resetAll}
-                    className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                    className="font-semibold text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
                   >
                     Kembali ke daftar folder
                   </button>
                 </div>
               ) : (
-                <span className="text-xs text-slate-600 tabular-nums">
-                  <strong className="font-semibold text-slate-900">
+                <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
                     {folderSections.length}
                   </strong>{' '}
                   folder kelompok ·{' '}
-                  <strong className="font-semibold text-slate-900">
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
                     {db.assessment_standards.length}
                   </strong>{' '}
                   total standar
@@ -1018,72 +1149,103 @@ export const AssessmentStandardsPage: React.FC = () => {
           />
 
           {!hasGlobalQuery ? (
-            <div className="divide-y divide-slate-200">
-              {folderSections.map((section) => (
-                <div
-                  key={section.id}
-                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white hover:bg-orange-50/35 transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => enterFolder(section.id)}
-                    className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
-                  >
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {(() => {
+                const nonVirtualCount = folderSections.filter((s) => !s.isVirtual).length;
+                let nonVirtualCursor = 0;
+                return folderSections.map((section) => {
+                  const nonVirtualIdx = section.isVirtual ? -1 : nonVirtualCursor++;
+                  return (
                     <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-                        section.totalCount > 0
-                          ? 'border-orange-200 bg-orange-50/70 text-orange-600 group-hover:bg-orange-100/80'
-                          : 'border-slate-200 bg-slate-50 text-slate-400 group-hover:border-orange-200 group-hover:text-orange-500'
-                      }`}
+                      key={section.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 hover:bg-orange-50/35 dark:hover:bg-orange-950/35 transition-colors"
                     >
-                      <Folder className="h-4.5 w-4.5" />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-slate-900 group-hover:text-orange-700 transition-colors truncate">
-                        {section.name}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
-                        <span>{section.totalCount} standar</span>
-                        {section.notes && (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>{section.notes}</span>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-2 ml-auto">
-                    {canEdit && !section.isVirtual && (
                       <button
                         type="button"
-                        onClick={() => openCreate(section.id)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                        onClick={() => enterFolder(section.id)}
+                        className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                       >
-                        <Plus className="h-3.5 w-3.5 text-orange-600" />
-                        Tambah
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                            section.totalCount > 0
+                              ? 'border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 group-hover:bg-orange-100/80 dark:group-hover:bg-orange-950/50'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500 group-hover:border-orange-200 dark:group-hover:border-orange-800/70 group-hover:text-orange-500 dark:group-hover:text-orange-400'
+                          }`}
+                        >
+                          <Folder className="h-4.5 w-4.5" />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-orange-700 dark:group-hover:text-orange-400 transition-colors truncate">
+                            {section.name}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                            <span>{section.totalCount} standar</span>
+                            {section.notes && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <span>{section.notes}</span>
+                              </>
+                            )}
+                          </p>
+                        </div>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => enterFolder(section.id)}
-                      aria-label={`Buka kelompok ${section.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>Buka</span>
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+
+                      <div className="flex shrink-0 items-center gap-2 ml-auto">
+                        {canEdit && !section.isVirtual && (
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
+                            <button
+                              type="button"
+                              disabled={nonVirtualIdx <= 0}
+                              onClick={() => moveAssessmentGroup(section.id, 'up')}
+                              title={`Naikkan urutan "${section.name}"`}
+                              aria-label={`Naikkan urutan ${section.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={nonVirtualIdx >= nonVirtualCount - 1}
+                              onClick={() => moveAssessmentGroup(section.id, 'down')}
+                              title={`Turunkan urutan "${section.name}"`}
+                              aria-label={`Turunkan urutan ${section.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        {canEdit && !section.isVirtual && (
+                          <button
+                            type="button"
+                            onClick={() => openCreate(section.id)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                            Tambah
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => enterFolder(section.id)}
+                          aria-label={`Buka kelompok ${section.name}`}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Buka</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
             </div>
           ) : (
             <div>
               {matchingFoldersInGlobalSearch.length > 0 && (
-                <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3">
-                  <p className="text-[11px] font-semibold text-slate-600 mb-2">
+                <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-3">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-2">
                     Kelompok Penilaian yang cocok ({matchingFoldersInGlobalSearch.length})
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -1092,11 +1254,11 @@ export const AssessmentStandardsPage: React.FC = () => {
                         key={sec.id}
                         type="button"
                         onClick={() => enterFolder(sec.id)}
-                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer"
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer"
                       >
-                        <Folder className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+                        <Folder className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
                         <span>{sec.name}</span>
-                        <span className="text-slate-400 tabular-nums">
+                        <span className="text-slate-400 dark:text-slate-500 tabular-nums">
                           ({sec.totalCount} standar)
                         </span>
                       </button>
@@ -1107,7 +1269,7 @@ export const AssessmentStandardsPage: React.FC = () => {
 
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1050px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
                       <th className="min-w-[160px] px-4 py-2.5 font-semibold">Kelompok</th>
@@ -1129,7 +1291,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                       )}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {globalTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow
                         colSpan={canEdit ? 8 : 7}
@@ -1170,27 +1332,27 @@ export const AssessmentStandardsPage: React.FC = () => {
       >
         <form onSubmit={handleSaveGroupSettings} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Nama Kelompok *
             </label>
             <input
               type="text"
               value={groupFormName}
               onChange={(e) => setGroupFormName(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Catatan *
             </label>
             <textarea
               rows={3}
               value={groupFormNotes}
               onChange={(e) => setGroupFormNotes(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
@@ -1199,7 +1361,7 @@ export const AssessmentStandardsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setGroupSettingsOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               Batal
             </button>
@@ -1222,36 +1384,42 @@ export const AssessmentStandardsPage: React.FC = () => {
             ? undefined
             : 'Pilih Kelompok Penilaian dan Cakupan Periode Tahun 1x, lalu atur satu atau lebih standar posisi dan jenis karyawan di bawahnya.'
         }
-        maxWidthClass={editingId ? 'max-w-2xl' : 'max-w-4xl'}
+        maxWidthClass={
+          formState?.items.some((it) => it.mode === 'Psikotest / Profiling Dimensi')
+            ? 'max-w-5xl'
+            : editingId
+              ? 'max-w-2xl'
+              : 'max-w-4xl'
+        }
       >
         {formState && (
           <form onSubmit={handleSave} className="space-y-4">
             {/* Pengaturan Bersama (Pilih 1x) */}
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 p-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Kelompok Penilaian
                 </label>
-                <select
+                <SearchableSelect
+                  ariaLabel="Kelompok Penilaian"
                   value={formState.assessment_group_id}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setFormState({
                       ...formState,
-                      assessment_group_id: e.target.value,
+                      assessment_group_id: val,
                     })
                   }
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
-                >
-                  {db.assessment_groups.map((ag) => (
-                    <option key={ag.id} value={ag.id}>
-                      {ag.name}
-                    </option>
-                  ))}
-                </select>
+                  options={db.assessment_groups.map((ag) => ({
+                    value: ag.id,
+                    label: ag.name,
+                  }))}
+                  searchPlaceholder="Cari kelompok penilaian..."
+                  searchable={true}
+                />
               </div>
 
               <div className="space-y-2">
-                <label className="block text-xs font-semibold text-slate-700">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Cakupan Periode Tahun
                 </label>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1271,12 +1439,12 @@ export const AssessmentStandardsPage: React.FC = () => {
                     }}
                     className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
                       !formState.is_all_years
-                        ? 'border-orange-300 bg-white text-slate-900 shadow-xs'
-                        : 'border-slate-200 bg-transparent text-slate-600 hover:bg-white/70'
+                        ? 'border-orange-300 dark:border-orange-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'border-slate-200 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-400 hover:bg-white/70 dark:hover:bg-slate-800/70'
                     }`}
                   >
                     <p className="font-semibold">Berlaku per Tahun Tertentu</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                       Menentukan angka tahun spesifik (contoh: 2026) untuk semua baris di bawah.
                     </p>
                   </button>
@@ -1298,12 +1466,12 @@ export const AssessmentStandardsPage: React.FC = () => {
                     }}
                     className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
                       formState.is_all_years
-                        ? 'border-orange-300 bg-white text-slate-900 shadow-xs'
-                        : 'border-slate-200 bg-transparent text-slate-600 hover:bg-white/70'
+                        ? 'border-orange-300 dark:border-orange-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'border-slate-200 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-400 hover:bg-white/70 dark:hover:bg-slate-800/70'
                     }`}
                   >
                     <p className="font-semibold">Berlaku untuk Semua Periode Tahun</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                       Standar permanen lintas tahun (mis. Training / Orientasi) tanpa perlu input ulang.
                     </p>
                   </button>
@@ -1311,7 +1479,7 @@ export const AssessmentStandardsPage: React.FC = () => {
 
                 {!formState.is_all_years ? (
                   <div className="pt-1">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Tahun Berlaku *
                     </label>
                     <input
@@ -1328,11 +1496,11 @@ export const AssessmentStandardsPage: React.FC = () => {
                           year: e.target.value === '' ? null : val,
                         });
                       }}
-                      className="w-full sm:w-40 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums"
+                      className="w-full sm:w-40 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono tabular-nums"
                     />
                   </div>
                 ) : (
-                  <p className="rounded-md border border-orange-200/80 bg-orange-50/70 px-3 py-2 text-[11px] text-orange-800">
+                  <p className="rounded-md border border-orange-200/80 dark:border-orange-800/60 bg-orange-50/70 dark:bg-orange-950/40 px-3 py-2 text-[11px] text-orange-800 dark:text-orange-300">
                     Berlaku untuk seluruh periode tahun penilaian. Jika ada standar Per Tahun Tertentu untuk tahun jadwal yang sama, standar tahun spesifik akan diprioritaskan.
                   </p>
                 )}
@@ -1343,13 +1511,13 @@ export const AssessmentStandardsPage: React.FC = () => {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <h4 className="text-xs font-bold text-slate-800">
+                  <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
                     {editingId
                       ? 'Detail Standar Penilaian'
                       : 'Daftar Standar per Jenis Karyawan & Posisi'}
                   </h4>
                   {!editingId && (
-                    <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       {formState.items.length} baris standar akan disimpan untuk kelompok ini.
                     </p>
                   )}
@@ -1368,18 +1536,18 @@ export const AssessmentStandardsPage: React.FC = () => {
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3"
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3"
                     >
                       {!editingId && (
-                        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                          <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/70 pb-2">
+                          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tabular-nums">
                             Standar #{itemIdx + 1}
                           </span>
                           {formState.items.length > 1 && (
                             <button
                               type="button"
                               onClick={() => removeDraftItem(item.id)}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                               title={`Hapus Standar #${itemIdx + 1}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -1391,46 +1559,47 @@ export const AssessmentStandardsPage: React.FC = () => {
 
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
                         <div className="lg:col-span-3">
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Jenis Karyawan
                           </label>
-                          <select
+                          <SearchableSelect
+                            ariaLabel="Jenis Karyawan"
                             value={item.employment_status}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               updateDraftItem(item.id, {
-                                employment_status: e.target.value,
+                                employment_status: val,
                               })
                             }
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
-                          >
-                            <option value="">Semua Jenis Karyawan</option>
-                            {empOptionsList.map((st) => (
-                              <option key={st} value={st}>
-                                {st}
-                              </option>
-                            ))}
-                          </select>
+                            options={[
+                              { value: '', label: 'Semua Jenis Karyawan' },
+                              ...empOptionsList.map((st) => ({
+                                value: st,
+                                label: st,
+                              })),
+                            ]}
+                            searchPlaceholder="Cari jenis karyawan..."
+                          />
                         </div>
 
                         <div className="lg:col-span-4">
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Posisi *
                           </label>
-                          <select
+                          <SearchableSelect
+                            ariaLabel="Posisi"
                             value={item.position_id}
-                            onChange={(e) =>
+                            onChange={(val) =>
                               updateDraftItem(item.id, {
-                                position_id: e.target.value,
+                                position_id: val,
                               })
                             }
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
-                          >
-                            {db.positions.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {formatPositionLabel(p)}
-                              </option>
-                            ))}
-                          </select>
+                            options={db.positions.map((p) => ({
+                              value: p.id,
+                              label: formatPositionLabel(p),
+                            }))}
+                            searchPlaceholder="Cari posisi..."
+                            searchable={true}
+                          />
                         </div>
 
                         <div
@@ -1440,28 +1609,51 @@ export const AssessmentStandardsPage: React.FC = () => {
                               : 'lg:col-span-5'
                           }
                         >
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Mode Standar
                           </label>
-                          <select
+                          <SearchableSelect
+                            ariaLabel="Mode Standar"
                             value={item.mode}
-                            onChange={(e) =>
-                              updateDraftItem(item.id, {
-                                mode: e.target.value as StandardMode,
-                              })
-                            }
-                            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
-                          >
-                            <option value="Batas Aman">
-                              Batas Aman (Passing Grade Tunggal)
-                            </option>
-                            <option value="Matriks Interval">Matriks Interval</option>
-                          </select>
+                            onChange={(val) => {
+                              const nextMode = val as StandardMode;
+                              const isGenericDefaultIntervals =
+                                item.intervals.length === 2 &&
+                                item.intervals[0]?.label === 'Perlu Pembinaan' &&
+                                item.intervals[1]?.label === 'Memenuhi Standar';
+                              const patch: Partial<StandardDraftItem> = {
+                                mode: nextMode,
+                              };
+                              if (nextMode === 'Psikotest / Profiling Dimensi') {
+                                if (!item.psychometric_config) {
+                                  patch.psychometric_config =
+                                    createDefaultPsychometricConfig(db.question_groups);
+                                }
+                                if (isGenericDefaultIntervals || item.intervals.length === 0) {
+                                  patch.intervals =
+                                    createDefaultPsychometricIntervals('normalized_100');
+                                }
+                              }
+                              updateDraftItem(item.id, patch);
+                            }}
+                            options={[
+                              {
+                                value: 'Batas Aman',
+                                label: 'Batas Aman (Passing Grade Tunggal)',
+                              },
+                              { value: 'Matriks Interval', label: 'Matriks Interval' },
+                              {
+                                value: 'Psikotest / Profiling Dimensi',
+                                label: 'Psikotest / Profiling Dimensi',
+                              },
+                            ]}
+                            searchable={false}
+                          />
                         </div>
 
                         {item.mode === 'Batas Aman' && (
                           <div className="lg:col-span-2">
-                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                               Nilai Batas Aman
                             </label>
                             <input
@@ -1474,16 +1666,16 @@ export const AssessmentStandardsPage: React.FC = () => {
                                 })
                               }
                               title="Skala 0–100 atau 1–4"
-                              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums"
+                              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono tabular-nums"
                             />
                           </div>
                         )}
                       </div>
 
                       {item.mode === 'Matriks Interval' && (
-                        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                        <div className="space-y-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 p-3">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-semibold text-slate-700">
+                            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                               Rentang Interval Skor
                             </span>
                             <button
@@ -1502,7 +1694,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                   ],
                                 })
                               }
-                              className="rounded border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                             >
                               + Interval
                             </button>
@@ -1524,7 +1716,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                   };
                                   updateDraftItem(item.id, { intervals: next });
                                 }}
-                                className="col-span-2 rounded border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums"
+                                className="col-span-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1 font-mono tabular-nums"
                               />
                               <input
                                 type="number"
@@ -1538,7 +1730,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                   };
                                   updateDraftItem(item.id, { intervals: next });
                                 }}
-                                className="col-span-2 rounded border border-slate-200 bg-white px-2 py-1 font-mono tabular-nums"
+                                className="col-span-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1 font-mono tabular-nums"
                               />
                               <input
                                 type="text"
@@ -1548,7 +1740,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                   next[invIdx] = { ...inv, label: e.target.value };
                                   updateDraftItem(item.id, { intervals: next });
                                 }}
-                                className="col-span-5 rounded border border-slate-200 bg-white px-2 py-1"
+                                className="col-span-5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1"
                               />
                               <label className="col-span-2 flex items-center gap-1 cursor-pointer">
                                 <input
@@ -1576,13 +1768,38 @@ export const AssessmentStandardsPage: React.FC = () => {
                                     label: `Interval ${inv.min_score}–${inv.max_score} (${inv.label})`,
                                   })
                                 }
-                                className="col-span-1 text-red-500 cursor-pointer"
+                                className="col-span-1 text-red-500 dark:text-red-400 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           ))}
                         </div>
+                      )}
+
+                      {item.mode === 'Psikotest / Profiling Dimensi' && (
+                        <PsychometricConfigBuilder
+                          questionGroups={db.question_groups}
+                          intervals={item.intervals}
+                          config={
+                            item.psychometric_config ||
+                            createDefaultPsychometricConfig(db.question_groups)
+                          }
+                          onChangeIntervals={(nextIntervals) =>
+                            updateDraftItem(item.id, { intervals: nextIntervals })
+                          }
+                          onChangeConfig={(nextCfg) =>
+                            updateDraftItem(item.id, { psychometric_config: nextCfg })
+                          }
+                          onRequestDeleteInterval={(inv) =>
+                            setDeleteTarget({
+                              type: 'interval',
+                              id: inv.id,
+                              itemId: item.id,
+                              label: `Interval ${inv.min_score}–${inv.max_score} (${inv.label})`,
+                            })
+                          }
+                        />
                       )}
                     </div>
                   );
@@ -1593,7 +1810,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleAddDraftItem}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-orange-300 bg-orange-50/40 px-4 py-2.5 text-xs font-semibold text-orange-700 hover:bg-orange-50 cursor-pointer transition-colors whitespace-nowrap"
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-orange-300 dark:border-orange-700 bg-orange-50/40 dark:bg-orange-950/30 px-4 py-2.5 text-xs font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 cursor-pointer transition-colors whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Tambah Standar Posisi / Jenis Karyawan
@@ -1605,7 +1822,7 @@ export const AssessmentStandardsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 Batal
               </button>

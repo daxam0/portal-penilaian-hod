@@ -2,6 +2,8 @@ import type { MenuId } from '../types';
 
 export type ConfigTab =
   | 'areas'
+  | 'location-types'
+  | 'divisions'
   | 'stores'
   | 'positions'
   | 'employment-statuses'
@@ -11,6 +13,7 @@ export type ConfigTab =
 export const MENU_ROUTES: Record<MenuId, string> = {
   dashboard: '/dashboard',
   employees: '/karyawan',
+  'my-assessments': '/penilaian',
   'scheduled-assessments': '/penilaian-terjadwal',
   'group-assessments': '/grup-asesment',
   assessments: '/configure/instrumen-penilaian',
@@ -25,6 +28,8 @@ export const MENU_ROUTES: Record<MenuId, string> = {
 
 export const CONFIG_TAB_ROUTES: Record<ConfigTab, string> = {
   areas: '/configure/sistem/area',
+  'location-types': '/configure/sistem/jenis-lokasi',
+  divisions: '/configure/sistem/divisi',
   stores: '/configure/sistem/toko',
   positions: '/configure/sistem/posisi',
   'employment-statuses': '/configure/sistem/status-karyawan',
@@ -35,9 +40,10 @@ export const CONFIG_TAB_ROUTES: Record<ConfigTab, string> = {
 export const MENU_TITLES: Record<MenuId, string> = {
   dashboard: 'Dashboard Penilaian',
   employees: 'Karyawan',
+  'my-assessments': 'Penilaian',
   'scheduled-assessments': 'Penilaian Terjadwal',
   'group-assessments': 'Grup Asesment',
-  assessments: 'Penilaian',
+  assessments: 'Instrumen Penilaian',
   'assessment-standards': 'Standar Penilaian',
   'assessment-groups': 'Kelompok Penilaian',
   questions: 'Pertanyaan',
@@ -68,13 +74,16 @@ export function parseRouteFromPathname(pathname: string): ParsedRoute {
   if (clean.startsWith('/penilaian-terjadwal')) {
     return { menu: 'scheduled-assessments' };
   }
+  if (clean === '/penilaian' || clean.startsWith('/penilaian/')) {
+    return { menu: 'my-assessments' };
+  }
   if (clean.startsWith('/grup-asesment')) {
     return { menu: 'group-assessments' };
   }
   if (clean.startsWith('/riwayat-perubahan')) {
     return { menu: 'activity-logs' };
   }
-  if (clean.startsWith('/configure/instrumen-penilaian') || clean === '/penilaian') {
+  if (clean.startsWith('/configure/instrumen-penilaian')) {
     return { menu: 'assessments' };
   }
   if (clean.startsWith('/configure/standar-penilaian')) {

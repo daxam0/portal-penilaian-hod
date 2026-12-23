@@ -5,7 +5,13 @@ import type {
   AuditMutationMeta,
   Employee,
 } from '../types';
-import { formatAreaLabel, formatPositionLabel, formatStoreLabel } from './formatters';
+import {
+  formatAreaLabel,
+  formatDivisionLabel,
+  formatLocationTypeLabel,
+  formatPositionLabel,
+  formatStoreLabel,
+} from './formatters';
 import { stripHtmlToPlainText } from './richText';
 import { newUuid } from './uuid';
 
@@ -20,7 +26,9 @@ function resolveLocationContext(
   area_label: string;
 } {
   const store = storeId ? db.stores.find((s) => s.id === storeId) : undefined;
-  const resolvedAreaId = areaId || store?.area_id || '';
+  const resolvedAreaId = store
+    ? (store.area_id || '').trim()
+    : (areaId || '').trim();
   const area = resolvedAreaId
     ? db.areas.find((a) => a.id === resolvedAreaId)
     : undefined;
@@ -207,7 +215,90 @@ export function buildAutoAuditLogs(
     )
   );
 
-  // 2. Stores
+  // 1b. Location Types
+  logs.push(
+    ...diffCollection(
+      prev.location_types || [],
+      next.location_types || [],
+      (x) => x.id,
+      (lt) =>
+        makeBaseEntry(actor, next, {
+          module_name: 'Konfigurasi · Jenis Lokasi',
+          action_type: 'CREATE',
+          summary: `Menambahkan Jenis Lokasi ${formatLocationTypeLabel(lt)}`,
+          after_data: { code: lt.code, name: lt.name, description: lt.description },
+          target_ref: lt.id,
+        }),
+      (oldLt, newLt) => {
+        const diff = summarizeChangedFields(
+          oldLt as unknown as Record<string, unknown>,
+          newLt as unknown as Record<string, unknown>
+        );
+        return makeBaseEntry(actor, next, {
+          module_name: 'Konfigurasi · Jenis Lokasi',
+          action_type: 'UPDATE',
+          summary: `Mengubah Jenis Lokasi ${formatLocationTypeLabel(newLt)} (${diff.changedKeys.join(', ')})`,
+          before_data: diff.beforeData,
+          after_data: diff.afterData,
+          target_ref: newLt.id,
+        });
+      },
+      (lt) =>
+        makeBaseEntry(actor, prev, {
+          module_name: 'Konfigurasi · Jenis Lokasi',
+          action_type: 'DELETE',
+          summary: `Menghapus Jenis Lokasi ${formatLocationTypeLabel(lt)} (dipindah ke Data Terhapus)`,
+          before_data: { code: lt.code, name: lt.name },
+          target_ref: lt.id,
+        })
+    )
+  );
+
+  // 1c. Divisions
+  logs.push(
+    ...diffCollection(
+      prev.divisions || [],
+      next.divisions || [],
+      (x) => x.id,
+      (d) =>
+        makeBaseEntry(actor, next, {
+          module_name: 'Konfigurasi · Divisi',
+          action_type: 'CREATE',
+          summary: `Menambahkan Divisi ${formatDivisionLabel(d)}`,
+          after_data: {
+            code: d.code,
+            name: d.name,
+            location_type_id: d.location_type_id || null,
+            description: d.description,
+          },
+          target_ref: d.id,
+        }),
+      (oldD, newD) => {
+        const diff = summarizeChangedFields(
+          oldD as unknown as Record<string, unknown>,
+          newD as unknown as Record<string, unknown>
+        );
+        return makeBaseEntry(actor, next, {
+          module_name: 'Konfigurasi · Divisi',
+          action_type: 'UPDATE',
+          summary: `Mengubah Divisi ${formatDivisionLabel(newD)} (${diff.changedKeys.join(', ')})`,
+          before_data: diff.beforeData,
+          after_data: diff.afterData,
+          target_ref: newD.id,
+        });
+      },
+      (d) =>
+        makeBaseEntry(actor, prev, {
+          module_name: 'Konfigurasi · Divisi',
+          action_type: 'DELETE',
+          summary: `Menghapus Divisi ${formatDivisionLabel(d)} (dipindah ke Data Terhapus)`,
+          before_data: { code: d.code, name: d.name, location_type_id: d.location_type_id || null },
+          target_ref: d.id,
+        })
+    )
+  );
+
+  // 2. Stores (Lokasi Penempatan)
   logs.push(
     ...diffCollection(
       prev.stores,
@@ -215,13 +306,18 @@ export function buildAutoAuditLogs(
       (x) => x.id,
       (s) =>
         makeBaseEntry(actor, next, {
-          module_name: 'Konfigurasi · Toko',
+          module_name: 'Konfigurasi · Lokasi Penempatan',
           action_type: 'CREATE',
-          summary: `Menambahkan Toko ${formatStoreLabel(s)}`,
-          after_data: { code: s.code, name: s.name, area_id: s.area_id },
+          summary: `Menambahkan Lokasi Penempatan ${formatStoreLabel(s)}`,
+          after_data: {
+            code: s.code,
+            name: s.name,
+            area_id: (s.area_id || '').trim() || null,
+            location_type_id: s.location_type_id || null,
+          },
           target_ref: s.id,
           store_id: s.id,
-          area_id: s.area_id,
+          area_id: (s.area_id || '').trim(),
         }),
       (oldS, newS) => {
         const diff = summarizeChangedFields(
@@ -229,9 +325,9 @@ export function buildAutoAuditLogs(
           newS as unknown as Record<string, unknown>
         );
         return makeBaseEntry(actor, next, {
-          module_name: 'Konfigurasi · Toko',
+          module_name: 'Konfigurasi · Lokasi Penempatan',
           action_type: 'UPDATE',
-          summary: `Mengubah Toko ${formatStoreLabel(newS)} (${diff.changedKeys.join(', ')})`,
+          summary: `Mengubah Lokasi Penempatan ${formatStoreLabel(newS)} (${diff.changedKeys.join(', ')})`,
           before_data: diff.beforeData,
           after_data: diff.afterData,
           target_ref: newS.id,
@@ -241,9 +337,9 @@ export function buildAutoAuditLogs(
       },
       (s) =>
         makeBaseEntry(actor, prev, {
-          module_name: 'Konfigurasi · Toko',
+          module_name: 'Konfigurasi · Lokasi Penempatan',
           action_type: 'DELETE',
-          summary: `Menghapus Toko ${formatStoreLabel(s)} (dipindah ke Data Terhapus)`,
+          summary: `Menghapus Lokasi Penempatan ${formatStoreLabel(s)} (dipindah ke Data Terhapus)`,
           before_data: { code: s.code, name: s.name },
           target_ref: s.id,
           store_id: s.id,
@@ -263,7 +359,7 @@ export function buildAutoAuditLogs(
           module_name: 'Konfigurasi · Posisi',
           action_type: 'CREATE',
           summary: `Menambahkan Posisi ${formatPositionLabel(p)}`,
-          after_data: { code: p.code, name: p.name },
+          after_data: { code: p.code, name: p.name, division_id: p.division_id || null },
           target_ref: p.id,
         }),
       (oldP, newP) => {
@@ -341,7 +437,19 @@ export function buildAutoAuditLogs(
             name: emp.name,
             role: emp.role,
             employment_status: emp.employment_status,
+            is_active: emp.is_active,
+            can_be_assessed: emp.can_be_assessed !== false,
+            can_assess: emp.can_assess !== false,
             store: formatStoreLabel(next.stores.find((s) => s.id === emp.store_id), emp.store_id),
+            ...(emp.assessment_store_id && emp.assessment_store_id !== emp.store_id
+              ? {
+                  assessment_store: formatStoreLabel(
+                    next.stores.find((s) => s.id === emp.assessment_store_id),
+                    emp.assessment_store_id
+                  ),
+                  assessment_store_until: emp.assessment_store_until || 'Manual',
+                }
+              : {}),
             position: formatPositionLabel(
               next.positions.find((p) => p.id === emp.position_id),
               emp.position_id
@@ -606,8 +714,16 @@ export function buildAutoAuditLogs(
           module_name: 'Kelompok Pertanyaan',
           action_type: 'UPDATE',
           summary: `Mengubah Kelompok Pertanyaan "${newQg.name}"`,
-          before_data: { name: oldQg.name, is_leveled: oldQg.is_leveled },
-          after_data: { name: newQg.name, is_leveled: newQg.is_leveled },
+          before_data: {
+            name: oldQg.name,
+            is_leveled: oldQg.is_leveled,
+            sort_order: oldQg.sort_order ?? null,
+          },
+          after_data: {
+            name: newQg.name,
+            is_leveled: newQg.is_leveled,
+            sort_order: newQg.sort_order ?? null,
+          },
           target_ref: newQg.id,
         }),
       (qg) =>
@@ -682,8 +798,16 @@ export function buildAutoAuditLogs(
           module_name: 'Kelompok Penilaian',
           action_type: 'UPDATE',
           summary: `Mengubah Kelompok Penilaian "${newAg.name}"`,
-          before_data: { name: oldAg.name, notes: oldAg.notes },
-          after_data: { name: newAg.name, notes: newAg.notes },
+          before_data: {
+            name: oldAg.name,
+            notes: oldAg.notes,
+            sort_order: oldAg.sort_order ?? null,
+          },
+          after_data: {
+            name: newAg.name,
+            notes: newAg.notes,
+            sort_order: newAg.sort_order ?? null,
+          },
           target_ref: newAg.id,
         }),
       (ag) =>
@@ -777,6 +901,11 @@ export function buildAutoAuditLogs(
             name: a.name,
             scheduling_mode: a.scheduling_mode,
             stage_options: a.stage_options || [],
+            use_quarterly_role_resolution: Boolean(a.use_quarterly_role_resolution),
+            quarterly_resolution_quarter: a.quarterly_resolution_quarter ?? null,
+            quarterly_resolution_year: a.quarterly_resolution_year ?? null,
+            track_month_sequence: Boolean(a.track_month_sequence),
+            max_tracking_months: a.max_tracking_months ?? null,
           },
           target_ref: a.id,
         }),
@@ -858,12 +987,16 @@ export function buildAutoAuditLogs(
         return makeBaseEntry(actor, next, {
           module_name: 'Penilaian Terjadwal',
           action_type: 'CREATE',
-          summary: `Menjadwalkan ${asm?.name || sch.assessment_id} (${sch.period_label}${sch.stage_label ? ` · ${sch.stage_label}` : ''})`,
+          summary: `Menjadwalkan ${asm?.name || sch.assessment_id} (${sch.period_label}${sch.stage_label ? ` · ${sch.stage_label}` : ''}${sch.tracking_month_number ? ` · Bulan ke-${sch.tracking_month_number}` : ''})`,
           after_data: {
             period_label: sch.period_label,
             stage_label: sch.stage_label || '',
+            tracking_month_number: sch.tracking_month_number ?? null,
             scheduling_mode: sch.scheduling_mode,
             target_employee_nip: sch.target_employee_nip || '',
+            use_quarterly_role_resolution: Boolean(sch.use_quarterly_role_resolution),
+            track_record_quarter: sch.track_record_quarter ?? null,
+            track_record_year: sch.track_record_year ?? null,
           },
           target_ref: sch.id,
           store_id: stId,

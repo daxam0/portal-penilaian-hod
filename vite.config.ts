@@ -19,7 +19,7 @@ export default defineConfig(({command}) => {
           name: 'Portal Penilaian',
           short_name: 'PortalPenilaian',
           description: 'Sistem evaluasi kinerja Head of Department, penjadwalan penilai otomatis, grup asesment, dan monitoring program pembinaan.',
-          theme_color: '#EA580C',
+          theme_color: '#F09E0F',
           background_color: '#FFFFFF',
           display: 'standalone',
           start_url: '/',
@@ -47,7 +47,7 @@ export default defineConfig(({command}) => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
         },
         devOptions: {

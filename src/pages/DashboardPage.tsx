@@ -9,17 +9,13 @@ import {
   LineChart,
   Pie,
   PieChart,
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import {
+  AlertTriangle,
   Award,
   CheckCircle2,
   Eye,
@@ -28,10 +24,12 @@ import {
   Printer,
   RotateCcw,
   Share2,
+  ShieldAlert,
   User as UserIcon,
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { RichTextContent } from '../components/RichText';
@@ -64,22 +62,56 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
+  parseMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
   type TableFilterField,
 } from '../components/TableControls';
+import {
+  EMPTY_RELATIONAL_FILTER,
+  RelationalFilterFields,
+  applyRelationalFilterChange,
+  computeRelationalFilterOptions,
+  hasActiveRelationalFilter,
+  matchesRelationalFilter,
+  resolveEmployeeAreaId,
+  type RelationalAssessmentFilter,
+} from '../components/DashboardFilterControls';
+import { ModeCompareModal } from '../components/ModeCompareModal';
+import { SearchableSelect } from '../components/SearchableSelect';
 
 type DashboardTab = 'overview' | 'standalone' | 'group-matrix';
-type CompareModeType = 'employees' | 'stores' | 'periods';
 
-const DONUT_COLORS = ['#EA580C', '#16A34A', '#DC2626'];
+const DONUT_COLORS = ['#F09E0F', '#16A34A', '#DC2626'];
 
 const DASHBOARD_TAB_KEY = 'portal_penilaian_tab_dashboard';
 
 export const DashboardPage: React.FC = () => {
   const { db, currentUser, mutateDb } = useApp();
+  const { theme } = useTheme();
   const { showToast } = useToast();
+  const isDark = theme === 'dark';
+
+  const chartGridStroke = isDark ? '#1E293B' : '#E2E8F0';
+  const chartTickFill = isDark ? '#94A3B8' : '#64748B';
+  const chartTooltipStyle: React.CSSProperties = isDark
+    ? {
+        backgroundColor: '#0F172A',
+        borderColor: '#334155',
+        borderRadius: '8px',
+        color: '#F1F5F9',
+        fontSize: '12px',
+      }
+    : {
+        backgroundColor: '#FFFFFF',
+        borderColor: '#E2E8F0',
+        borderRadius: '8px',
+        color: '#0F172A',
+        fontSize: '12px',
+      };
+  const chartSecondarySlate = isDark ? '#94A3B8' : '#0F172A';
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => {
     try {
@@ -111,26 +143,17 @@ export const DashboardPage: React.FC = () => {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [sharePeriod, setSharePeriod] = useState('TW2 2026');
   const [compareOpen, setCompareOpen] = useState(false);
-  const [compareType, setCompareType] = useState<CompareModeType>('employees');
-  const [compareEmployeeNips, setCompareEmployeeNips] = useState<string[]>(() =>
-    db.employees.slice(0, 2).map((e) => e.nip)
-  );
-  const [compareStoreIds, setCompareStoreIds] = useState<string[]>(() =>
-    db.stores.slice(0, 2).map((s) => s.id)
-  );
   const [printEmployeeNip, setPrintEmployeeNip] = useState<string | null>(null);
 
   // Manual Essay Grading inside Detail Modal
   const [essayGradeInputs, setEssayGradeInputs] = useState<Record<string, string>>({});
 
   // Top Dashboard Filter Panel state (for SuperAdmin, Admin, SuperUser)
-  const [dashStoreId, setDashStoreId] = useState('ALL');
-  const [dashGroupId, setDashGroupId] = useState('ALL');
-  const [dashAssessmentId, setDashAssessmentId] = useState('ALL');
-  const [dashEmployeeNip, setDashEmployeeNip] = useState('ALL');
-  const [dashPositionId, setDashPositionId] = useState('ALL');
-  const [dashPeriod, setDashPeriod] = useState('ALL');
-  const [dashStageLabel, setDashStageLabel] = useState('ALL');
+  const [dashFilter, setDashFilter] = useState<RelationalAssessmentFilter>(
+    EMPTY_RELATIONAL_FILTER
+  );
+  const [gaStageLabel, setGaStageLabel] = useState('ALL');
+  const [gaTrackingMonth, setGaTrackingMonth] = useState('ALL');
 
   const visibleStoreIds = useMemo(
     () => (currentUser ? getVisibleStoreIdsForUser(currentUser, db) : null),
@@ -152,98 +175,52 @@ export const DashboardPage: React.FC = () => {
     [rawStandalone]
   );
 
-  // Scoped employees for Top Filter dropdown (further filtered by dashStoreId if chosen)
-  const filterEmployees = useMemo(() => {
-    return db.employees.filter((e) => {
-      if (visibleStoreIds && !visibleStoreIds.includes(e.store_id)) return false;
-      if (dashStoreId !== 'ALL' && e.store_id !== dashStoreId) return false;
-      return true;
-    });
-  }, [db.employees, visibleStoreIds, dashStoreId]);
-
-  // Available assessments filtered by dashGroupId if chosen
-  const filterAssessments = useMemo(() => {
-    return db.assessments.filter(
-      (a) => dashGroupId === 'ALL' || a.assessment_group_id === dashGroupId
-    );
-  }, [db.assessments, dashGroupId]);
-
-  // Dynamic Stage / Sequence options: ONLY shown when selected Penilaian or Kelompok Penilaian has stages configured or staged schedules
-  const dynamicStageOptions = useMemo(() => {
-    if (dashAssessmentId === 'ALL' && dashGroupId === 'ALL') return [];
-
-    const candidateAssessments = db.assessments.filter((a) => {
-      if (dashAssessmentId !== 'ALL') return a.id === dashAssessmentId;
-      if (dashGroupId !== 'ALL') return a.assessment_group_id === dashGroupId;
-      return false;
-    });
-
-    const configuredStages = candidateAssessments.flatMap(
-      (a) => a.stage_options || []
-    );
-    const candidateIds = new Set(candidateAssessments.map((a) => a.id));
-    const scheduledStages = db.scheduled_assessments
-      .filter((s) => candidateIds.has(s.assessment_id) && Boolean(s.stage_label?.trim()))
-      .map((s) => s.stage_label!.trim());
-
-    return Array.from(new Set([...configuredStages, ...scheduledStages]));
-  }, [db.assessments, db.scheduled_assessments, dashAssessmentId, dashGroupId]);
-
-  const effectiveStageFilter =
-    dynamicStageOptions.length > 0 && dynamicStageOptions.includes(dashStageLabel)
-      ? dashStageLabel
-      : 'ALL';
+  // Unified relational cascading filter options for Top Dashboard Filter Bar
+  const dashFilterOptions = useMemo(
+    () => computeRelationalFilterOptions(dashFilter, db, scopedStores, rawStandalone),
+    [dashFilter, db, scopedStores, rawStandalone]
+  );
 
   const filteredDashboardRows = useMemo(() => {
     if (!currentUser || currentUser.role === 'User') return rawStandalone;
-    return rawStandalone.filter((r) => {
-      if (dashStoreId !== 'ALL' && r.employee.store_id !== dashStoreId) return false;
-      if (dashGroupId !== 'ALL' && r.assessmentGroupId !== dashGroupId) return false;
-      if (dashAssessmentId !== 'ALL' && r.assessmentId !== dashAssessmentId)
-        return false;
-      if (dashEmployeeNip !== 'ALL' && r.employee.nip !== dashEmployeeNip)
-        return false;
-      if (dashPositionId !== 'ALL' && r.effectivePositionId !== dashPositionId)
-        return false;
-      if (dashPeriod !== 'ALL' && r.periodLabel !== dashPeriod) return false;
-      if (
-        effectiveStageFilter !== 'ALL' &&
-        (r.stageLabel || '') !== effectiveStageFilter
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [
-    currentUser,
-    rawStandalone,
-    dashStoreId,
-    dashGroupId,
-    dashAssessmentId,
-    dashEmployeeNip,
-    dashPositionId,
-    dashPeriod,
-    effectiveStageFilter,
-  ]);
+    return rawStandalone.filter((r) => matchesRelationalFilter(r, dashFilter, db));
+  }, [currentUser, rawStandalone, dashFilter, db]);
 
   const standaloneFilterFields = useMemo<TableFilterField[]>(
     () => [
       {
         key: 'area_id',
         label: 'Area',
+        multi: true,
         options: db.areas.map((a) => ({ value: a.id, label: formatAreaLabel(a) })),
       },
       {
         key: 'store_id',
         label: 'Toko',
+        multi: true,
+        dependsOn: ['area_id'],
         options: scopedStores.map((s) => ({
           value: s.id,
           label: formatStoreLabel(s),
         })),
+        getOptions: (draft) => {
+          const selAreas = parseMultiFilter(draft.area_id);
+          return scopedStores
+            .filter(
+              (s) =>
+                selAreas.length === 0 ||
+                selAreas.includes((s.area_id || '').trim())
+            )
+            .map((s) => ({
+              value: s.id,
+              label: formatStoreLabel(s),
+            }));
+        },
       },
       {
         key: 'position_id',
         label: 'Posisi / Jabatan',
+        multi: true,
         options: db.positions.map((p) => ({
           value: p.id,
           label: formatPositionLabel(p),
@@ -252,6 +229,7 @@ export const DashboardPage: React.FC = () => {
       {
         key: 'employment_status',
         label: 'Status Karyawan',
+        multi: true,
         options: getEmploymentStatusOptions(db).map((st) => ({
           value: st,
           label: st,
@@ -260,6 +238,7 @@ export const DashboardPage: React.FC = () => {
       {
         key: 'assessment_group_id',
         label: 'Kelompok Penilaian',
+        multi: true,
         options: db.assessment_groups.map((ag) => ({
           value: ag.id,
           label: ag.name,
@@ -268,11 +247,24 @@ export const DashboardPage: React.FC = () => {
       {
         key: 'assessment_id',
         label: 'Instrumen Penilaian',
+        multi: true,
+        dependsOn: ['assessment_group_id'],
         options: db.assessments.map((a) => ({ value: a.id, label: a.name })),
+        getOptions: (draft) => {
+          const selGroups = parseMultiFilter(draft.assessment_group_id);
+          return db.assessments
+            .filter(
+              (a) =>
+                selGroups.length === 0 ||
+                selGroups.includes(a.assessment_group_id)
+            )
+            .map((a) => ({ value: a.id, label: a.name }));
+        },
       },
       {
         key: 'period',
         label: 'Periode',
+        multi: true,
         options: uniquePeriods.map((p) => ({ value: p, label: p })),
       },
     ],
@@ -281,37 +273,39 @@ export const DashboardPage: React.FC = () => {
 
   const standaloneTable = useTableState(filteredDashboardRows, {
     filterFn: (r, searchLower, appliedFilters) => {
-      if (appliedFilters.area_id && r.employee.area_id !== appliedFilters.area_id) {
+      if (!matchesMultiFilter(appliedFilters.area_id, r.employee.area_id)) {
         return false;
       }
-      if (appliedFilters.store_id && r.employee.store_id !== appliedFilters.store_id) {
+      if (!matchesMultiFilter(appliedFilters.store_id, r.employee.store_id)) {
         return false;
       }
       if (
-        appliedFilters.position_id &&
-        r.effectivePositionId !== appliedFilters.position_id
+        !matchesMultiFilter(appliedFilters.position_id, r.effectivePositionId)
       ) {
         return false;
       }
       if (
-        appliedFilters.employment_status &&
-        r.effectiveEmploymentStatus !== appliedFilters.employment_status
+        !matchesMultiFilter(
+          appliedFilters.employment_status,
+          r.effectiveEmploymentStatus
+        )
       ) {
         return false;
       }
       if (
-        appliedFilters.assessment_group_id &&
-        r.assessmentGroupId !== appliedFilters.assessment_group_id
+        !matchesMultiFilter(
+          appliedFilters.assessment_group_id,
+          r.assessmentGroupId
+        )
       ) {
         return false;
       }
       if (
-        appliedFilters.assessment_id &&
-        r.assessmentId !== appliedFilters.assessment_id
+        !matchesMultiFilter(appliedFilters.assessment_id, r.assessmentId)
       ) {
         return false;
       }
-      if (appliedFilters.period && r.periodLabel !== appliedFilters.period) {
+      if (!matchesMultiFilter(appliedFilters.period, r.periodLabel)) {
         return false;
       }
       if (!searchLower) return true;
@@ -328,6 +322,7 @@ export const DashboardPage: React.FC = () => {
         r.assessmentGroupName,
         r.periodLabel,
         r.stageLabel || '',
+        r.trackingMonthNumber ? `Bulan ke-${r.trackingMonthNumber}` : '',
         r.standardLabel,
       ].some((val) => val.toLowerCase().includes(searchLower));
     },
@@ -361,26 +356,60 @@ export const DashboardPage: React.FC = () => {
       if (currentUser.role === 'User') return targetEmp.nip === currentUser.nip;
       if (visibleStoreIds && !visibleStoreIds.includes(targetEmp.store_id))
         return false;
-      if (dashStoreId !== 'ALL' && targetEmp.store_id !== dashStoreId) return false;
-      if (dashEmployeeNip !== 'ALL' && targetEmp.nip !== dashEmployeeNip) return false;
-      if (
-        dashPositionId !== 'ALL' &&
-        (asg.target_position_id_snapshot || targetEmp.position_id) !== dashPositionId
-      ) {
+      if (dashFilter.areaId !== 'ALL') {
+        const empAreaId = resolveEmployeeAreaId(targetEmp, db.stores);
+        if (empAreaId !== dashFilter.areaId) return false;
+      }
+      const targetPosId = asg.target_position_id_snapshot || targetEmp.position_id;
+      if (dashFilter.divisionId !== 'ALL') {
+        const pos = db.positions.find((p) => p.id === targetPosId);
+        const targetDivId = (pos?.division_id || targetEmp.division_id || '').trim();
+        if (targetDivId !== dashFilter.divisionId) return false;
+      }
+      if (dashFilter.storeId !== 'ALL' && targetEmp.store_id !== dashFilter.storeId)
+        return false;
+      if (dashFilter.employeeNip !== 'ALL' && targetEmp.nip !== dashFilter.employeeNip)
+        return false;
+      if (dashFilter.positionId !== 'ALL' && targetPosId !== dashFilter.positionId) {
         return false;
       }
       const sch = db.scheduled_assessments.find(
         (s) => s.id === asg.scheduled_assessment_id
       );
       const asm = db.assessments.find((a) => a.id === asg.assessment_id);
-      if (dashGroupId !== 'ALL' && asm?.assessment_group_id !== dashGroupId)
-        return false;
-      if (dashAssessmentId !== 'ALL' && asg.assessment_id !== dashAssessmentId)
-        return false;
-      if (dashPeriod !== 'ALL' && sch?.period_label !== dashPeriod) return false;
       if (
-        effectiveStageFilter !== 'ALL' &&
-        (sch?.stage_label || '') !== effectiveStageFilter
+        dashFilter.assessmentGroupId !== 'ALL' &&
+        asm?.assessment_group_id !== dashFilter.assessmentGroupId
+      ) {
+        return false;
+      }
+      if (
+        dashFilter.assessmentId !== 'ALL' &&
+        asg.assessment_id !== dashFilter.assessmentId
+      ) {
+        return false;
+      }
+      if (
+        dashFilter.year !== 'ALL' &&
+        String(sch?.year ?? '') !== dashFilter.year
+      ) {
+        return false;
+      }
+      if (
+        dashFilter.periodLabel !== 'ALL' &&
+        sch?.period_label !== dashFilter.periodLabel
+      ) {
+        return false;
+      }
+      if (
+        dashFilter.stageLabel !== 'ALL' &&
+        (sch?.stage_label || '') !== dashFilter.stageLabel
+      ) {
+        return false;
+      }
+      if (
+        dashFilter.trackingMonth !== 'ALL' &&
+        sch?.tracking_month_number !== Number(dashFilter.trackingMonth)
       ) {
         return false;
       }
@@ -406,8 +435,25 @@ export const DashboardPage: React.FC = () => {
       if (rp.status !== 'Aktif') return false;
       if (currentUser.role === 'User') return rp.employee_nip === currentUser.nip;
       if (visibleStoreIds && !visibleStoreIds.includes(rp.store_id)) return false;
-      if (dashStoreId !== 'ALL' && rp.store_id !== dashStoreId) return false;
-      if (dashEmployeeNip !== 'ALL' && rp.employee_nip !== dashEmployeeNip)
+      if (dashFilter.areaId !== 'ALL') {
+        const st = db.stores.find((s) => s.id === rp.store_id);
+        const emp = db.employees.find((e) => e.nip === rp.employee_nip);
+        const rpAreaId = (st?.area_id || emp?.area_id || '').trim();
+        if (rpAreaId !== dashFilter.areaId) return false;
+      }
+      if (dashFilter.divisionId !== 'ALL' || dashFilter.positionId !== 'ALL') {
+        const emp = db.employees.find((e) => e.nip === rp.employee_nip);
+        if (dashFilter.positionId !== 'ALL' && emp?.position_id !== dashFilter.positionId) {
+          return false;
+        }
+        if (dashFilter.divisionId !== 'ALL') {
+          const pos = db.positions.find((p) => p.id === emp?.position_id);
+          const rpDivId = (emp?.division_id || pos?.division_id || '').trim();
+          if (rpDivId !== dashFilter.divisionId) return false;
+        }
+      }
+      if (dashFilter.storeId !== 'ALL' && rp.store_id !== dashFilter.storeId) return false;
+      if (dashFilter.employeeNip !== 'ALL' && rp.employee_nip !== dashFilter.employeeNip)
         return false;
       return true;
     }).length;
@@ -422,19 +468,7 @@ export const DashboardPage: React.FC = () => {
       activeRefreshCount,
       topPerformer,
     };
-  }, [
-    db,
-    currentUser,
-    visibleStoreIds,
-    filteredDashboardRows,
-    dashStoreId,
-    dashGroupId,
-    dashAssessmentId,
-    dashEmployeeNip,
-    dashPositionId,
-    dashPeriod,
-    effectiveStageFilter,
-  ]);
+  }, [db, currentUser, visibleStoreIds, filteredDashboardRows, dashFilter]);
 
   // Charts Data for Tab 1
   const donutData = useMemo(() => {
@@ -453,7 +487,14 @@ export const DashboardPage: React.FC = () => {
   const trendLineData = useMemo(() => {
     const map = new Map<string, { sum: number; count: number }>();
     for (const r of filteredDashboardRows) {
-      const label = r.stageLabel ? `${r.periodLabel} (${r.stageLabel})` : r.periodLabel;
+      const extraTags = [
+        r.stageLabel || '',
+        r.trackingMonthNumber ? `Bulan ke-${r.trackingMonthNumber}` : '',
+      ].filter(Boolean);
+      const label =
+        extraTags.length > 0
+          ? `${r.periodLabel} (${extraTags.join(' · ')})`
+          : r.periodLabel;
       const cur = map.get(label) || { sum: 0, count: 0 };
       cur.sum += r.finalScore;
       cur.count += 1;
@@ -491,23 +532,113 @@ export const DashboardPage: React.FC = () => {
     return list;
   }, [selectedGa]);
 
+  // Contextual Stage & Bulan ke-n options for Selected Group Assessment (Tab 3)
+  const { gaStageOptions, gaTrackingMonthOptions } = useMemo(() => {
+    if (!selectedGa) {
+      return { gaStageOptions: [] as string[], gaTrackingMonthOptions: [] as number[] };
+    }
+    const compGroupIds = new Set(
+      selectedGa.components.map((c) => c.assessment_group_id)
+    );
+    const candidateAssessments = db.assessments.filter((a) =>
+      compGroupIds.has(a.assessment_group_id)
+    );
+    const candidateIds = new Set(candidateAssessments.map((a) => a.id));
+
+    const stageSet = new Set<string>();
+    const monthSet = new Set<number>();
+
+    for (const a of candidateAssessments) {
+      for (const st of a.stage_options || []) {
+        if (st.trim()) stageSet.add(st.trim());
+      }
+      if (a.track_month_sequence) {
+        const maxM = Math.min(24, Math.max(1, a.max_tracking_months || 3));
+        for (let m = 1; m <= maxM; m += 1) {
+          monthSet.add(m);
+        }
+      }
+    }
+
+    for (const s of db.scheduled_assessments) {
+      if (!candidateIds.has(s.assessment_id)) continue;
+      if (s.stage_label?.trim()) stageSet.add(s.stage_label.trim());
+      if (typeof s.tracking_month_number === 'number' && s.tracking_month_number >= 1) {
+        monthSet.add(s.tracking_month_number);
+      }
+    }
+
+    return {
+      gaStageOptions: Array.from(stageSet),
+      gaTrackingMonthOptions: Array.from(monthSet).sort((a, b) => a - b),
+    };
+  }, [selectedGa, db.assessments, db.scheduled_assessments]);
+
+  const effectiveGaStage =
+    gaStageOptions.length > 0 && gaStageOptions.includes(gaStageLabel)
+      ? gaStageLabel
+      : 'ALL';
+
+  const effectiveGaTrackingMonth: number | 'ALL' =
+    gaTrackingMonthOptions.length > 0 &&
+    gaTrackingMonth !== 'ALL' &&
+    gaTrackingMonthOptions.includes(Number(gaTrackingMonth))
+      ? Number(gaTrackingMonth)
+      : 'ALL';
+
   const groupMatrixRows = useMemo(() => {
     if (!currentUser || !selectedGaId) return [];
-    return computeGroupAssessmentMatrix(db, currentUser, selectedGaId).filter((r) => {
-      if (dashStoreId !== 'ALL' && r.employee.store_id !== dashStoreId) return false;
-      if (dashEmployeeNip !== 'ALL' && r.employee.nip !== dashEmployeeNip)
-        return false;
-      if (dashPositionId !== 'ALL' && r.effectivePositionId !== dashPositionId)
-        return false;
-      return true;
-    });
-  }, [db, currentUser, selectedGaId, dashStoreId, dashEmployeeNip, dashPositionId]);
+    const gaOptions =
+      effectiveGaStage !== 'ALL' || effectiveGaTrackingMonth !== 'ALL'
+        ? {
+            stageLabel: effectiveGaStage !== 'ALL' ? effectiveGaStage : undefined,
+            trackingMonthNumber:
+              effectiveGaTrackingMonth !== 'ALL' ? effectiveGaTrackingMonth : undefined,
+          }
+        : undefined;
+    return computeGroupAssessmentMatrix(db, currentUser, selectedGaId, gaOptions).filter(
+      (r) => {
+        if (dashFilter.areaId !== 'ALL') {
+          const areaId = resolveEmployeeAreaId(r.employee, db.stores);
+          if (areaId !== dashFilter.areaId) return false;
+        }
+        if (dashFilter.divisionId !== 'ALL') {
+          const pos = db.positions.find((p) => p.id === r.effectivePositionId);
+          const divId = (pos?.division_id || r.employee.division_id || '').trim();
+          if (divId !== dashFilter.divisionId) return false;
+        }
+        if (dashFilter.storeId !== 'ALL' && r.employee.store_id !== dashFilter.storeId)
+          return false;
+        if (dashFilter.employeeNip !== 'ALL' && r.employee.nip !== dashFilter.employeeNip)
+          return false;
+        if (
+          dashFilter.positionId !== 'ALL' &&
+          r.effectivePositionId !== dashFilter.positionId
+        ) {
+          return false;
+        }
+        return true;
+      }
+    );
+  }, [
+    db,
+    currentUser,
+    selectedGaId,
+    effectiveGaStage,
+    effectiveGaTrackingMonth,
+    dashFilter.areaId,
+    dashFilter.divisionId,
+    dashFilter.storeId,
+    dashFilter.employeeNip,
+    dashFilter.positionId,
+  ]);
 
   const groupMatrixFilterFields = useMemo<TableFilterField[]>(
     () => [
       {
         key: 'store',
         label: 'Toko',
+        multi: true,
         options: scopedStores.map((s) => ({
           value: s.id,
           label: formatStoreLabel(s),
@@ -516,6 +647,7 @@ export const DashboardPage: React.FC = () => {
       {
         key: 'trigger_status',
         label: 'Status Trigger',
+        multi: false,
         options: [
           { value: 'triggered', label: 'Sedang Sanksi / Trigger' },
           { value: 'safe', label: 'Aman / Pulih' },
@@ -527,7 +659,7 @@ export const DashboardPage: React.FC = () => {
 
   const groupMatrixTable = useTableState(groupMatrixRows, {
     filterFn: (row, searchLower, appliedFilters) => {
-      if (appliedFilters.store && row.employee.store_id !== appliedFilters.store) {
+      if (!matchesMultiFilter(appliedFilters.store, row.employee.store_id)) {
         return false;
       }
       if (appliedFilters.trigger_status === 'triggered' && !row.activeSanction) {
@@ -621,55 +753,6 @@ export const DashboardPage: React.FC = () => {
     showToast('Nilai Essay Disimpan', `Skor manual ${rawVal} berhasil diperbarui.`);
   };
 
-  // Compare Mode Datasets
-  const compareEmployeesRadarData = useMemo(() => {
-    const groups = db.assessment_groups.map((ag) => ag.name);
-    return groups.map((gName) => {
-      const point: Record<string, string | number> = { kategori: gName };
-      for (const nip of compareEmployeeNips) {
-        const emp = db.employees.find((e) => e.nip === nip);
-        const empScores = rawStandalone.filter(
-          (r) => r.employee.nip === nip && r.assessmentGroupName === gName
-        );
-        const avg =
-          empScores.length > 0
-            ? Number(
-                (
-                  empScores.reduce((s, x) => s + x.finalScore, 0) /
-                  empScores.length
-                ).toFixed(1)
-              )
-            : 0;
-        point[emp ? emp.name : nip] = avg;
-      }
-      return point;
-    });
-  }, [compareEmployeeNips, db.assessment_groups, db.employees, rawStandalone]);
-
-  const compareStoresBarData = useMemo(() => {
-    return compareStoreIds.map((stId) => {
-      const store = db.stores.find((s) => s.id === stId);
-      const rows = rawStandalone.filter((r) => r.employee.store_id === stId);
-      const avg =
-        rows.length > 0
-          ? Number(
-              (rows.reduce((s, r) => s + r.finalScore, 0) / rows.length).toFixed(1)
-            )
-          : 0;
-      const passRate =
-        rows.length > 0
-          ? Math.round(
-              (rows.filter((r) => r.isPassing).length / rows.length) * 100
-            )
-          : 0;
-      return {
-        toko: store ? formatStoreLabel(store).replace('Toko ', '') : stId,
-        rataSkor: avg,
-        kelulusanPct: passRate,
-      };
-    });
-  }, [compareStoreIds, db.stores, rawStandalone]);
-
   const handlePrintRapor = (nip?: string) => {
     const targetNip =
       nip || rawStandalone[0]?.employee.nip || currentUser?.nip || '';
@@ -690,28 +773,21 @@ export const DashboardPage: React.FC = () => {
   const canSeeAssessorNames = (row: StandaloneScoreRow) =>
     canUserViewAssessorNames(currentUser, row.assessmentGroupId, db);
 
+  const canSeePsychometricProfile = (row: StandaloneScoreRow) => {
+    if (!row.psychometricProfile) return false;
+    if (currentUser.role === 'SuperAdmin' || currentUser.role === 'Admin') return true;
+    return Boolean(row.psychometricProfile.show_profile_to_participant);
+  };
+
   const currentUserStore = db.stores.find((s) => s.id === currentUser.store_id);
   const currentUserStoreLabel = currentUserStore
     ? formatStoreLabel(currentUserStore)
     : currentUser.store_id;
   const isUserRole = currentUser.role === 'User';
-  const hasTopFilterActive =
-    dashStoreId !== 'ALL' ||
-    dashGroupId !== 'ALL' ||
-    dashAssessmentId !== 'ALL' ||
-    dashEmployeeNip !== 'ALL' ||
-    dashPositionId !== 'ALL' ||
-    dashPeriod !== 'ALL' ||
-    effectiveStageFilter !== 'ALL';
+  const hasTopFilterActive = hasActiveRelationalFilter(dashFilter);
 
   const resetTopFilters = () => {
-    setDashStoreId('ALL');
-    setDashGroupId('ALL');
-    setDashAssessmentId('ALL');
-    setDashEmployeeNip('ALL');
-    setDashPositionId('ALL');
-    setDashPeriod('ALL');
-    setDashStageLabel('ALL');
+    setDashFilter(EMPTY_RELATIONAL_FILTER);
   };
 
   return (
@@ -730,20 +806,24 @@ export const DashboardPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShareModalOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 transition-colors cursor-pointer whitespace-nowrap"
+                  aria-label="Bagikan Hasil ke Karyawan"
+                  title="Bagikan Hasil ke Karyawan"
+                  className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <Share2 className="h-3.5 w-3.5" />
-                  Bagikan Hasil ke Karyawan
+                  <Share2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  <span className="hidden sm:inline">Bagikan Hasil ke Karyawan</span>
                 </button>
               )}
               {!isUserRole && (
                 <button
                   type="button"
                   onClick={() => setCompareOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                  aria-label="Mode Compare"
+                  title="Mode Compare"
+                  className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <GitCompare className="h-3.5 w-3.5 text-orange-600" />
-                  Mode Compare
+                  <GitCompare className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-orange-600 dark:text-orange-400" />
+                  <span className="hidden sm:inline">Mode Compare</span>
                 </button>
               )}
               <button
@@ -751,12 +831,18 @@ export const DashboardPage: React.FC = () => {
                 onClick={() =>
                   !isUserRole && activeTab === 'group-matrix'
                     ? exportGroupMatrixToExcel(groupMatrixTable.filteredItems, groupPeriods)
-                    : exportStandaloneToExcel(rankedStandalone)
+                    : exportStandaloneToExcel(
+                        rankedStandalone,
+                        'Rekap_Penilaian_HOD.xlsx',
+                        currentUser.role
+                      )
                 }
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                aria-label="Export Excel"
+                title="Export Excel"
+                className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-                Export Excel
+                <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden sm:inline">Export Excel</span>
               </button>
               <button
                 type="button"
@@ -765,10 +851,12 @@ export const DashboardPage: React.FC = () => {
                     isUserRole ? currentUser.nip : rankedStandalone[0]?.employee.nip
                   )
                 }
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                aria-label="Cetak Rapor PDF"
+                title="Cetak Rapor PDF"
+                className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Printer className="h-3.5 w-3.5 text-slate-600" />
-                Cetak Rapor PDF
+                <Printer className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-600 dark:text-slate-400" />
+                <span className="hidden sm:inline">Cetak Rapor PDF</span>
               </button>
             </>
           }
@@ -778,27 +866,27 @@ export const DashboardPage: React.FC = () => {
         <Card className="px-5 py-4 border-l-4 border-l-orange-600">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3.5 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600 border border-orange-200">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800/70">
                 <UserIcon className="h-5 w-5" />
               </div>
               <div className="min-w-0">
-                <p className="text-sm sm:text-base font-bold text-slate-900 tracking-tight break-words">
+                <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight break-words">
                   {currentUser.name}{' '}
-                  <span className="font-mono font-semibold text-slate-700">
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
                     ({currentUser.nip})
                   </span>{' '}
                   - {currentUserStoreLabel}
                 </p>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   Nama Panggilan:{' '}
-                  <strong className="font-semibold text-slate-800">
+                  <strong className="font-semibold text-slate-800 dark:text-slate-200">
                     {currentUser.nickname?.trim() || currentUser.name}
                   </strong>
-                  <span className="mx-2 text-slate-300" aria-hidden="true">
+                  <span className="mx-2 text-slate-300 dark:text-slate-600" aria-hidden="true">
                     ·
                   </span>
                   Akses:{' '}
-                  <strong className="font-semibold text-orange-700">
+                  <strong className="font-semibold text-orange-700 dark:text-orange-400">
                     {currentUser.role}
                   </strong>
                 </p>
@@ -818,19 +906,19 @@ export const DashboardPage: React.FC = () => {
               />
             ) : (
               <Card className="overflow-hidden">
-                <div className="border-b border-slate-200 bg-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-sm font-bold text-slate-900">
-                      Rekap Rapor Nilai Pribadi ({rankedStandalone.length})
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Rekap Rapor Nilai Pribadi
                     </h2>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
                       Seluruh riwayat nilai resmi Anda tersimpan berdasarkan NIP dan tetap utuh lintas mutasi toko atau jabatan.
                     </p>
                   </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[960px] border-collapse text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
                         <th className="min-w-[210px] px-4 py-3 font-semibold">
                           Penilaian &amp; Kelompok
@@ -858,56 +946,80 @@ export const DashboardPage: React.FC = () => {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {rankedStandalone.map((row) => (
                         <tr
                           key={`${row.scheduleId}_${row.employee.nip}`}
-                          className="hover:bg-slate-50/70"
+                          className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70"
                         >
                           <td className="px-4 py-3">
-                            <p className="font-semibold text-slate-900">
+                            <p className="font-semibold text-slate-900 dark:text-slate-100">
                               {row.assessmentName}
                             </p>
-                            <p className="text-[11px] text-slate-500">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               {row.assessmentGroupName}
                             </p>
                           </td>
                           <td className="px-4 py-3">
-                            <p className="font-medium text-slate-800">{row.periodLabel}</p>
-                            {row.stageLabel && (
-                              <p className="font-mono text-[11px] font-semibold text-orange-700">
-                                {row.stageLabel}
+                            <p className="font-medium text-slate-800 dark:text-slate-200">{row.periodLabel}</p>
+                            {(row.stageLabel || row.trackingMonthNumber) && (
+                              <p className="font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-400">
+                                {[
+                                  row.stageLabel || '',
+                                  row.trackingMonthNumber
+                                    ? `Bulan ke-${row.trackingMonthNumber}`
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                               </p>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-slate-700">
-                            <p className="text-slate-800">{row.positionName}</p>
-                            <p className="text-[11px] text-slate-500">
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
+                            <p className="text-slate-800 dark:text-slate-200">{row.positionName}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               {row.effectiveEmploymentStatus}
                             </p>
                           </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
                             {row.questionnaireScore}
                           </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600">
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                             {row.presenceScore !== null ? row.presenceScore : '-'}
                           </td>
-                          <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-orange-600">
-                            {row.finalScore}
+                          <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-orange-600 dark:text-orange-400">
+                            {row.psychometricProfile?.total_score_mode === 'raw_sum' ? (
+                              <div>
+                                <span>{row.psychometricProfile.display_total_label}</span>
+                                <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                  ({row.finalScore}%)
+                                </span>
+                              </div>
+                            ) : (
+                              row.finalScore
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <SemanticStatusText
                               tone={row.isPassing ? 'success' : 'danger'}
                               label={row.standardLabel}
                             />
+                            {canSeePsychometricProfile(row) && row.psychometricProfile && (
+                              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                                Profil Dominan:{' '}
+                                <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                                  {row.psychometricProfile.dominant_title}
+                                </strong>
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setDetailRow(row)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                             >
-                              <Eye className="h-3.5 w-3.5 text-orange-600" />
+                              <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                               Rincian Nilai
                             </button>
                           </td>
@@ -925,10 +1037,10 @@ export const DashboardPage: React.FC = () => {
             <Card className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
                     Filter Dashboard Penilaian
                   </h2>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Menyaring grafik infografis dan rekap skor sesuai toko Handling Anda.
                   </p>
                 </div>
@@ -936,7 +1048,7 @@ export const DashboardPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={resetTopFilters}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Reset Filter
@@ -944,156 +1056,33 @@ export const DashboardPage: React.FC = () => {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Toko {currentUser.role !== 'SuperAdmin' ? '(Handling)' : ''}
-                  </label>
-                  <select
-                    value={dashStoreId}
-                    onChange={(e) => {
-                      setDashStoreId(e.target.value);
-                      setDashEmployeeNip('ALL');
-                    }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Toko ({scopedStores.length})</option>
-                    {scopedStores.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {formatStoreLabel(s)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Kelompok Penilaian
-                  </label>
-                  <select
-                    value={dashGroupId}
-                    onChange={(e) => {
-                      setDashGroupId(e.target.value);
-                      setDashAssessmentId('ALL');
-                      setDashStageLabel('ALL');
-                    }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Kelompok</option>
-                    {db.assessment_groups.map((ag) => (
-                      <option key={ag.id} value={ag.id}>
-                        {ag.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Penilaian
-                  </label>
-                  <select
-                    value={dashAssessmentId}
-                    onChange={(e) => {
-                      setDashAssessmentId(e.target.value);
-                      setDashStageLabel('ALL');
-                    }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Penilaian</option>
-                    {filterAssessments.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {dynamicStageOptions.length > 0 && (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-orange-700 mb-1">
-                      Urutan / Magang Ke-
-                    </label>
-                    <select
-                      value={effectiveStageFilter}
-                      onChange={(e) => setDashStageLabel(e.target.value)}
-                      className="w-full rounded-lg border border-orange-300 bg-orange-50/40 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
-                    >
-                      <option value="ALL">Semua Tahap ({dynamicStageOptions.length})</option>
-                      {dynamicStageOptions.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Karyawan
-                  </label>
-                  <select
-                    value={dashEmployeeNip}
-                    onChange={(e) => setDashEmployeeNip(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Karyawan ({filterEmployees.length})</option>
-                    {filterEmployees.map((emp) => (
-                      <option key={emp.nip} value={emp.nip}>
-                        {emp.name} ({emp.nip})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Posisi
-                  </label>
-                  <select
-                    value={dashPositionId}
-                    onChange={(e) => setDashPositionId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Posisi</option>
-                    {db.positions.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {formatPositionLabel(p)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Periode
-                  </label>
-                  <select
-                    value={dashPeriod}
-                    onChange={(e) => setDashPeriod(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="ALL">Semua Periode</option>
-                    {uniquePeriods.map((p) => (
-                      <option key={p} value={p}>
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+              <RelationalFilterFields
+                filter={dashFilter}
+                options={dashFilterOptions}
+                onPatch={(patch) =>
+                  setDashFilter((prev) =>
+                    applyRelationalFilterChange(
+                      prev,
+                      patch,
+                      db,
+                      scopedStores,
+                      rawStandalone
+                    )
+                  )
+                }
+                layout="bar"
+              />
             </Card>
 
             {/* Segmented Sub-Tab Navigation */}
-            <div className="flex flex-wrap md:flex-nowrap items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 w-full">
+            <div className="flex flex-wrap md:flex-nowrap items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 w-full">
               <button
                 type="button"
                 onClick={() => setActiveTab('overview')}
                 className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'overview'
                     ? 'bg-orange-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 Ringkasan &amp; Infografis
@@ -1104,10 +1093,10 @@ export const DashboardPage: React.FC = () => {
                 className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'standalone'
                     ? 'bg-orange-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                Rekap Penilaian Standalone ({rankedStandalone.length})
+                Rekap Penilaian Standalone
               </button>
               <button
                 type="button"
@@ -1115,7 +1104,7 @@ export const DashboardPage: React.FC = () => {
                 className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   activeTab === 'group-matrix'
                     ? 'bg-orange-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 Rekap Grup Asesment &amp; Log Pembinaan
@@ -1128,43 +1117,43 @@ export const DashboardPage: React.FC = () => {
             {/* 4 KPI Cards */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <Card className="p-5">
-                <p className="text-xs font-medium text-slate-500">Tingkat Penyelesaian</p>
-                <p className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tingkat Penyelesaian</p>
+                <p className="mt-2 font-mono text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                   {kpiStats.completionPct}%
                 </p>
-                <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   {kpiStats.completed} dari {kpiStats.totalTasks} tugas penilai selesai
                 </p>
               </Card>
 
               <Card className="p-5">
-                <p className="text-xs font-medium text-slate-500">Rata-rata Skor Akhir</p>
-                <p className="mt-2 font-mono text-2xl font-bold text-orange-600 tabular-nums">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Rata-rata Skor Akhir</p>
+                <p className="mt-2 font-mono text-2xl font-bold text-orange-600 dark:text-orange-400 tabular-nums">
                   {kpiStats.avgScore}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Skala ternormalisasi 0–100
                 </p>
               </Card>
 
               <Card className="p-5">
-                <p className="text-xs font-medium text-slate-500">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Karyawan Status Trigger / Refresh
                 </p>
-                <p className="mt-2 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                <p className="mt-2 font-mono text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                   {kpiStats.activeRefreshCount}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Aktif dalam pemantauan bulanan
                 </p>
               </Card>
 
               <Card className="p-5">
-                <p className="text-xs font-medium text-slate-500">Top Performer</p>
-                <p className="mt-2 text-base font-bold text-slate-900 truncate">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Top Performer</p>
+                <p className="mt-2 text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                   {kpiStats.topPerformer?.employee.name || 'Belum tersedia'}
                 </p>
-                <p className="mt-1 text-xs text-slate-500 tabular-nums truncate">
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                   {kpiStats.topPerformer
                     ? `Skor ${kpiStats.topPerformer.finalScore} · ${kpiStats.topPerformer.storeName}`
                     : 'Menunggu hasil penilaian'}
@@ -1172,106 +1161,147 @@ export const DashboardPage: React.FC = () => {
               </Card>
             </div>
 
-            {/* Charts Grid */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              <Card className="lg:col-span-4 p-5">
-                <h2 className="text-sm font-bold text-slate-900">
+            {/* Charts Stack (Full-width 1 card per row, horizontally scrollable on narrow viewports) */}
+            <div className="grid grid-cols-1 gap-6">
+              <Card className="min-w-0 p-5">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Distribusi Matriks Kelayakan
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Proporsi hasil evaluasi berdasarkan ambang kelulusan
                 </p>
-                <div className="mt-4 h-64">
+                <div className="mt-4 overflow-x-auto pb-1">
                   {donutData.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={donutData}
-                          dataKey="value"
-                          nameKey="name"
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={52}
-                          outerRadius={80}
-                          paddingAngle={3}
-                        >
-                          {donutData.map((entry, idx) => (
-                            <Cell
-                              key={entry.name}
-                              fill={DONUT_COLORS[idx % DONUT_COLORS.length]}
-                            />
-                          ))}
-                        </Pie>
-                        <Tooltip />
-                        <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      </PieChart>
-                    </ResponsiveContainer>
+                    <div className="h-72 w-full min-w-[520px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={donutData}
+                            dataKey="value"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={56}
+                            outerRadius={88}
+                            paddingAngle={3}
+                          >
+                            {donutData.map((entry, idx) => (
+                              <Cell
+                                key={entry.name}
+                                fill={DONUT_COLORS[idx % DONUT_COLORS.length]}
+                              />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            contentStyle={chartTooltipStyle}
+                            itemStyle={isDark ? { color: '#E2E8F0' } : undefined}
+                          />
+                          <Legend wrapperStyle={{ fontSize: '12px', color: chartTickFill }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
                   ) : (
-                    <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                    <div className="flex h-64 w-full items-center justify-center text-xs text-slate-400 dark:text-slate-500">
                       Belum ada data untuk ditampilkan
                     </div>
                   )}
                 </div>
               </Card>
 
-              <Card className="lg:col-span-4 p-5">
-                <h2 className="text-sm font-bold text-slate-900">
+              <Card className="min-w-0 p-5">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Tren Skor Lintas Periode
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Perkembangan rata-rata nilai antar triwulan
                 </p>
-                <div className="mt-4 h-64">
+                <div className="mt-4 overflow-x-auto pb-1">
                   {trendLineData.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={trendLineData}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                        <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                        <Tooltip />
-                        <Line
-                          type="monotone"
-                          dataKey="rataRata"
-                          name="Rata-rata Skor"
-                          stroke="#EA580C"
-                          strokeWidth={2.5}
-                          dot={{ r: 4, fill: '#EA580C' }}
-                        />
-                      </LineChart>
-                    </ResponsiveContainer>
+                    <div
+                      className="h-72 w-full"
+                      style={{
+                        minWidth: `${Math.max(640, trendLineData.length * 90)}px`,
+                      }}
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={trendLineData}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={chartGridStroke} />
+                          <XAxis
+                            dataKey="period"
+                            tick={{ fontSize: 11, fill: chartTickFill }}
+                            stroke={chartGridStroke}
+                          />
+                          <YAxis
+                            domain={[0, 100]}
+                            tick={{ fontSize: 11, fill: chartTickFill }}
+                            stroke={chartGridStroke}
+                          />
+                          <Tooltip
+                            contentStyle={chartTooltipStyle}
+                            itemStyle={isDark ? { color: '#E2E8F0' } : undefined}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="rataRata"
+                            name="Rata-rata Skor"
+                            stroke="#F09E0F"
+                            strokeWidth={2.5}
+                            dot={{ r: 4, fill: '#F09E0F' }}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
                   ) : (
-                    <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                    <div className="flex h-64 w-full items-center justify-center text-xs text-slate-400 dark:text-slate-500">
                       Belum ada data tren periode
                     </div>
                   )}
                 </div>
               </Card>
 
-              <Card className="lg:col-span-4 p-5">
-                <h2 className="text-sm font-bold text-slate-900">
+              <Card className="min-w-0 p-5">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Perbandingan Rata-rata Antar Toko
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Skor rata-rata gabungan dalam cakupan akses Anda
                 </p>
-                <div className="mt-4 h-64">
+                <div className="mt-4 overflow-x-auto pb-1">
                   {storeBarData.length > 0 ? (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={storeBarData}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                        <XAxis dataKey="toko" tick={{ fontSize: 11 }} />
-                        <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                        <Tooltip />
-                        <Bar
-                          dataKey="skor"
-                          name="Skor Rata-rata"
-                          fill="#F97316"
-                          radius={[6, 6, 0, 0]}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
+                    <div
+                      className="h-72 w-full"
+                      style={{
+                        minWidth: `${Math.max(640, storeBarData.length * 96)}px`,
+                      }}
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={storeBarData}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={chartGridStroke} />
+                          <XAxis
+                            dataKey="toko"
+                            tick={{ fontSize: 11, fill: chartTickFill }}
+                            stroke={chartGridStroke}
+                          />
+                          <YAxis
+                            domain={[0, 100]}
+                            tick={{ fontSize: 11, fill: chartTickFill }}
+                            stroke={chartGridStroke}
+                          />
+                          <Tooltip
+                            contentStyle={chartTooltipStyle}
+                            itemStyle={isDark ? { color: '#E2E8F0' } : undefined}
+                          />
+                          <Bar
+                            dataKey="skor"
+                            name="Skor Rata-rata"
+                            fill="#F5A61A"
+                            radius={[6, 6, 0, 0]}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
                   ) : (
-                    <div className="flex h-full items-center justify-center text-xs text-slate-400">
+                    <div className="flex h-64 w-full items-center justify-center text-xs text-slate-400 dark:text-slate-500">
                       Belum ada data toko
                     </div>
                   )}
@@ -1309,7 +1339,7 @@ export const DashboardPage: React.FC = () => {
                 />
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1140px] border-collapse text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
                         <th className="min-w-[60px] px-4 py-3 font-semibold text-center whitespace-nowrap">
                           Rank
@@ -1336,59 +1366,91 @@ export const DashboardPage: React.FC = () => {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {paginatedStandalone.length === 0 ? (
                         <EmptyTableRow colSpan={9} onReset={standaloneTable.resetAll} />
                       ) : (
                         paginatedStandalone.map((row) => (
                           <tr
                             key={`${row.scheduleId}_${row.employee.nip}`}
-                            className="hover:bg-slate-50/70"
+                            className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70"
                           >
-                            <td className="px-4 py-3 text-center font-mono font-bold text-slate-900 tabular-nums">
+                            <td className="px-4 py-3 text-center font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                               #{row.rank}
                             </td>
                             <td className="px-4 py-3">
-                              <p className="font-semibold text-slate-900">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100">
                                 {row.employee.name}
                               </p>
-                              <p className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                                 NIP {row.employee.nip} · {row.effectiveEmploymentStatus}
                               </p>
                             </td>
                             <td className="px-4 py-3">
-                              <p className="text-slate-800">{row.storeName}</p>
-                              <p className="text-[11px] text-slate-500">{row.positionName}</p>
+                              <p className="text-slate-800 dark:text-slate-200">{row.storeName}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">{row.positionName}</p>
                             </td>
                             <td className="px-4 py-3">
-                              <p className="font-medium text-slate-800">
+                              <p className="font-medium text-slate-800 dark:text-slate-200">
                                 {row.assessmentName}
-                                {row.stageLabel ? (
-                                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-orange-700">
-                                    · {row.stageLabel}
+                                {(row.stageLabel || row.trackingMonthNumber) ? (
+                                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-400">
+                                    ·{' '}
+                                    {[
+                                      row.stageLabel || '',
+                                      row.trackingMonthNumber
+                                        ? `Bulan ke-${row.trackingMonthNumber}`
+                                        : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
                                   </span>
                                 ) : null}
                               </p>
-                              <p className="text-[11px] text-slate-500">
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {row.assessmentGroupName} · {row.periodLabel}
                               </p>
                             </td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
+                            <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
                               {row.questionnaireScore}
                             </td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600">
+                            <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
                               {row.presenceScore !== null ? row.presenceScore : '-'}
                             </td>
-                            <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-orange-600">
-                              {row.finalScore}
+                            <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-orange-600 dark:text-orange-400">
+                              {row.psychometricProfile?.total_score_mode === 'raw_sum' ? (
+                                <div>
+                                  <span>{row.psychometricProfile.display_total_label}</span>
+                                  <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                    ({row.finalScore}%)
+                                  </span>
+                                </div>
+                              ) : (
+                                row.finalScore
+                              )}
                             </td>
                             <td className="px-4 py-3">
                               <SemanticStatusText
                                 tone={row.isPassing ? 'success' : 'danger'}
                                 label={row.standardLabel}
                               />
+                              {canSeePsychometricProfile(row) && row.psychometricProfile && (
+                                <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                                  Dominan:{' '}
+                                  <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                                    {row.psychometricProfile.dominant_title}
+                                  </strong>
+                                </p>
+                              )}
+                              {canSeePsychometricProfile(row) &&
+                                row.psychometricProfile &&
+                                row.psychometricProfile.critical_warnings.length > 0 && (
+                                  <p className="mt-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                    {row.psychometricProfile.critical_warnings.length} catatan dimensi kritis
+                                  </p>
+                                )}
                               {row.pendingEssayCount > 0 && (
-                                <p className="mt-0.5 text-[11px] text-amber-700">
+                                <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400">
                                   {row.pendingEssayCount} Essay menunggu nilai manual
                                 </p>
                               )}
@@ -1398,15 +1460,15 @@ export const DashboardPage: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => setDetailRow(row)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                                 >
-                                  <Eye className="h-3.5 w-3.5 text-orange-600" />
+                                  <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
                                   Detail Penilai
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handlePrintRapor(row.employee.nip)}
-                                  className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                                   title="Cetak Rapor Karyawan"
                                 >
                                   <Printer className="h-3.5 w-3.5" />
@@ -1434,27 +1496,83 @@ export const DashboardPage: React.FC = () => {
         {/* TAB 3: REKAP GRUP ASESMENT & LOG PEMBINAAN */}
         {!isUserRole && activeTab === 'group-matrix' && (
           <div className="space-y-4">
-            <Card className="p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-3">
-                <label className="text-xs font-semibold text-slate-700 whitespace-nowrap">
-                  Pilih Grup Asesment:
-                </label>
-                <select
-                  value={selectedGaId}
-                  onChange={(e) => setSelectedGaId(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900"
-                >
-                  {db.group_assessments.map((ga) => (
-                    <option key={ga.id} value={ga.id}>
-                      {ga.name}
-                    </option>
-                  ))}
-                </select>
+            <Card className="p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2.5">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    Pilih Grup Asesment:
+                  </label>
+                  <div className="min-w-[200px]">
+                    <SearchableSelect
+                      ariaLabel="Pilih Grup Asesment"
+                      value={selectedGaId}
+                      onChange={(nextVal) => {
+                        setSelectedGaId(nextVal);
+                        setGaStageLabel('ALL');
+                        setGaTrackingMonth('ALL');
+                      }}
+                      options={db.group_assessments.map((ga) => ({
+                        value: ga.id,
+                        label: ga.name,
+                      }))}
+                      placeholder="Pilih Grup Asesment"
+                      searchPlaceholder="Cari grup asesment..."
+                      searchable={true}
+                    />
+                  </div>
+                </div>
+
+                {gaStageOptions.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-semibold text-orange-700 dark:text-orange-400 whitespace-nowrap">
+                      Tahap:
+                    </label>
+                    <div className="min-w-[140px]">
+                      <SearchableSelect
+                        ariaLabel="Tahap"
+                        value={effectiveGaStage}
+                        onChange={(nextVal) => setGaStageLabel(nextVal)}
+                        options={[
+                          { value: 'ALL', label: 'Semua Tahap' },
+                          ...gaStageOptions.map((st) => ({ value: st, label: st })),
+                        ]}
+                        accent={true}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {gaTrackingMonthOptions.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-semibold text-orange-700 dark:text-orange-400 whitespace-nowrap">
+                      Bulan ke-:
+                    </label>
+                    <div className="min-w-[140px]">
+                      <SearchableSelect
+                        ariaLabel="Bulan ke-"
+                        value={
+                          effectiveGaTrackingMonth === 'ALL'
+                            ? 'ALL'
+                            : String(effectiveGaTrackingMonth)
+                        }
+                        onChange={(nextVal) => setGaTrackingMonth(nextVal)}
+                        options={[
+                          { value: 'ALL', label: 'Semua Bulan' },
+                          ...gaTrackingMonthOptions.map((m) => ({
+                            value: String(m),
+                            label: `Bulan ke-${m}`,
+                          })),
+                        ]}
+                        accent={true}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               {selectedGa && (
-                <p className="text-xs text-slate-500">
-                  Pembacaan: <strong className="text-slate-800">{selectedGa.reading_frequency}</strong> · Siklus{' '}
-                  <strong className="text-slate-800">{selectedGa.max_reset_years} Tahun</strong>
+                <p className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Pembacaan: <strong className="text-slate-800 dark:text-slate-200">{selectedGa.reading_frequency}</strong> · Siklus{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">{selectedGa.max_reset_years} Tahun</strong>
                 </p>
               )}
             </Card>
@@ -1478,7 +1596,7 @@ export const DashboardPage: React.FC = () => {
                 />
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1120px] border-collapse text-left text-xs">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
                         <th className="min-w-[200px] px-4 py-3 font-semibold">
                           Karyawan &amp; Toko
@@ -1511,7 +1629,7 @@ export const DashboardPage: React.FC = () => {
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                       {groupMatrixTable.totalItems === 0 ? (
                         <EmptyTableRow
                           colSpan={groupPeriods.length + 7}
@@ -1519,12 +1637,12 @@ export const DashboardPage: React.FC = () => {
                         />
                       ) : (
                         groupMatrixTable.paginatedItems.map((row) => (
-                          <tr key={row.employee.nip} className="hover:bg-slate-50/70">
+                          <tr key={row.employee.nip} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70">
                             <td className="px-4 py-3 whitespace-nowrap">
-                              <p className="font-semibold text-slate-900">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100">
                                 {row.employee.name}
                               </p>
-                              <p className="text-[11px] text-slate-500">
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {row.storeName} · {row.positionName}
                               </p>
                             </td>
@@ -1534,31 +1652,43 @@ export const DashboardPage: React.FC = () => {
                                 <td
                                   key={p}
                                   title={cell?.redistributedWeightNote}
-                                  className="px-3 py-3 text-right font-mono tabular-nums"
+                                  className="px-3 py-3 text-right font-mono tabular-nums align-top"
                                 >
                                   {cell && cell.score !== null ? (
-                                    <span
-                                      className={
-                                        cell.triggeredSanction
-                                          ? 'font-bold text-red-600'
-                                          : 'font-semibold text-slate-800'
-                                      }
-                                    >
-                                      {cell.score}
-                                    </span>
+                                    <div>
+                                      <span
+                                        className={
+                                          cell.triggeredSanction
+                                            ? 'font-bold text-red-600 dark:text-red-400'
+                                            : 'font-semibold text-slate-800 dark:text-slate-200'
+                                        }
+                                      >
+                                        {cell.score}
+                                      </span>
+                                      {cell.trackingBreakdown &&
+                                        cell.trackingBreakdown.length > 0 && (
+                                          <div className="mt-0.5 space-y-0.5 font-sans text-[10px] font-normal leading-tight text-slate-500 dark:text-slate-400">
+                                            {cell.trackingBreakdown.map((item, idx) => (
+                                              <p key={idx} className="whitespace-nowrap">
+                                                {item}
+                                              </p>
+                                            ))}
+                                          </div>
+                                        )}
+                                    </div>
                                   ) : (
-                                    <span className="text-slate-300">-</span>
+                                    <span className="text-slate-300 dark:text-slate-600">-</span>
                                   )}
                                 </td>
                               );
                             })}
-                            <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums text-slate-800">
+                            <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
                               {row.year1Average ?? '-'}
                             </td>
-                            <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums text-slate-800">
+                            <td className="px-3 py-3 text-right font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
                               {row.year2Average ?? '-'}
                             </td>
-                            <td className="px-3 py-3 text-right font-mono font-bold tabular-nums text-orange-600">
+                            <td className="px-3 py-3 text-right font-mono font-bold tabular-nums text-orange-600 dark:text-orange-400">
                               {row.cycleFinalScore ?? '-'}
                             </td>
                             <td className="px-4 py-3">
@@ -1571,15 +1701,15 @@ export const DashboardPage: React.FC = () => {
                                 <SemanticStatusText tone="success" label={row.recoveryStatus} />
                               )}
                             </td>
-                            <td className="min-w-[240px] px-4 py-3 text-[11px] text-slate-600 whitespace-normal break-words leading-relaxed">
+                            <td className="min-w-[240px] px-4 py-3 text-[11px] text-slate-600 dark:text-slate-400 whitespace-normal break-words leading-relaxed">
                               {row.monthlyLogsSummary}
                             </td>
                             <td className="px-4 py-3">
                               <span
                                 className={`text-xs font-bold ${
                                   row.recommendation === 'Pertahankan / Promosi'
-                                    ? 'text-emerald-700'
-                                    : 'text-orange-700'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-orange-700 dark:text-orange-400'
                                 }`}
                               >
                                 {row.recommendation.toUpperCase()}
@@ -1606,58 +1736,237 @@ export const DashboardPage: React.FC = () => {
         )}
       </div>
 
-      {/* Modal: Detail Penilai + Manual Essay Grading */}
+      {/* Modal: Detail Penilai + Profil Psikotest + Manual Essay Grading */}
       <Modal
         open={Boolean(detailRow)}
         onClose={() => setDetailRow(null)}
         title={`Detail Penilai — ${detailRow?.employee.name || ''}`}
-        subtitle={`${detailRow?.assessmentName || ''} · Periode ${detailRow?.periodLabel || ''}${detailRow?.stageLabel ? ` · ${detailRow.stageLabel}` : ''} · Posisi ${detailRow?.positionName || ''}`}
-        maxWidthClass="max-w-3xl"
+        subtitle={`${detailRow?.assessmentName || ''} · Periode ${detailRow?.periodLabel || ''}${detailRow?.stageLabel ? ` · ${detailRow.stageLabel}` : ''}${detailRow?.trackingMonthNumber ? ` · Bulan ke-${detailRow.trackingMonthNumber}` : ''} · Posisi ${detailRow?.positionName || ''}`}
+        maxWidthClass={
+          detailRow && canSeePsychometricProfile(detailRow) ? 'max-w-4xl' : 'max-w-3xl'
+        }
       >
         {detailRow && (
           <div className="space-y-5">
-            <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
+            <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs">
               <div>
-                <p className="text-slate-500">Skor Kuesioner</p>
-                <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
-                  {detailRow.questionnaireScore}
+                <p className="text-slate-500 dark:text-slate-400">
+                  {detailRow.psychometricProfile?.total_score_mode === 'raw_sum'
+                    ? 'Skor Mentah (Objektif)'
+                    : 'Skor Kuesioner'}
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                  {detailRow.psychometricProfile?.total_score_mode === 'raw_sum'
+                    ? detailRow.psychometricProfile.display_total_label
+                    : detailRow.questionnaireScore}
                 </p>
               </div>
               <div>
-                <p className="text-slate-500">Nilai Presensi</p>
-                <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                <p className="text-slate-500 dark:text-slate-400">Nilai Presensi</p>
+                <p className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                   {detailRow.presenceScore ?? '-'}
                 </p>
               </div>
               <div>
-                <p className="text-slate-500">Skor Akhir</p>
-                <p className="mt-1 font-mono text-base font-bold text-orange-600 tabular-nums">
+                <p className="text-slate-500 dark:text-slate-400">Skor Akhir (Skala 0–100)</p>
+                <p className="mt-1 font-mono text-base font-bold text-orange-600 dark:text-orange-400 tabular-nums">
                   {detailRow.finalScore}
                 </p>
               </div>
             </div>
 
+            {canSeePsychometricProfile(detailRow) && detailRow.psychometricProfile && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 dark:border-slate-800/70 pb-3">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
+                      Profil Perilaku &amp; Dimensi (Psikotest / SJT)
+                    </h4>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      Kelayakan Akhir:{' '}
+                      <strong
+                        className={
+                          detailRow.psychometricProfile.is_passing
+                            ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                            : 'font-bold text-red-700 dark:text-red-400'
+                        }
+                      >
+                        {detailRow.psychometricProfile.final_readiness_label}
+                      </strong>
+                      {detailRow.psychometricProfile.was_downgraded_by_critical && (
+                        <span className="ml-2 text-[11px] text-amber-700 dark:text-amber-400">
+                          (Awal: {detailRow.psychometricProfile.initial_readiness_label})
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <div className="text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                    Total Skor:{' '}
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      {detailRow.psychometricProfile.display_total_label}
+                    </strong>
+                  </div>
+                </div>
+
+                {detailRow.psychometricProfile.critical_warnings.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 p-3 space-y-1 text-xs text-amber-900 dark:text-amber-200">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200">
+                      <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span>Peringatan Critical Factors</span>
+                    </div>
+                    {detailRow.psychometricProfile.critical_warnings.map((w, wIdx) => (
+                      <p key={wIdx} className="text-[11px] leading-relaxed pl-5">
+                        {w}
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Dimensi / Sub-Kategori</th>
+                        <th className="px-3 py-2 font-semibold text-center whitespace-nowrap">
+                          Jml Soal
+                        </th>
+                        <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          Skor
+                        </th>
+                        <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                          Rata-Rata
+                        </th>
+                        <th className="px-3 py-2 font-semibold">Kategori Dimensi</th>
+                        <th className="px-3 py-2 font-semibold">Status Kritis</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {[...detailRow.psychometricProfile.dimensions]
+                        .sort((a, b) => b.average_score - a.average_score)
+                        .map((dim) => {
+                          const isDom =
+                            detailRow.psychometricProfile!.dominant_dimension_ids.includes(
+                              dim.sub_category_id
+                            );
+                          return (
+                            <tr
+                              key={dim.sub_category_id}
+                              className={isDom ? 'bg-orange-50/35 dark:bg-orange-950/30' : 'bg-white dark:bg-slate-900'}
+                            >
+                              <td className="px-3 py-2">
+                                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                  {dim.code}
+                                </span>{' '}
+                                <span className="text-slate-600 dark:text-slate-400">— {dim.name}</span>
+                                {isDom && (
+                                  <span className="ml-1.5 text-[10px] font-bold text-orange-700 dark:text-orange-400">
+                                    (Dominan)
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-center font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {dim.answered_count}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {dim.raw_sum} / {dim.max_raw_sum}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                                {dim.average_score.toFixed(2)}
+                              </td>
+                              <td className="px-3 py-2">
+                                <span
+                                  className={
+                                    dim.is_passing_dimension
+                                      ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                                      : 'font-medium text-amber-700 dark:text-amber-400'
+                                  }
+                                >
+                                  {dim.standard_label}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-[11px]">
+                                {dim.is_critical ? (
+                                  <span
+                                    className={
+                                      dim.critical_status === 'Kesenjangan Serius'
+                                        ? 'font-bold text-red-700 dark:text-red-400'
+                                        : dim.critical_status === 'Perlu Perhatian'
+                                          ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                          : 'font-medium text-emerald-700 dark:text-emerald-400'
+                                    }
+                                  >
+                                    Kritis · {dim.critical_status || '-'}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 dark:text-slate-500">Pendukung</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 p-3 space-y-1.5">
+                    <p className="font-bold text-slate-800 dark:text-slate-200">
+                      Profil Dominan &amp; Interpretasi Otomatis
+                    </p>
+                    <p className="font-semibold text-orange-700 dark:text-orange-400">
+                      {detailRow.psychometricProfile.dominant_title}
+                    </p>
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {detailRow.psychometricProfile.interpretation}
+                    </p>
+                    {detailRow.psychometricProfile.priority_alignment_note && (
+                      <p className="pt-1 text-[11px] text-slate-600 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-800/80">
+                        {detailRow.psychometricProfile.priority_alignment_note}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 p-3 space-y-1.5">
+                    <p className="font-bold text-slate-800 dark:text-slate-200">
+                      Rekomendasi Pengembangan
+                    </p>
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {detailRow.psychometricProfile.recommendation}
+                    </p>
+                    {detailRow.psychometricProfile.excluded_essay_count > 0 && (
+                      <p className="pt-1 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center gap-1">
+                        <AlertTriangle className="h-3 w-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                        <span>
+                          {detailRow.psychometricProfile.excluded_essay_count} butir Case Study / Essay dinilai terpisah di bawah.
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div>
-              <h4 className="text-xs font-bold text-slate-800 mb-2">
+              <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 mb-2">
                 Daftar Penilai & Kontribusi Skor
               </h4>
               {!canSeeAssessorNames(detailRow) && (
-                <p className="mb-2 text-xs text-amber-700">
+                <p className="mb-2 text-xs text-amber-700 dark:text-amber-400">
                   Identitas penilai disamarkan sesuai Konfigurasi Hak Akses Penilai.
                 </p>
               )}
-              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-800">
                 {detailRow.assessors.map((as, idx) => (
                   <div
                     key={as.nip}
                     className="flex items-center justify-between px-4 py-2.5 text-xs"
                   >
-                    <span className="font-medium text-slate-800">
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
                       {canSeeAssessorNames(detailRow)
                         ? `${as.name} (NIP ${as.nip})`
                         : `Penilai ${idx + 1} (Anonim)`}
                     </span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                       {as.score !== null ? as.score : 'Belum selesai'}
                     </span>
                   </div>
@@ -1693,8 +2002,8 @@ export const DashboardPage: React.FC = () => {
               if (essayEntries.length === 0) return null;
 
               return (
-                <div className="space-y-3 border-t border-slate-200 pt-4">
-                  <h4 className="text-xs font-bold text-slate-800">
+                <div className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-4">
+                  <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
                     Jawaban Kualitatif / Essay & Penilaian Manual
                   </h4>
                   {essayEntries.map((item) => {
@@ -1706,19 +2015,19 @@ export const DashboardPage: React.FC = () => {
                     return (
                       <div
                         key={inputKey}
-                        className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-2"
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs space-y-2"
                       >
                         <RichTextContent
                           html={item.question.title}
-                          className="font-semibold text-slate-900"
+                          className="font-semibold text-slate-900 dark:text-slate-100"
                         />
-                        <p className="text-slate-700 bg-white rounded border border-slate-200 p-2.5">
+                        <p className="text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800 p-2.5">
                           {item.answer.essay_text || '(Tidak ada teks jawaban)'}
                         </p>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-slate-500">
+                          <span className="text-slate-500 dark:text-slate-400">
                             Status:{' '}
-                            <strong className="text-slate-800">
+                            <strong className="text-slate-800 dark:text-slate-200">
                               {item.answer.is_essay_graded
                                 ? `Dinilai Manual (${item.answer.numeric_score})`
                                 : 'Kualitatif (Belum diberi skor numerik)'}
@@ -1741,7 +2050,7 @@ export const DashboardPage: React.FC = () => {
                                     [inputKey]: e.target.value,
                                   }))
                                 }
-                                className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-mono"
+                                className="w-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono"
                               />
                               <button
                                 type="button"
@@ -1779,32 +2088,30 @@ export const DashboardPage: React.FC = () => {
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
-          <p className="text-xs text-slate-600 leading-relaxed">
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             Karyawan hanya dapat melihat rapor penilaian pribadi mereka setelah Anda membagikan hasil untuk periode terkait.
           </p>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Pilih Periode untuk Dibagikan
             </label>
-            <select
+            <SearchableSelect
+              ariaLabel="Pilih Periode untuk Dibagikan"
               value={sharePeriod}
-              onChange={(e) => setSharePeriod(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              {Array.from(
+              onChange={(val) => setSharePeriod(val)}
+              options={Array.from(
                 new Set(db.scheduled_assessments.map((s) => s.period_label))
-              ).map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
+              ).map((p) => ({ value: p, label: p }))}
+              placeholder="Pilih periode..."
+              searchPlaceholder="Cari periode..."
+              searchable={true}
+            />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setShareModalOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
             >
               Batal
             </button>
@@ -1820,163 +2127,19 @@ export const DashboardPage: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Modal: Mode Compare (2-5 Karyawan Radar, Antar Toko, Antar Tahun) */}
-      <Modal
+      {/* Modal: Mode Compare Head-to-Head (2-5 Dynamic Relational Slots) */}
+      <ModeCompareModal
         open={compareOpen}
         onClose={() => setCompareOpen(false)}
-        title="Mode Compare Head-to-Head"
-        subtitle="Bandingkan performa antar 2–5 karyawan, antar toko, atau lintas periode."
-        maxWidthClass="max-w-4xl"
-      >
-        <div className="space-y-5">
-          <div className="flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 w-fit">
-            {[
-              { id: 'employees', label: 'Compare 2–5 Karyawan' },
-              { id: 'stores', label: 'Compare Antar Toko' },
-              { id: 'periods', label: 'Compare Antar Periode' },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setCompareType(item.id as CompareModeType)}
-                className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                  compareType === item.id
-                    ? 'bg-orange-600 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          {compareType === 'employees' && (
-            <div className="space-y-4">
-              <div>
-                <p className="text-xs font-semibold text-slate-700 mb-2">
-                  Pilih 2 hingga 5 Karyawan:
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {db.employees
-                    .filter((e) => e.role === 'User')
-                    .map((emp) => {
-                      const active = compareEmployeeNips.includes(emp.nip);
-                      return (
-                        <button
-                          key={emp.nip}
-                          type="button"
-                          onClick={() => {
-                            setCompareEmployeeNips((prev) => {
-                              if (prev.includes(emp.nip)) {
-                                return prev.length > 2
-                                  ? prev.filter((id) => id !== emp.nip)
-                                  : prev;
-                              }
-                              if (prev.length >= 5) return prev;
-                              return [...prev, emp.nip];
-                            });
-                          }}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                            active
-                              ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
-                              : 'border-slate-200 bg-white text-slate-600'
-                          }`}
-                        >
-                          {emp.name}
-                        </button>
-                      );
-                    })}
-                </div>
-              </div>
-
-              <div className="h-80 rounded-xl border border-slate-200 p-4">
-                <ResponsiveContainer width="100%" height="100%">
-                  <RadarChart data={compareEmployeesRadarData}>
-                    <PolarGrid />
-                    <PolarAngleAxis dataKey="kategori" tick={{ fontSize: 11 }} />
-                    <PolarRadiusAxis angle={30} domain={[0, 100]} />
-                    {compareEmployeeNips.map((nip, idx) => {
-                      const empName =
-                        db.employees.find((e) => e.nip === nip)?.name || nip;
-                      const colors = ['#EA580C', '#0F172A', '#16A34A', '#2563EB', '#D97706'];
-                      return (
-                        <Radar
-                          key={nip}
-                          name={empName}
-                          dataKey={empName}
-                          stroke={colors[idx % colors.length]}
-                          fill={colors[idx % colors.length]}
-                          fillOpacity={0.18}
-                        />
-                      );
-                    })}
-                    <Legend />
-                    <Tooltip />
-                  </RadarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-
-          {compareType === 'stores' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
-                {scopedStores.map((st) => {
-                  const active = compareStoreIds.includes(st.id);
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() =>
-                        setCompareStoreIds((prev) =>
-                          prev.includes(st.id)
-                            ? prev.filter((x) => x !== st.id)
-                            : [...prev, st.id]
-                        )
-                      }
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                        active
-                          ? 'border-orange-500 bg-orange-50 text-orange-700 font-semibold'
-                          : 'border-slate-200 bg-white text-slate-600'
-                      }`}
-                    >
-                      {formatStoreLabel(st)}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="h-72 rounded-xl border border-slate-200 p-4">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={compareStoresBarData}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="toko" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 100]} />
-                    <Tooltip />
-                    <Legend />
-                    <Bar dataKey="rataSkor" name="Rata-rata Skor" fill="#EA580C" />
-                    <Bar dataKey="kelulusanPct" name="% Kelulusan" fill="#0F172A" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-
-          {compareType === 'periods' && (
-            <div className="h-72 rounded-xl border border-slate-200 p-4">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={trendLineData}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 100]} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="rataRata" name="Rata-rata Skor Periode" fill="#EA580C" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-      </Modal>
+        db={db}
+        scopedStores={scopedStores}
+        rows={rawStandalone}
+        isDark={isDark}
+        chartGridStroke={chartGridStroke}
+        chartTickFill={chartTickFill}
+        chartTooltipStyle={chartTooltipStyle}
+        chartSecondarySlate={chartSecondarySlate}
+      />
 
       {/* Print-Only PDF Rapor View */}
       <div className="hidden print-only p-8 bg-white text-slate-900">
@@ -2048,7 +2211,16 @@ export const DashboardPage: React.FC = () => {
               <tr key={`${r.scheduleId}_${r.employee.nip}`}>
                 <td className="border border-slate-300 px-3 py-2">
                   {r.periodLabel}
-                  {r.stageLabel ? ` (${r.stageLabel})` : ''}
+                  {r.stageLabel || r.trackingMonthNumber
+                    ? ` (${[
+                        r.stageLabel || '',
+                        r.trackingMonthNumber
+                          ? `Bulan ke-${r.trackingMonthNumber}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')})`
+                    : ''}
                 </td>
                 <td className="border border-slate-300 px-3 py-2">
                   {r.assessmentName} ({r.effectiveEmploymentStatus} · {r.positionName})
@@ -2060,13 +2232,92 @@ export const DashboardPage: React.FC = () => {
                   {r.presenceScore ?? '-'}
                 </td>
                 <td className="border border-slate-300 px-3 py-2 text-right font-mono font-bold">
-                  {r.finalScore}
+                  {r.psychometricProfile?.total_score_mode === 'raw_sum'
+                    ? `${r.psychometricProfile.display_total_label} (${r.finalScore}%)`
+                    : r.finalScore}
                 </td>
                 <td className="border border-slate-300 px-3 py-2">{r.standardLabel}</td>
               </tr>
             ))}
           </tbody>
         </table>
+
+        {printTargetScores
+          .filter((r) => canSeePsychometricProfile(r) && r.psychometricProfile)
+          .map((r) => {
+            const prof = r.psychometricProfile!;
+            return (
+              <div
+                key={`print_psych_${r.scheduleId}_${r.employee.nip}`}
+                className="mt-6 rounded-lg border border-slate-300 p-4 space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Profil Perilaku &amp; Dimensi — {r.assessmentName} ({r.periodLabel})
+                    </h3>
+                    <p className="text-slate-600">
+                      Readiness: <strong>{prof.final_readiness_label}</strong> · Profil Dominan:{' '}
+                      <strong>{prof.dominant_title}</strong>
+                    </p>
+                  </div>
+                  <div className="font-mono font-bold text-slate-900">
+                    Skor: {prof.display_total_label}
+                  </div>
+                </div>
+
+                {prof.critical_warnings.length > 0 && (
+                  <div className="rounded border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900">
+                    <strong>Critical Factors:</strong> {prof.critical_warnings.join(' ')}
+                  </div>
+                )}
+
+                <table className="w-full border-collapse border border-slate-300 text-[11px]">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border border-slate-300 px-2 py-1 text-left">Dimensi</th>
+                      <th className="border border-slate-300 px-2 py-1 text-center">Soal</th>
+                      <th className="border border-slate-300 px-2 py-1 text-right">Rata-Rata</th>
+                      <th className="border border-slate-300 px-2 py-1 text-left">Standar</th>
+                      <th className="border border-slate-300 px-2 py-1 text-left">Kritis</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...prof.dimensions]
+                      .sort((a, b) => b.average_score - a.average_score)
+                      .map((dim) => (
+                        <tr key={dim.sub_category_id}>
+                          <td className="border border-slate-300 px-2 py-1">
+                            {dim.code} — {dim.name}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1 text-center font-mono">
+                            {dim.answered_count}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1 text-right font-mono font-bold">
+                            {dim.average_score.toFixed(2)}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1">
+                            {dim.standard_label}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-1">
+                            {dim.is_critical ? dim.critical_status || 'Kritis' : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+
+                <div className="space-y-1">
+                  <p>
+                    <strong>Interpretasi:</strong> {prof.interpretation}
+                  </p>
+                  <p>
+                    <strong>Rekomendasi Pengembangan:</strong> {prof.recommendation}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
       </div>
     </div>
   );

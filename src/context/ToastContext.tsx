@@ -46,19 +46,19 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           {toasts.map((toast) => {
             const borderClass =
               toast.type === 'error'
-                ? 'border-red-200'
+                ? 'border-red-200 dark:border-red-800/70'
                 : toast.type === 'warning'
-                  ? 'border-amber-200'
-                  : 'border-orange-200';
+                  ? 'border-amber-200 dark:border-amber-800/70'
+                  : 'border-orange-200 dark:border-orange-800/70';
             const icon =
               toast.type === 'error' ? (
-                <AlertCircle className="h-5 w-5 text-red-600 shrink-0" />
+                <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 shrink-0" />
               ) : toast.type === 'warning' ? (
-                <AlertCircle className="h-5 w-5 text-amber-600 shrink-0" />
+                <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : toast.type === 'info' ? (
-                <Info className="h-5 w-5 text-slate-600 shrink-0" />
+                <Info className="h-5 w-5 text-slate-600 dark:text-slate-400 shrink-0" />
               ) : (
-                <CheckCircle2 className="h-5 w-5 text-orange-600 shrink-0" />
+                <CheckCircle2 className="h-5 w-5 text-orange-600 dark:text-orange-400 shrink-0" />
               );
 
             return (
@@ -78,13 +78,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     removeToast(toast.id);
                   }
                 }}
-                className={`pointer-events-auto flex items-start gap-3 rounded-xl border ${borderClass} bg-white p-3.5 shadow-lg shadow-slate-900/5 cursor-grab active:cursor-grabbing touch-pan-y select-none`}
+                className={`pointer-events-auto flex items-start gap-3 rounded-xl border ${borderClass} bg-white dark:bg-slate-900 p-3.5 shadow-lg shadow-slate-900/5 dark:shadow-black/40 cursor-grab active:cursor-grabbing touch-pan-y select-none`}
               >
                 {icon}
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-slate-900">{toast.title}</p>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{toast.title}</p>
                   {toast.message && (
-                    <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {toast.message}
                     </p>
                   )}
@@ -93,7 +93,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   type="button"
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => removeToast(toast.id)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+                  className="rounded-lg p-1 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                   aria-label="Tutup notifikasi"
                 >
                   <X className="h-4 w-4" />

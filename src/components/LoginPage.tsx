@@ -1,12 +1,26 @@
 import React, { useState } from 'react';
-import { Database, Eye, EyeOff, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { PWAInstallButton } from './PWAInstallButton';
+
+const REMEMBERED_IDENTIFIER_KEY = 'portal_penilaian_remembered_id';
 
 export const LoginPage: React.FC = () => {
-  const { login, connectionMode } = useApp();
-  const [identifier, setIdentifier] = useState('');
+  const { login } = useApp();
+  const [identifier, setIdentifier] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(REMEMBERED_IDENTIFIER_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState<boolean>(() => {
+    try {
+      return Boolean(window.localStorage.getItem(REMEMBERED_IDENTIFIER_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -17,172 +31,130 @@ export const LoginPage: React.FC = () => {
     setSubmitting(true);
     const res = await login(identifier, password);
     setSubmitting(false);
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Gagal masuk. Periksa kembali NIP/Email dan Password Anda.');
+    if (res.ok) {
+      try {
+        if (rememberMe && identifier.trim()) {
+          window.localStorage.setItem(REMEMBERED_IDENTIFIER_KEY, identifier.trim());
+        } else {
+          window.localStorage.removeItem(REMEMBERED_IDENTIFIER_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return;
     }
+    setErrorMsg(
+      res.error || 'Gagal masuk. Periksa kembali Email/NIP dan Password Anda.'
+    );
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
-      <header className="border-b border-slate-200 bg-white px-6 py-4">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <img
-              src="/logo.png"
-              alt="Portal Penilaian"
-              className="h-9 w-9 object-contain shrink-0"
-            />
-            <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              Portal Penilaian
-            </span>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden sm:inline text-xs font-medium text-slate-500">
-              {connectionMode === 'supabase'
-                ? 'Terhubung Supabase'
-                : 'Supabase Belum Terkonfigurasi'}
-            </span>
-            <PWAInstallButton />
-          </div>
+    <div className="min-h-screen w-full flex flex-col items-center justify-center px-4 py-12 bg-gradient-to-b from-[#fffcee] via-[#fbfbf7] to-[#f9fafb] dark:from-[#21180b] dark:via-slate-950 dark:to-slate-950 transition-colors">
+      <div className="flex w-full max-w-[440px] flex-col items-center">
+        {/* Centered Brand Mark Card */}
+        <div className="flex h-[76px] w-[76px] items-center justify-center rounded-[20px] bg-[#fcfaf2] dark:bg-slate-900 shadow-[0_12px_28px_-4px_rgba(240,185,40,0.42),0_4px_12px_rgba(245,200,70,0.28)] dark:shadow-[0_12px_30px_rgba(240,158,15,0.22),0_4px_12px_rgba(0,0,0,0.5)] overflow-hidden">
+          <img
+            src="/logo.png"
+            alt="Portal Penilaian"
+            className="h-[74px] w-[74px] object-contain"
+          />
         </div>
-      </header>
 
-      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-4 py-10">
-        <div className="grid w-full grid-cols-1 gap-8 lg:grid-cols-12 items-stretch">
-          {/* Login Form Card */}
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 sm:p-8 flex flex-col justify-center">
+        {/* Heading & Subtitle */}
+        <h1 className="mt-5 text-[26px] font-bold tracking-tight text-[#121827] dark:text-slate-100 text-center">
+          Portal Penilaian
+        </h1>
+        <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 text-center">
+          Masuk dengan Email atau NIP
+        </p>
+
+        {/* Login Form Card */}
+        <div className="mt-8 w-full rounded-[22px] border border-slate-100/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 sm:p-8 shadow-[0_8px_32px_rgba(15,23,42,0.04)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
+          <form onSubmit={handleSubmit} className="space-y-5">
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 text-balance">
-                Masuk ke Portal Penilaian
-              </h1>
-              <p className="mt-2 text-sm text-slate-500">
-                Gunakan NIP atau Email perusahaan Anda (atau Email Akun Master) beserta password untuk mengakses jadwal, kuesioner, dan rapor kinerja.
-              </p>
-            </div>
-
-            <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="login-identifier"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  NIP atau Email
-                </label>
-                <div className="relative">
-                  <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-identifier"
-                    type="text"
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="Contoh: NIP karyawan atau email@perusahaan.co.id"
-                    className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-500/20"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
-                >
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    id="login-password"
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan password akun Anda"
-                    className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-500 focus:outline-none focus:ring-2 focus:ring-orange-500/20"
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                    aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                <p className="mt-1.5 text-xs text-slate-500">
-                  Password bawaan karyawan adalah Tanggal Lahir format{' '}
-                  <span className="font-mono font-medium text-slate-700">yyyymmdd</span> (misal{' '}
-                  <span className="font-mono">19980517</span>).
-                </p>
-              </div>
-
-              {errorMsg && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-                  {errorMsg}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full rounded-lg bg-orange-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-60 transition-colors cursor-pointer"
+              <label
+                htmlFor="login-identifier"
+                className="block text-[13px] font-semibold text-slate-700 dark:text-slate-300 mb-2"
               >
-                {submitting ? 'Memverifikasi Akun...' : 'Masuk Sekarang'}
-              </button>
-            </form>
-          </div>
+                Email / NIP
+              </label>
+              <input
+                id="login-identifier"
+                type="text"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="nama@email.com"
+                autoComplete="username"
+                className="w-full rounded-xl border border-slate-200/90 dark:border-slate-700 bg-[#f9fafb] dark:bg-slate-800/80 px-4 py-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 transition-colors"
+                required
+              />
+            </div>
 
-          {/* Info Card (No Dummy Accounts) */}
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6 sm:p-8 flex flex-col justify-between">
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-orange-600">
-                <ShieldCheck className="h-5 w-5" />
-                <span className="text-xs font-semibold tracking-wide">
-                  AUTENTIKASI TERPUSAT SUPABASE
-                </span>
-              </div>
-              <h2 className="text-lg font-bold text-slate-900">
-                Panduan Masuk Portal
-              </h2>
-              <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-                  <p className="font-semibold text-slate-900">1. Karyawan / Penilai / Store Manager</p>
-                  <p className="mt-1">
-                    Masuk dengan <strong>NIP</strong> atau <strong>Email</strong> yang terdaftar di tabel karyawan Supabase beserta password akun Anda.
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-                  <p className="font-semibold text-slate-900">2. Akun Master (Non-Karyawan)</p>
-                  <p className="mt-1">
-                    Masuk dengan Email & Password akun <strong>SuperAdmin</strong> yang telah dikonfigurasi metadata <code className="font-mono text-[11px]">{`{"role":"SuperAdmin","is_master":true}`}</code> di Supabase Authentication.
-                  </p>
-                </div>
+            <div>
+              <label
+                htmlFor="login-password"
+                className="block text-[13px] font-semibold text-slate-700 dark:text-slate-300 mb-2"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  className="w-full rounded-xl border border-slate-200/90 dark:border-slate-700 bg-[#f9fafb] dark:bg-slate-800/80 pl-4 pr-11 py-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 transition-colors"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                  aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-[18px] w-[18px]" />
+                  ) : (
+                    <Eye className="h-[18px] w-[18px]" />
+                  )}
+                </button>
               </div>
             </div>
 
-            <div className="mt-6 space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-500">
-              <div className="flex items-start gap-2.5">
-                <Database className="h-4 w-4 text-orange-600 shrink-0 mt-0.5" />
-                <span>
-                  {connectionMode === 'supabase'
-                    ? 'Seluruh data organisasi, jadwal, jawaban, dan rapor tersimpan langsung di database Supabase.'
-                    : 'Variabel lingkungan Supabase belum terdeteksi.'}
-                </span>
-              </div>
-              <div className="flex items-start gap-2.5">
-                <KeyRound className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
-                <span>
-                  Verifikasi NIP dan autentikasi berjalan langsung melalui layanan Supabase Auth.
-                </span>
-              </div>
+            <div className="flex items-center">
+              <label
+                htmlFor="login-remember"
+                className="inline-flex items-center gap-2.5 text-[13px] font-medium text-slate-600 dark:text-slate-400 select-none cursor-pointer"
+              >
+                <input
+                  id="login-remember"
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="h-4 w-4 rounded border border-slate-300 dark:border-slate-600 accent-orange-600 cursor-pointer"
+                />
+                <span>Ingat saya</span>
+              </label>
             </div>
-          </div>
+
+            {errorMsg && (
+              <div className="rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300">
+                {errorMsg}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-xl bg-orange-600 px-4 py-3 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-60 transition-colors cursor-pointer"
+            >
+              {submitting ? 'Memverifikasi...' : 'Masuk'}
+            </button>
+          </form>
         </div>
-      </main>
-
-      <footer className="border-t border-slate-200 bg-white px-6 py-4 text-center text-xs text-slate-500">
-        Portal Penilaian · Sistem Evaluasi Kinerja & Pembinaan Terpadu
-      </footer>
+      </div>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -10,19 +10,28 @@ import {
   Folder,
   FolderOpen,
   Plus,
+  Search,
   Settings,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { SearchableSelect } from '../components/SearchableSelect';
 import {
   formatPositionLabel,
   formatStoreLabel,
   getEmploymentStatusOptions,
+  normalizeQuestionLevel,
 } from '../utils/formatters';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { stripHtmlToPlainText } from '../utils/richText';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
+import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
+import {
+  getCurrentCalendarQuarter,
+  getQuarterMonthsSummary,
+} from '../utils/quarterlyRoleResolver';
 import type {
   Assessment,
   AssessmentSchedulingMode,
@@ -43,6 +52,7 @@ import {
 } from '../components/UIPrimitives';
 import {
   EmptyTableRow,
+  matchesMultiFilter,
   TablePaginationFooter,
   TableToolbar,
   useTableState,
@@ -58,8 +68,82 @@ interface AssessmentFolderSection {
   isVirtual?: boolean;
 }
 
+function clampQuotaInput(args: {
+  rawValue: number;
+  currentValue: number;
+  otherSum: number;
+  targetTotal: number;
+  bankStock: number;
+  fieldLabel: string;
+}): { value: number; maxAllowed: number; notice: string | null } {
+  const safeRaw = Math.max(
+    0,
+    Math.floor(Number.isFinite(args.rawValue) ? args.rawValue : 0)
+  );
+  const safeTarget = Math.max(
+    0,
+    Math.floor(Number.isFinite(args.targetTotal) ? args.targetTotal : 0)
+  );
+  const safeStock = Math.max(0, Math.floor(args.bankStock));
+  const quotaRoom = Math.max(0, safeTarget - Math.max(0, args.otherSum));
+  const maxAllowed = Math.min(safeStock, quotaRoom);
+
+  if (safeRaw <= args.currentValue && args.otherSum > safeTarget) {
+    return {
+      value: Math.min(safeRaw, safeStock),
+      maxAllowed,
+      notice: null,
+    };
+  }
+
+  const clamped = Math.min(safeRaw, maxAllowed);
+  if (safeRaw > maxAllowed) {
+    if (quotaRoom <= safeStock) {
+      return {
+        value: clamped,
+        maxAllowed,
+        notice:
+          quotaRoom === 0
+            ? `${args.fieldLabel} mentok di 0 karena kuota total (${safeTarget} soal) sudah penuh terpakai di pilihan lain.`
+            : `${args.fieldLabel} mentok di ${maxAllowed} karena total soal diset ${safeTarget} (sudah terisi ${args.otherSum}, sisa ${quotaRoom}).`,
+      };
+    }
+    return {
+      value: clamped,
+      maxAllowed,
+      notice: `${args.fieldLabel} mentok di ${maxAllowed} karena stok di Bank Soal hanya tersedia ${safeStock} butir.`,
+    };
+  }
+  return { value: clamped, maxAllowed, notice: null };
+}
+
+function formatQuotaMaxCaption(args: {
+  maxAllowed: number;
+  quotaRoom: number;
+  bankStock: number;
+  targetTotal: number;
+  currentVal: number;
+}): string {
+  if (args.quotaRoom === 0 && args.currentVal === 0) {
+    return 'Maks. 0 (kuota total penuh)';
+  }
+  if (args.bankStock < args.quotaRoom) {
+    return `Maks. ${args.maxAllowed} (stok bank: ${args.bankStock})`;
+  }
+  if (args.maxAllowed < args.bankStock) {
+    return `Maks. ${args.maxAllowed} (sisa dari total ${args.targetTotal} soal)`;
+  }
+  return `Maks. ${args.maxAllowed} (stok: ${args.bankStock})`;
+}
+
 export const AssessmentsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    pendingNavTarget,
+    clearPendingNavTarget,
+  } = useApp();
   const { showToast } = useToast();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -68,7 +152,15 @@ export const AssessmentsPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<Assessment | null>(null);
   const [stageDraft, setStageDraft] = useState('');
+  const [activeAltSlot, setActiveAltSlot] = useState<{
+    ruleIdx: number;
+    anchorPosId: string;
+  } | null>(null);
+  const [altSlotSearch, setAltSlotSearch] = useState('');
   const [pendingSubTrash, setPendingSubTrash] = useState<DeletedRecordEntry[]>([]);
+  const [blockCapNotices, setBlockCapNotices] = useState<
+    Record<string, { scope: 'matrix' | 'level' | 'subcat'; message: string }>
+  >({});
 
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [groupFormName, setGroupFormName] = useState('');
@@ -115,7 +207,9 @@ export const AssessmentsPage: React.FC = () => {
   }, [db.assessments, groupIdSet]);
 
   const folderSections = useMemo<AssessmentFolderSection[]>(() => {
-    const sections: AssessmentFolderSection[] = db.assessment_groups.map((ag) => ({
+    const orderedGroups = sortOrderedGroups(db.assessment_groups);
+
+    const sections: AssessmentFolderSection[] = orderedGroups.map((ag) => ({
       id: ag.id,
       name: ag.name,
       notes: ag.notes,
@@ -137,6 +231,17 @@ export const AssessmentsPage: React.FC = () => {
     return sections;
   }, [db.assessment_groups, groupCountMap]);
 
+  const moveAssessmentGroup = useCallback(
+    (groupId: string, direction: 'up' | 'down') => {
+      mutateDb((prev) => {
+        const nextGroups = moveOrderedGroup(prev.assessment_groups, groupId, direction);
+        if (!nextGroups) return prev;
+        return { ...prev, assessment_groups: nextGroups };
+      });
+    },
+    [mutateDb]
+  );
+
   const selectedFolder = useMemo(
     () =>
       selectedGroupId
@@ -150,11 +255,13 @@ export const AssessmentsPage: React.FC = () => {
       {
         key: 'assessment_group_id',
         label: 'Kelompok Penilaian',
+        multi: true,
         options: db.assessment_groups.map((ag) => ({ value: ag.id, label: ag.name })),
       },
       {
         key: 'scheduling_mode',
         label: 'Tipe / Mode',
+        multi: true,
         options: [
           {
             value: 'Penilai Random sesuai Komposisi',
@@ -171,6 +278,7 @@ export const AssessmentsPage: React.FC = () => {
       {
         key: 'status',
         label: 'Status',
+        multi: false,
         options: [
           { value: 'active', label: 'Aktif' },
           { value: 'inactive', label: 'Draf / Non-Aktif' },
@@ -185,6 +293,7 @@ export const AssessmentsPage: React.FC = () => {
       {
         key: 'scheduling_mode',
         label: 'Tipe / Mode',
+        multi: true,
         options: [
           {
             value: 'Penilai Random sesuai Komposisi',
@@ -201,6 +310,7 @@ export const AssessmentsPage: React.FC = () => {
       {
         key: 'status',
         label: 'Status',
+        multi: false,
         options: [
           { value: 'active', label: 'Aktif' },
           { value: 'inactive', label: 'Draf / Non-Aktif' },
@@ -213,12 +323,11 @@ export const AssessmentsPage: React.FC = () => {
   const matchAssessment = useCallback(
     (asm: Assessment, searchLower: string, filters: Record<string, string>) => {
       if (
-        filters.assessment_group_id &&
-        asm.assessment_group_id !== filters.assessment_group_id
+        !matchesMultiFilter(filters.assessment_group_id, asm.assessment_group_id)
       ) {
         return false;
       }
-      if (filters.scheduling_mode && asm.scheduling_mode !== filters.scheduling_mode) {
+      if (!matchesMultiFilter(filters.scheduling_mode, asm.scheduling_mode)) {
         return false;
       }
       if (filters.status === 'active' && !asm.is_active) return false;
@@ -270,6 +379,15 @@ export const AssessmentsPage: React.FC = () => {
   }, [db.assessments, selectedFolder, groupIdSet]);
 
   const folderTable = useTableState(folderAssessments, { filterFn: matchAssessment });
+
+  useEffect(() => {
+    if (!pendingNavTarget || pendingNavTarget.menu !== 'assessments') return;
+    setSelectedGroupId(null);
+    if (pendingNavTarget.searchQuery) {
+      globalTable.setSearch(pendingNavTarget.searchQuery);
+    }
+    clearPendingNavTarget(pendingNavTarget.nonce);
+  }, [pendingNavTarget, clearPendingNavTarget]);
 
   const hasGlobalQuery =
     globalTable.search.trim().length > 0 || globalTable.activeFilterCount > 0;
@@ -371,23 +489,56 @@ export const AssessmentsPage: React.FC = () => {
           easy_count: 0,
           medium_count: 0,
           hard_count: 0,
+          sub_category_counts: {},
+          sub_category_level_counts: {},
         },
       ],
       assessor_rules: [],
       stage_options: [],
       randomize_question_order: false,
+      use_quarterly_role_resolution: false,
+      quarterly_resolution_quarter: getCurrentCalendarQuarter(),
+      quarterly_resolution_year: new Date().getFullYear(),
+      track_month_sequence: false,
+      max_tracking_months: 3,
     });
     setStageDraft('');
+    setActiveAltSlot(null);
+    setAltSlotSearch('');
     setPendingSubTrash([]);
+    setBlockCapNotices({});
     setFormOpen(true);
   };
 
   const openEdit = (asm: Assessment) => {
     setEditingId(asm.id);
     setPendingSubTrash([]);
+    setBlockCapNotices({});
     const cloned = structuredClone(asm);
     cloned.stage_options = cloned.stage_options ? [...cloned.stage_options] : [];
     cloned.randomize_question_order = Boolean(cloned.randomize_question_order);
+    cloned.use_quarterly_role_resolution = Boolean(
+      cloned.use_quarterly_role_resolution
+    );
+    cloned.quarterly_resolution_quarter =
+      cloned.quarterly_resolution_quarter === 1 ||
+      cloned.quarterly_resolution_quarter === 2 ||
+      cloned.quarterly_resolution_quarter === 3 ||
+      cloned.quarterly_resolution_quarter === 4
+        ? cloned.quarterly_resolution_quarter
+        : getCurrentCalendarQuarter();
+    cloned.quarterly_resolution_year =
+      typeof cloned.quarterly_resolution_year === 'number' &&
+      Number.isFinite(cloned.quarterly_resolution_year)
+        ? cloned.quarterly_resolution_year
+        : new Date().getFullYear();
+    cloned.track_month_sequence = Boolean(cloned.track_month_sequence);
+    cloned.max_tracking_months =
+      typeof cloned.max_tracking_months === 'number' &&
+      Number.isFinite(cloned.max_tracking_months) &&
+      cloned.max_tracking_months >= 1
+        ? cloned.max_tracking_months
+        : 3;
     cloned.question_blocks = cloned.question_blocks.map((b) => {
       const posIds =
         b.position_ids && b.position_ids.length > 0
@@ -399,6 +550,8 @@ export const AssessmentsPage: React.FC = () => {
         ...b,
         position_ids: posIds,
         position_id: posIds[0] || '',
+        sub_category_counts: b.sub_category_counts || {},
+        sub_category_level_counts: b.sub_category_level_counts || {},
       };
     });
     cloned.assessor_rules = cloned.assessor_rules.map((r) => {
@@ -416,10 +569,31 @@ export const AssessmentsPage: React.FC = () => {
             : r.assessor_position_id
               ? [r.assessor_position_id]
               : [];
+      const posIdSet = new Set(posIds);
+      const allPosIdSet = new Set(db.positions.map((p) => p.id));
+      const cleanSlots: string[][] = [];
+      const seenAnchors = new Set<string>();
+      for (const rawGroup of r.assessor_position_slots || []) {
+        const validMembers = Array.from(
+          new Set(rawGroup.filter((pid) => allPosIdSet.has(pid)))
+        );
+        if (validMembers.length < 2) continue;
+        const anchorIdx = validMembers.findIndex((pid) => posIdSet.has(pid));
+        if (anchorIdx === -1) continue;
+        const anchorId = validMembers[anchorIdx];
+        if (seenAnchors.has(anchorId)) continue;
+        seenAnchors.add(anchorId);
+        const reordered = [
+          anchorId,
+          ...validMembers.filter((pid) => pid !== anchorId),
+        ];
+        cleanSlots.push(reordered);
+      }
       return {
         ...r,
         assessor_store_ids: storeIds,
         assessor_position_ids: posIds,
+        assessor_position_slots: cleanSlots,
         target_position_ids: [...(r.target_position_ids || [])],
         assessor_store_id: storeIds.includes('ALL') ? 'ALL' : storeIds[0] || 'ALL',
         assessor_position_id: posIds.length === 1 ? posIds[0] : 'ALL',
@@ -427,6 +601,9 @@ export const AssessmentsPage: React.FC = () => {
     });
     setFormState(cloned);
     setStageDraft('');
+    setActiveAltSlot(null);
+    setAltSlotSearch('');
+    setBlockCapNotices({});
     setFormOpen(true);
   };
 
@@ -469,6 +646,17 @@ export const AssessmentsPage: React.FC = () => {
         );
         return;
       }
+      if (!block.question_count || block.question_count < 1) {
+        showToast(
+          'Validasi Jumlah Soal',
+          `Jumlah Soal untuk blok "${qg?.name || 'Kelompok Pertanyaan'}" minimal 1 butir.`,
+          'error'
+        );
+        return;
+      }
+      const groupQuestions = db.questions.filter(
+        (q) => q.question_group_id === block.question_group_id
+      );
       if (!block.is_random) {
         if (block.selected_question_ids.length !== block.question_count) {
           showToast(
@@ -478,12 +666,146 @@ export const AssessmentsPage: React.FC = () => {
           );
           return;
         }
+      } else if (
+        qg?.is_leveled &&
+        qg?.enable_sub_categories &&
+        qg.sub_categories &&
+        qg.sub_categories.length > 0
+      ) {
+        const matrix = block.sub_category_level_counts || {};
+        let matrixTotal = 0;
+        for (const sc of qg.sub_categories) {
+          const row = matrix[sc.id];
+          if (!row) continue;
+          const reqEasy = Math.max(0, Number(row.easy || 0));
+          const reqMedium = Math.max(0, Number(row.medium || 0));
+          const reqHard = Math.max(0, Number(row.hard || 0));
+          matrixTotal += reqEasy + reqMedium + reqHard;
+
+          const levelChecks: Array<{
+            label: 'Menengah' | 'Menengah-Sulit' | 'Sulit';
+            req: number;
+          }> = [
+            { label: 'Menengah', req: reqEasy },
+            { label: 'Menengah-Sulit', req: reqMedium },
+            { label: 'Sulit', req: reqHard },
+          ];
+          for (const check of levelChecks) {
+            if (check.req <= 0) continue;
+            const avail = groupQuestions.filter(
+              (q) =>
+                q.sub_category_id === sc.id &&
+                normalizeQuestionLevel(q.level) === check.label
+            ).length;
+            if (check.req > avail) {
+              showToast(
+                'Stok Soal Tidak Mencukupi',
+                `Dimensi [${sc.code}] level ${check.label} pada "${qg.name}" hanya memiliki ${avail} soal di Bank Soal (diminta ${check.req} soal).`,
+                'error'
+              );
+              return;
+            }
+          }
+        }
+
+        if (matrixTotal > 0) {
+          if (matrixTotal !== block.question_count) {
+            showToast(
+              'Validasi Matriks Sub-Kategori × Level',
+              `Total matriks (${matrixTotal}) harus sama dengan Jumlah Soal (${block.question_count}) untuk "${qg.name}". Sesuaikan kuota atau gunakan tombol penyesuaian.`,
+              'error'
+            );
+            return;
+          }
+        } else {
+          const availByLevel: Array<{
+            label: 'Menengah' | 'Menengah-Sulit' | 'Sulit';
+            req: number;
+          }> = [
+            { label: 'Menengah', req: Math.max(0, block.easy_count) },
+            { label: 'Menengah-Sulit', req: Math.max(0, block.medium_count) },
+            { label: 'Sulit', req: Math.max(0, block.hard_count) },
+          ];
+          for (const item of availByLevel) {
+            if (item.req <= 0) continue;
+            const avail = groupQuestions.filter(
+              (q) => normalizeQuestionLevel(q.level) === item.label
+            ).length;
+            if (item.req > avail) {
+              showToast(
+                'Stok Soal Tidak Mencukupi',
+                `Level ${item.label} pada "${qg.name}" hanya memiliki ${avail} soal di Bank Soal (diminta ${item.req} soal).`,
+                'error'
+              );
+              return;
+            }
+          }
+          const sumLevel = block.easy_count + block.medium_count + block.hard_count;
+          if (sumLevel !== block.question_count) {
+            showToast(
+              'Validasi Distribusi Level',
+              `Total Menengah + Menengah-Sulit + Sulit (${sumLevel}) harus sama dengan Jumlah Soal Ditampilkan (${block.question_count}) untuk "${qg.name}".`,
+              'error'
+            );
+            return;
+          }
+        }
       } else if (qg?.is_leveled) {
+        const availByLevel: Array<{
+          label: 'Menengah' | 'Menengah-Sulit' | 'Sulit';
+          req: number;
+        }> = [
+          { label: 'Menengah', req: Math.max(0, block.easy_count) },
+          { label: 'Menengah-Sulit', req: Math.max(0, block.medium_count) },
+          { label: 'Sulit', req: Math.max(0, block.hard_count) },
+        ];
+        for (const item of availByLevel) {
+          if (item.req <= 0) continue;
+          const avail = groupQuestions.filter(
+            (q) => normalizeQuestionLevel(q.level) === item.label
+          ).length;
+          if (item.req > avail) {
+            showToast(
+              'Stok Soal Tidak Mencukupi',
+              `Level ${item.label} pada "${qg.name}" hanya memiliki ${avail} soal di Bank Soal (diminta ${item.req} soal).`,
+              'error'
+            );
+            return;
+          }
+        }
         const sumLevel = block.easy_count + block.medium_count + block.hard_count;
         if (sumLevel !== block.question_count) {
           showToast(
             'Validasi Distribusi Level',
-            `Total Mudah + Sedang + Susah (${sumLevel}) harus sama dengan Jumlah Soal Ditampilkan (${block.question_count}) untuk "${qg.name}".`,
+            `Total Menengah + Menengah-Sulit + Sulit (${sumLevel}) harus sama dengan Jumlah Soal Ditampilkan (${block.question_count}) untuk "${qg.name}".`,
+            'error'
+          );
+          return;
+        }
+      } else if (qg?.enable_sub_categories && qg.sub_categories && qg.sub_categories.length > 0) {
+        const countsMap = block.sub_category_counts || {};
+        let sumSubCat = 0;
+        for (const sc of qg.sub_categories) {
+          const req = Math.max(0, Number(countsMap[sc.id] || 0));
+          sumSubCat += req;
+          if (req > 0) {
+            const avail = groupQuestions.filter(
+              (q) => q.sub_category_id === sc.id
+            ).length;
+            if (req > avail) {
+              showToast(
+                'Stok Soal Tidak Mencukupi',
+                `Sub-Kategori [${sc.code}] pada "${qg.name}" hanya memiliki ${avail} soal di Bank Soal (diminta ${req} soal).`,
+                'error'
+              );
+              return;
+            }
+          }
+        }
+        if (sumSubCat > 0 && sumSubCat !== block.question_count) {
+          showToast(
+            'Validasi Distribusi Sub-Kategori',
+            `Total soal per Sub-Kategori (${sumSubCat}) harus sama dengan Jumlah Soal (${block.question_count}) untuk "${qg.name}", atau kosongkan (0 semua) untuk acak penuh.`,
             'error'
           );
           return;
@@ -529,28 +851,158 @@ export const AssessmentsPage: React.FC = () => {
       }
     }
 
-    const syncedQuestionBlocks = formState.question_blocks.map((b) => ({
-      ...b,
-      position_ids: b.position_ids || [],
-      position_id: b.position_ids?.[0] || '',
-    }));
+    const syncedQuestionBlocks = formState.question_blocks.map((b) => {
+      const qg = db.question_groups.find((g) => g.id === b.question_group_id);
+      if (
+        b.is_random &&
+        qg?.is_leveled &&
+        qg?.enable_sub_categories &&
+        qg.sub_categories &&
+        qg.sub_categories.length > 0
+      ) {
+        const matrix = b.sub_category_level_counts || {};
+        let easySum = 0;
+        let mediumSum = 0;
+        let hardSum = 0;
+        const derivedSubCounts: Record<string, number> = {};
+        const cleanMatrix: Record<string, { easy: number; medium: number; hard: number }> = {};
+
+        for (const sc of qg.sub_categories) {
+          const row = matrix[sc.id];
+          const e = Math.max(0, Number(row?.easy || 0));
+          const m = Math.max(0, Number(row?.medium || 0));
+          const h = Math.max(0, Number(row?.hard || 0));
+          easySum += e;
+          mediumSum += m;
+          hardSum += h;
+          const rowTotal = e + m + h;
+          if (rowTotal > 0) {
+            derivedSubCounts[sc.id] = rowTotal;
+            cleanMatrix[sc.id] = { easy: e, medium: m, hard: h };
+          }
+        }
+
+        const matrixTotal = easySum + mediumSum + hardSum;
+        if (matrixTotal > 0) {
+          return {
+            ...b,
+            position_ids: b.position_ids || [],
+            position_id: b.position_ids?.[0] || '',
+            easy_count: easySum,
+            medium_count: mediumSum,
+            hard_count: hardSum,
+            sub_category_counts: derivedSubCounts,
+            sub_category_level_counts: cleanMatrix,
+          };
+        }
+        return {
+          ...b,
+          position_ids: b.position_ids || [],
+          position_id: b.position_ids?.[0] || '',
+          sub_category_counts: {},
+          sub_category_level_counts: {},
+        };
+      }
+
+      return {
+        ...b,
+        position_ids: b.position_ids || [],
+        position_id: b.position_ids?.[0] || '',
+        sub_category_counts: b.sub_category_counts || {},
+        sub_category_level_counts: {},
+      };
+    });
+
+    const effectiveQuota =
+      formState.scheduling_mode === 'Self Asesment'
+        ? 1
+        : Math.max(1, formState.assessor_quota || 1);
+    const allPosIdSet = new Set(db.positions.map((p) => p.id));
 
     const syncedAssessorRules = formState.assessor_rules.map((r) => {
       const storeIds =
         r.assessor_store_ids && r.assessor_store_ids.length > 0
           ? r.assessor_store_ids
           : ['ALL'];
-      const posIds = r.assessor_position_ids || [];
+      const posIds = (r.assessor_position_ids || []).slice(0, effectiveQuota);
+      const posIdSet = new Set(posIds);
+      const usedAnchors = new Set<string>();
+      const cleanSlots: string[][] = [];
+      for (const group of r.assessor_position_slots || []) {
+        const filtered = Array.from(
+          new Set(group.filter((pid) => allPosIdSet.has(pid)))
+        );
+        if (filtered.length < 2) continue;
+        const anchorId = posIdSet.has(filtered[0])
+          ? filtered[0]
+          : filtered.find((pid) => posIdSet.has(pid));
+        if (!anchorId || usedAnchors.has(anchorId)) continue;
+        usedAnchors.add(anchorId);
+        const normalized = [
+          anchorId,
+          ...filtered.filter((pid) => pid !== anchorId),
+        ];
+        if (normalized.length >= 2) {
+          cleanSlots.push(normalized);
+        }
+      }
       const singleTargetPosId = r.target_position_ids?.[0] || '';
       return {
         ...r,
         assessor_store_ids: storeIds,
         assessor_position_ids: posIds,
+        assessor_position_slots: cleanSlots,
         target_position_ids: singleTargetPosId ? [singleTargetPosId] : [],
         assessor_store_id: storeIds.includes('ALL') ? 'ALL' : storeIds[0] || 'ALL',
         assessor_position_id: posIds.length === 1 ? posIds[0] : 'ALL',
       };
     });
+
+    const isQuarterlyEnabled =
+      formState.scheduling_mode === 'Penilai Random sesuai Komposisi' &&
+      Boolean(formState.use_quarterly_role_resolution);
+    const resolvedQuarterlyNum = (
+      formState.quarterly_resolution_quarter === 1 ||
+      formState.quarterly_resolution_quarter === 2 ||
+      formState.quarterly_resolution_quarter === 3 ||
+      formState.quarterly_resolution_quarter === 4
+        ? formState.quarterly_resolution_quarter
+        : getCurrentCalendarQuarter()
+    ) as 1 | 2 | 3 | 4;
+    const resolvedQuarterlyYear = Number(
+      formState.quarterly_resolution_year || new Date().getFullYear()
+    );
+
+    if (
+      isQuarterlyEnabled &&
+      (!Number.isFinite(resolvedQuarterlyYear) ||
+        resolvedQuarterlyYear < 2000 ||
+        resolvedQuarterlyYear > 2100)
+    ) {
+      showToast(
+        'Tahun Acuan Tidak Valid',
+        'Masukkan Tahun Acuan Triwulan antara 2000 hingga 2100.',
+        'error'
+      );
+      return;
+    }
+
+    const isTrackMonthEnabled = Boolean(formState.track_month_sequence);
+    const resolvedMaxTrackingMonths = Number(formState.max_tracking_months ?? 3);
+
+    if (
+      isTrackMonthEnabled &&
+      (!Number.isInteger(resolvedMaxTrackingMonths) ||
+        resolvedMaxTrackingMonths < 1 ||
+        resolvedMaxTrackingMonths > 24)
+    ) {
+      showToast(
+        'Jumlah Bulan Tidak Valid',
+        'Masukkan Jumlah Bulan Maksimal antara 1 hingga 24.',
+        'error'
+      );
+      return;
+    }
 
     const normalizedFormState: Assessment =
       formState.scheduling_mode === 'Self Asesment'
@@ -560,11 +1012,29 @@ export const AssessmentsPage: React.FC = () => {
             assessor_quota: 1,
             allow_cross_placement_assessor: false,
             assessor_rules: [],
+            use_quarterly_role_resolution: false,
+            quarterly_resolution_quarter: undefined,
+            quarterly_resolution_year: undefined,
+            track_month_sequence: isTrackMonthEnabled,
+            max_tracking_months: isTrackMonthEnabled
+              ? resolvedMaxTrackingMonths
+              : undefined,
           }
         : {
             ...formState,
             question_blocks: syncedQuestionBlocks,
             assessor_rules: syncedAssessorRules,
+            use_quarterly_role_resolution: isQuarterlyEnabled,
+            quarterly_resolution_quarter: isQuarterlyEnabled
+              ? resolvedQuarterlyNum
+              : undefined,
+            quarterly_resolution_year: isQuarterlyEnabled
+              ? resolvedQuarterlyYear
+              : undefined,
+            track_month_sequence: isTrackMonthEnabled,
+            max_tracking_months: isTrackMonthEnabled
+              ? resolvedMaxTrackingMonths
+              : undefined,
           };
 
     mutateDb((prev) => {
@@ -707,16 +1177,19 @@ export const AssessmentsPage: React.FC = () => {
     const targetFolderId = ag ? ag.id : '__orphaned__';
 
     return (
-      <tr key={asm.id} className="hover:bg-slate-50/70 align-top">
-        <td className="px-4 py-3 text-center font-mono text-slate-400 tabular-nums align-top">
+      <tr key={asm.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+        <td className="px-4 py-3 text-center font-mono text-slate-400 dark:text-slate-500 tabular-nums align-top">
           {rowNumber}
         </td>
         <td className="min-w-[240px] px-4 py-3 whitespace-normal break-words">
-          <p className="font-semibold text-slate-900">{asm.name}</p>
-          <p className="text-[11px] font-mono text-slate-500">
+          <p className="font-semibold text-slate-900 dark:text-slate-100">{asm.name}</p>
+          <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             {asm.initial} · {asm.question_blocks.length} blok soal
             {(asm.stage_options?.length || 0) > 0
               ? ` · ${asm.stage_options!.length} tahap`
+              : ''}
+            {asm.track_month_sequence
+              ? ` · Lacak ${asm.max_tracking_months || 3} bln`
               : ''}
           </p>
         </td>
@@ -725,16 +1198,16 @@ export const AssessmentsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => enterFolder(targetFolderId)}
-              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 hover:text-orange-600 cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-left font-medium text-slate-700 dark:text-slate-300 hover:text-orange-600 dark:hover:text-orange-400 cursor-pointer"
               title="Buka folder kelompok ini"
             >
-              <Folder className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <Folder className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
               <span>{ag?.name || 'Tanpa Kelompok Aktif'}</span>
             </button>
           </td>
         )}
-        <td className="px-4 py-3 text-slate-700">{asm.scheduling_mode}</td>
-        <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900">
+        <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{asm.scheduling_mode}</td>
+        <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
           {asm.assessor_quota}
         </td>
         <td className="px-4 py-3">
@@ -742,7 +1215,7 @@ export const AssessmentsPage: React.FC = () => {
             tone={asm.is_active ? 'success' : 'neutral'}
             label={asm.is_active ? 'Aktif' : 'Draf / Non-Aktif'}
           />
-          <p className="mt-0.5 text-[11px] text-slate-500">
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
             {asm.allow_manual_add ? 'Tambah Manual Ya' : 'Admin Only'} ·{' '}
             {asm.scheduling_mode === 'Self Asesment'
               ? 'Menilai Diri Sendiri'
@@ -757,24 +1230,24 @@ export const AssessmentsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => handleDuplicate(asm)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Copy className="h-3.5 w-3.5 text-slate-500" />
+              <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
               Duplikasi
             </button>
             <button
               type="button"
               onClick={() => openEdit(asm)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <Edit2 className="h-3.5 w-3.5 text-orange-600" />
+              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
               Ubah
             </button>
             <button
               type="button"
               onClick={() => setDeleteTarget({ kind: 'assessment', item: asm })}
               title="Hapus instrumen penilaian"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" />
               Hapus
@@ -804,10 +1277,12 @@ export const AssessmentsPage: React.FC = () => {
                   : undefined
               )
             }
-            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
+            aria-label="Buat Penilaian"
+            title="Buat Penilaian"
+            className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg bg-orange-600 sm:px-4 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Buat Penilaian
+            <Plus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span className="hidden sm:inline">Buat Penilaian</span>
           </button>
         }
       />
@@ -821,42 +1296,42 @@ export const AssessmentsPage: React.FC = () => {
       ) : selectedFolder ? (
         /* LEVEL 2: SUB-VIEW KHUSUS KELOMPOK PENILAIAN */
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-slate-50/70 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-4">
             <div className="flex min-w-0 flex-1 items-start sm:items-center gap-3.5">
               <button
                 type="button"
                 onClick={exitFolder}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Kembali
               </button>
 
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 bg-orange-50 text-orange-600">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
                 <FolderOpen className="h-5 w-5" />
               </div>
 
               <div className="min-w-0 flex-1">
                 <nav
                   aria-label="Breadcrumb folder penilaian"
-                  className="flex items-center gap-1.5 text-[11px] text-slate-500"
+                  className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400"
                 >
                   <button
                     type="button"
                     onClick={exitFolder}
-                    className="hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                    className="hover:text-orange-600 dark:hover:text-orange-400 cursor-pointer whitespace-nowrap"
                   >
                     Semua Kelompok
                   </button>
-                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
-                  <span className="truncate font-medium text-slate-700">
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
+                  <span className="truncate font-medium text-slate-700 dark:text-slate-300">
                     {selectedFolder.name}
                   </span>
                 </nav>
-                <h2 className="mt-0.5 text-base font-bold text-slate-900 truncate">
+                <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                   {selectedFolder.name}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                   <span>{selectedFolder.totalCount} total instrumen</span>
                   <span aria-hidden="true"> · </span>
                   <span>{selectedFolder.activeCount} aktif</span>
@@ -875,9 +1350,9 @@ export const AssessmentsPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={openGroupSettings}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
                 >
-                  <Settings className="h-3.5 w-3.5 text-slate-500" />
+                  <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                   Pengaturan Kelompok
                 </button>
               </div>
@@ -893,13 +1368,13 @@ export const AssessmentsPage: React.FC = () => {
             onApplyFilters={folderTable.setAppliedFilters}
             onResetFilters={folderTable.resetFilters}
             leftContent={
-              <span className="text-xs text-slate-600 tabular-nums">
+              <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                 Menampilkan{' '}
-                <strong className="font-semibold text-slate-900">
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
                   {folderTable.totalItems}
                 </strong>{' '}
                 dari{' '}
-                <strong className="font-semibold text-slate-900">
+                <strong className="font-semibold text-slate-900 dark:text-slate-100">
                   {selectedFolder.totalCount}
                 </strong>{' '}
                 instrumen di kelompok ini
@@ -908,12 +1383,12 @@ export const AssessmentsPage: React.FC = () => {
           />
 
           {selectedFolder.totalCount === 0 ? (
-            <div className="px-6 py-12 text-center text-xs text-slate-500">
-              <p className="font-medium text-slate-700">
+            <div className="px-6 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p className="font-medium text-slate-700 dark:text-slate-300">
                 Belum ada instrumen penilaian di kelompok &ldquo;{selectedFolder.name}
                 &rdquo;.
               </p>
-              <p className="mt-1 text-slate-500">
+              <p className="mt-1 text-slate-500 dark:text-slate-400">
                 Buat instrumen penilaian baru atau sesuaikan detail kelompok lewat Pengaturan Kelompok.
               </p>
               {!selectedFolder.isVirtual && (
@@ -931,7 +1406,7 @@ export const AssessmentsPage: React.FC = () => {
             <>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[920px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
                       <th className="min-w-[240px] px-4 py-2.5 font-semibold">
@@ -949,7 +1424,7 @@ export const AssessmentsPage: React.FC = () => {
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {folderTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow colSpan={6} onReset={folderTable.resetAll} />
                     ) : (
@@ -987,10 +1462,10 @@ export const AssessmentsPage: React.FC = () => {
             onResetFilters={globalTable.resetFilters}
             leftContent={
               hasGlobalQuery ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   <span>
                     Pencarian global:{' '}
-                    <strong className="font-semibold text-slate-900">
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
                       {globalTable.totalItems}
                     </strong>{' '}
                     instrumen ditemukan
@@ -999,18 +1474,18 @@ export const AssessmentsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={globalTable.resetAll}
-                    className="font-semibold text-orange-600 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                    className="font-semibold text-orange-600 dark:text-orange-400 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
                   >
                     Kembali ke daftar folder
                   </button>
                 </div>
               ) : (
-                <span className="text-xs text-slate-600 tabular-nums">
-                  <strong className="font-semibold text-slate-900">
+                <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
                     {folderSections.length}
                   </strong>{' '}
                   folder kelompok ·{' '}
-                  <strong className="font-semibold text-slate-900">
+                  <strong className="font-semibold text-slate-900 dark:text-slate-100">
                     {db.assessments.length}
                   </strong>{' '}
                   total instrumen
@@ -1020,74 +1495,105 @@ export const AssessmentsPage: React.FC = () => {
           />
 
           {!hasGlobalQuery ? (
-            <div className="divide-y divide-slate-200">
-              {folderSections.map((section) => (
-                <div
-                  key={section.id}
-                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white hover:bg-orange-50/35 transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => enterFolder(section.id)}
-                    className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
-                  >
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {(() => {
+                const nonVirtualCount = folderSections.filter((s) => !s.isVirtual).length;
+                let nonVirtualCursor = 0;
+                return folderSections.map((section) => {
+                  const nonVirtualIdx = section.isVirtual ? -1 : nonVirtualCursor++;
+                  return (
                     <div
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-                        section.totalCount > 0
-                          ? 'border-orange-200 bg-orange-50/70 text-orange-600 group-hover:bg-orange-100/80'
-                          : 'border-slate-200 bg-slate-50 text-slate-400 group-hover:border-orange-200 group-hover:text-orange-500'
-                      }`}
+                      key={section.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3.5 bg-white dark:bg-slate-900 hover:bg-orange-50/35 dark:hover:bg-orange-950/35 transition-colors"
                     >
-                      <Folder className="h-4.5 w-4.5" />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-slate-900 group-hover:text-orange-700 transition-colors truncate">
-                        {section.name}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500 truncate tabular-nums">
-                        <span>{section.totalCount} instrumen</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>{section.activeCount} aktif</span>
-                        {section.notes && (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>{section.notes}</span>
-                          </>
-                        )}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-2 ml-auto">
-                    {!section.isVirtual && (
                       <button
                         type="button"
-                        onClick={() => openCreate(section.id)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
+                        onClick={() => enterFolder(section.id)}
+                        className="group flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                       >
-                        <Plus className="h-3.5 w-3.5 text-orange-600" />
-                        Tambah
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                            section.totalCount > 0
+                              ? 'border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 group-hover:bg-orange-100/80 dark:group-hover:bg-orange-950/50'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500 group-hover:border-orange-200 dark:group-hover:border-orange-800/70 group-hover:text-orange-500 dark:group-hover:text-orange-400'
+                          }`}
+                        >
+                          <Folder className="h-4.5 w-4.5" />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-orange-700 dark:group-hover:text-orange-400 transition-colors truncate">
+                            {section.name}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                            <span>{section.totalCount} instrumen</span>
+                            <span aria-hidden="true"> · </span>
+                            <span>{section.activeCount} aktif</span>
+                            {section.notes && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <span>{section.notes}</span>
+                              </>
+                            )}
+                          </p>
+                        </div>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => enterFolder(section.id)}
-                      aria-label={`Buka kelompok ${section.name}`}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:border-orange-200 hover:bg-orange-50 hover:text-orange-700 cursor-pointer whitespace-nowrap"
-                    >
-                      <span>Buka</span>
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+
+                      <div className="flex shrink-0 items-center gap-2 ml-auto">
+                        {!section.isVirtual && (
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
+                            <button
+                              type="button"
+                              disabled={nonVirtualIdx <= 0}
+                              onClick={() => moveAssessmentGroup(section.id, 'up')}
+                              title={`Naikkan urutan "${section.name}"`}
+                              aria-label={`Naikkan urutan ${section.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={nonVirtualIdx >= nonVirtualCount - 1}
+                              onClick={() => moveAssessmentGroup(section.id, 'down')}
+                              title={`Turunkan urutan "${section.name}"`}
+                              aria-label={`Turunkan urutan ${section.name}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        {!section.isVirtual && (
+                          <button
+                            type="button"
+                            onClick={() => openCreate(section.id)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                            Tambah
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => enterFolder(section.id)}
+                          aria-label={`Buka kelompok ${section.name}`}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                        >
+                          <span>Buka</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
             </div>
           ) : (
             <div>
               {matchingFoldersInGlobalSearch.length > 0 && (
-                <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-3">
-                  <p className="text-[11px] font-semibold text-slate-600 mb-2">
+                <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-3">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-2">
                     Kelompok Penilaian yang cocok ({matchingFoldersInGlobalSearch.length})
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -1096,11 +1602,11 @@ export const AssessmentsPage: React.FC = () => {
                         key={sec.id}
                         type="button"
                         onClick={() => enterFolder(sec.id)}
-                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 cursor-pointer"
+                        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer"
                       >
-                        <Folder className="h-3.5 w-3.5 text-orange-600 shrink-0" />
+                        <Folder className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
                         <span>{sec.name}</span>
-                        <span className="text-slate-400 tabular-nums">
+                        <span className="text-slate-400 dark:text-slate-500 tabular-nums">
                           ({sec.totalCount} instrumen)
                         </span>
                       </button>
@@ -1111,7 +1617,7 @@ export const AssessmentsPage: React.FC = () => {
 
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1080px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600">
+                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
                       <th className="min-w-[240px] px-4 py-2.5 font-semibold">
@@ -1130,7 +1636,7 @@ export const AssessmentsPage: React.FC = () => {
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                     {globalTable.paginatedItems.length === 0 ? (
                       <EmptyTableRow colSpan={7} onReset={globalTable.resetAll} />
                     ) : (
@@ -1168,27 +1674,27 @@ export const AssessmentsPage: React.FC = () => {
       >
         <form onSubmit={handleSaveGroupSettings} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Nama Kelompok *
             </label>
             <input
               type="text"
               value={groupFormName}
               onChange={(e) => setGroupFormName(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Catatan *
             </label>
             <textarea
               rows={3}
               value={groupFormNotes}
               onChange={(e) => setGroupFormNotes(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
               required
             />
           </div>
@@ -1197,7 +1703,7 @@ export const AssessmentsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setGroupSettingsOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               Batal
             </button>
@@ -1222,32 +1728,32 @@ export const AssessmentsPage: React.FC = () => {
         {formState && (
           <form onSubmit={handleSave} className="space-y-6">
             {/* Card 1: Informasi Utama */}
-            <div className="rounded-xl border border-slate-200 p-4 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">1. Informasi Utama</h3>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">1. Informasi Utama</h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Kelompok Penilaian
                   </label>
-                  <select
+                  <SearchableSelect
+                    ariaLabel="Kelompok Penilaian"
                     value={formState.assessment_group_id}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setFormState({
                         ...formState,
-                        assessment_group_id: e.target.value,
+                        assessment_group_id: val,
                       })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                  >
-                    {db.assessment_groups.map((ag) => (
-                      <option key={ag.id} value={ag.id}>
-                        {ag.name}
-                      </option>
-                    ))}
-                  </select>
+                    options={db.assessment_groups.map((ag) => ({
+                      value: ag.id,
+                      label: ag.name,
+                    }))}
+                    searchPlaceholder="Cari kelompok penilaian..."
+                    searchable={true}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Inisial
                   </label>
                   <input
@@ -1257,12 +1763,12 @@ export const AssessmentsPage: React.FC = () => {
                       setFormState({ ...formState, initial: e.target.value })
                     }
                     placeholder="Contoh: KPI-HOD"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Nama Penilaian
                   </label>
                   <input
@@ -1271,18 +1777,19 @@ export const AssessmentsPage: React.FC = () => {
                     onChange={(e) =>
                       setFormState({ ...formState, name: e.target.value })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Tipe Penilaian
                   </label>
-                  <select
+                  <SearchableSelect
+                    ariaLabel="Tipe Penilaian"
                     value={formState.scheduling_mode}
-                    onChange={(e) => {
-                      const nextMode = e.target.value as AssessmentSchedulingMode;
+                    onChange={(val) => {
+                      const nextMode = val as AssessmentSchedulingMode;
                       setFormState({
                         ...formState,
                         scheduling_mode: nextMode,
@@ -1294,25 +1801,45 @@ export const AssessmentsPage: React.FC = () => {
                             : formState.allow_cross_placement_assessor,
                         assessor_rules:
                           nextMode === 'Self Asesment' ? [] : formState.assessor_rules,
+                        use_quarterly_role_resolution:
+                          nextMode === 'Penilai Random sesuai Komposisi'
+                            ? Boolean(formState.use_quarterly_role_resolution)
+                            : false,
+                        quarterly_resolution_quarter:
+                          nextMode === 'Penilai Random sesuai Komposisi'
+                            ? formState.quarterly_resolution_quarter ||
+                              getCurrentCalendarQuarter()
+                            : undefined,
+                        quarterly_resolution_year:
+                          nextMode === 'Penilai Random sesuai Komposisi'
+                            ? formState.quarterly_resolution_year ||
+                              new Date().getFullYear()
+                            : undefined,
                       });
                     }}
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                  >
-                    <option value="Penilai Random sesuai Komposisi">Penilai Random</option>
-                    <option value="Penilai Massal per Penempatan">
-                      Penilai Massal per Penempatan
-                    </option>
-                    <option value="Penilai Spesifik">Penilai Spesifik</option>
-                    <option value="Self Asesment">
-                      Self Asesment (Menilai Diri Sendiri)
-                    </option>
-                  </select>
+                    options={[
+                      {
+                        value: 'Penilai Random sesuai Komposisi',
+                        label: 'Penilai Random',
+                      },
+                      {
+                        value: 'Penilai Massal per Penempatan',
+                        label: 'Penilai Massal per Penempatan',
+                      },
+                      { value: 'Penilai Spesifik', label: 'Penilai Spesifik' },
+                      {
+                        value: 'Self Asesment',
+                        label: 'Self Asesment (Menilai Diri Sendiri)',
+                      },
+                    ]}
+                    searchable={false}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Jumlah Penilai (Kuota)
                     {formState.scheduling_mode === 'Self Asesment' && (
-                      <span className="ml-1.5 text-[11px] font-normal text-orange-700">
+                      <span className="ml-1.5 text-[11px] font-normal text-orange-700 dark:text-orange-400">
                         (Otomatis 1 untuk Self Asesment)
                       </span>
                     )}
@@ -1324,26 +1851,108 @@ export const AssessmentsPage: React.FC = () => {
                     value={
                       formState.scheduling_mode === 'Self Asesment'
                         ? 1
-                        : formState.assessor_quota
+                        : formState.assessor_quota || ''
                     }
                     readOnly={formState.scheduling_mode === 'Self Asesment'}
                     disabled={formState.scheduling_mode === 'Self Asesment'}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const rawStr = e.target.value;
+                      if (rawStr === '') {
+                        setFormState({ ...formState, assessor_quota: 0 });
+                        return;
+                      }
+                      const nextQuota = Math.min(
+                        50,
+                        Math.max(1, Math.floor(Number(rawStr) || 1))
+                      );
+                      let trimmedAny = false;
+                      const updatedRules = formState.assessor_rules.map((r) => {
+                        const curPosIds = r.assessor_position_ids || [];
+                        if (curPosIds.length <= nextQuota) return r;
+                        trimmedAny = true;
+                        const trimmedPosIds = curPosIds.slice(0, nextQuota);
+                        const trimmedSet = new Set(trimmedPosIds);
+                        const prunedSlots = (r.assessor_position_slots || []).filter(
+                          (g) => g.length >= 2 && trimmedSet.has(g[0])
+                        );
+                        return {
+                          ...r,
+                          assessor_position_ids: trimmedPosIds,
+                          assessor_position_slots: prunedSlots,
+                          assessor_position_id:
+                            trimmedPosIds.length === 1 ? trimmedPosIds[0] : 'ALL',
+                        };
+                      });
+                      if (
+                        activeAltSlot &&
+                        !updatedRules[
+                          activeAltSlot.ruleIdx
+                        ]?.assessor_position_ids?.includes(activeAltSlot.anchorPosId)
+                      ) {
+                        setActiveAltSlot(null);
+                        setAltSlotSearch('');
+                      }
                       setFormState({
                         ...formState,
-                        assessor_quota: Number(e.target.value),
-                      })
-                    }
-                    className={`w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono ${
+                        assessor_quota: nextQuota,
+                        assessor_rules: updatedRules,
+                      });
+                      if (trimmedAny) {
+                        showToast(
+                          'Jabatan Penilai Disesuaikan',
+                          `Pilihan jabatan penilai otomatis dipangkas mengikuti kuota baru (${nextQuota}).`,
+                          'warning'
+                        );
+                      }
+                    }}
+                    onBlur={() => {
+                      if (
+                        formState.scheduling_mode !== 'Self Asesment' &&
+                        (!formState.assessor_quota || formState.assessor_quota < 1)
+                      ) {
+                        const nextQuota = 1;
+                        let trimmedAny = false;
+                        const updatedRules = formState.assessor_rules.map((r) => {
+                          const curPosIds = r.assessor_position_ids || [];
+                          if (curPosIds.length <= nextQuota) return r;
+                          trimmedAny = true;
+                          const trimmedPosIds = curPosIds.slice(0, nextQuota);
+                          const trimmedSet = new Set(trimmedPosIds);
+                          const prunedSlots = (r.assessor_position_slots || []).filter(
+                            (g) => g.length >= 2 && trimmedSet.has(g[0])
+                          );
+                          return {
+                            ...r,
+                            assessor_position_ids: trimmedPosIds,
+                            assessor_position_slots: prunedSlots,
+                            assessor_position_id:
+                              trimmedPosIds.length === 1 ? trimmedPosIds[0] : 'ALL',
+                          };
+                        });
+                        setFormState({
+                          ...formState,
+                          assessor_quota: nextQuota,
+                          assessor_rules: updatedRules,
+                        });
+                        if (trimmedAny) {
+                          showToast(
+                            'Jabatan Penilai Disesuaikan',
+                            'Pilihan jabatan penilai otomatis dipangkas menjadi 1 mengikuti kuota minimum.',
+                            'warning'
+                          );
+                        }
+                      }
+                    }}
+                    className={`w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono ${
                       formState.scheduling_mode === 'Self Asesment'
-                        ? 'bg-slate-100 text-slate-500 cursor-not-allowed'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-not-allowed'
                         : ''
                     }`}
                     required
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Deskripsi
                   </label>
                   <textarea
@@ -1352,12 +1961,12 @@ export const AssessmentsPage: React.FC = () => {
                     onChange={(e) =>
                       setFormState({ ...formState, description: e.target.value })
                     }
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-5 pt-1 text-xs font-semibold text-slate-700">
+              <div className="flex flex-wrap gap-5 pt-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1416,13 +2025,13 @@ export const AssessmentsPage: React.FC = () => {
               </div>
 
               {/* Urutan / Tahap Penilaian (Opsional, misal Magang ke-1, ke-2) */}
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-bold text-slate-800">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
                       Urutan / Tahap Penilaian (Opsional)
                     </p>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Tambahkan tahapan berurutan jika instrumen ini dipakai berkala (misal Magang ke-1, ke-2, ke-3) agar muncul sebagai pilihan tahap di Penilaian Terjadwal &amp; filter Dashboard.
                     </p>
                   </div>
@@ -1435,7 +2044,7 @@ export const AssessmentsPage: React.FC = () => {
                           stage_options: ['Magang ke-1', 'Magang ke-2', 'Magang ke-3'],
                         })
                       }
-                      className="rounded-lg border border-orange-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-orange-700 hover:bg-orange-50 cursor-pointer whitespace-nowrap"
+                      className="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 cursor-pointer whitespace-nowrap"
                     >
                       + Template Magang (1–3)
                     </button>
@@ -1463,7 +2072,7 @@ export const AssessmentsPage: React.FC = () => {
                       }
                     }}
                     placeholder="Contoh: Magang ke-1 atau Tahap Evaluasi Awal"
-                    className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                    className="flex-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
                   />
                   <button
                     type="button"
@@ -1479,7 +2088,7 @@ export const AssessmentsPage: React.FC = () => {
                       }
                       setStageDraft('');
                     }}
-                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                   >
                     + Tambah Tahap
                   </button>
@@ -1490,10 +2099,10 @@ export const AssessmentsPage: React.FC = () => {
                     {formState.stage_options!.map((stage, idx) => (
                       <div
                         key={`${stage}-${idx}`}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
                       >
-                        <span className="font-medium text-slate-800">
-                          <span className="font-mono text-slate-400 mr-2">{idx + 1}.</span>
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          <span className="font-mono text-slate-400 dark:text-slate-500 mr-2">{idx + 1}.</span>
                           {stage}
                         </span>
                         <div className="inline-flex items-center gap-1">
@@ -1505,7 +2114,7 @@ export const AssessmentsPage: React.FC = () => {
                               [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
                               setFormState({ ...formState, stage_options: arr });
                             }}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                            className="rounded p-1 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                             title="Geser ke atas"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
@@ -1518,7 +2127,7 @@ export const AssessmentsPage: React.FC = () => {
                               [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
                               setFormState({ ...formState, stage_options: arr });
                             }}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                            className="rounded p-1 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
                             title="Geser ke bawah"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
@@ -1532,7 +2141,7 @@ export const AssessmentsPage: React.FC = () => {
                                 label: stage,
                               })
                             }
-                            className="rounded p-1 text-red-500 hover:bg-red-50 cursor-pointer"
+                            className="rounded p-1 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                             title="Hapus tahap"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1543,12 +2152,96 @@ export const AssessmentsPage: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Pelacakan Bulan ke-n (Opsional) */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      Pelacakan Bulan ke-n (Opsional)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Aktifkan jika instrumen ini perlu mencatat progres per bulan evaluasi (misal Bulan ke-1 s.d. Bulan ke-3) terpisah dari periode kalender atau Triwulan.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(formState.track_month_sequence)}
+                    aria-label="Aktifkan Pelacakan Bulan ke-n"
+                    onClick={() => {
+                      const nextOn = !formState.track_month_sequence;
+                      setFormState({
+                        ...formState,
+                        track_month_sequence: nextOn,
+                        max_tracking_months:
+                          formState.max_tracking_months &&
+                          formState.max_tracking_months >= 1
+                            ? formState.max_tracking_months
+                            : 3,
+                      });
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      formState.track_month_sequence ? 'bg-orange-600' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white dark:bg-slate-900 shadow transition-transform ${
+                        formState.track_month_sequence
+                          ? 'translate-x-6'
+                          : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {formState.track_month_sequence && (
+                  <div className="border-t border-slate-200 dark:border-slate-800 pt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:items-end">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Jumlah Bulan Maksimal (1–24)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        value={formState.max_tracking_months ?? 3}
+                        onChange={(e) =>
+                          setFormState({
+                            ...formState,
+                            max_tracking_months: Number(e.target.value),
+                          })
+                        }
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 pb-1">
+                      Opsi wajib di Jadwal:{' '}
+                      <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                        {(() => {
+                          const maxM = Math.max(
+                            1,
+                            Math.min(24, Number(formState.max_tracking_months || 3))
+                          );
+                          return maxM === 1
+                            ? 'Bulan ke-1'
+                            : maxM <= 3
+                              ? Array.from({ length: maxM }, (_, i) => `Bulan ke-${i + 1}`).join(
+                                  ' · '
+                                )
+                              : `Bulan ke-1 s.d. Bulan ke-${maxM}`;
+                        })()}
+                      </strong>
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Card 2: Kelompok Pertanyaan Penilaian (Multi-blok) */}
-            <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   2. Kelompok Pertanyaan Penilaian
                 </h3>
                 <button
@@ -1569,11 +2262,13 @@ export const AssessmentsPage: React.FC = () => {
                           easy_count: 0,
                           medium_count: 0,
                           hard_count: 0,
+                          sub_category_counts: {},
+                          sub_category_level_counts: {},
                         },
                       ],
                     })
                   }
-                  className="rounded-lg border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                 >
                   + Tambah Blok Soal
                 </button>
@@ -1596,36 +2291,50 @@ export const AssessmentsPage: React.FC = () => {
                 return (
                   <div
                     key={block.id}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3 text-xs"
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-3 text-xs"
                   >
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 items-end">
                       <div className="sm:col-span-6">
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                           Kelompok Pertanyaan
                         </label>
-                        <select
+                        <SearchableSelect
+                          ariaLabel="Kelompok Pertanyaan"
                           value={block.question_group_id}
-                          onChange={(e) => {
+                          onChange={(val) => {
                             const next = [...formState.question_blocks];
                             next[idx] = {
                               ...block,
-                              question_group_id: e.target.value,
+                              question_group_id: val,
                               selected_question_ids: [],
+                              easy_count: 0,
+                              medium_count: 0,
+                              hard_count: 0,
+                              sub_category_counts: {},
+                              sub_category_level_counts: {},
                             };
                             setFormState({ ...formState, question_blocks: next });
+                            setBlockCapNotices((prev) => {
+                              const copy = { ...prev };
+                              delete copy[block.id];
+                              return copy;
+                            });
                           }}
-                          className="w-full h-10 rounded-lg border border-slate-200 bg-white px-2.5 py-2"
-                        >
-                          {db.question_groups.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              {g.name} ({g.is_leveled ? 'Berlevel' : 'Non-Level'})
-                            </option>
-                          ))}
-                        </select>
+                          options={db.question_groups.map((g) => ({
+                            value: g.id,
+                            label: `${g.name} (${g.is_leveled ? 'Berlevel' : 'Non-Level'}${
+                              g.enable_sub_categories && g.sub_categories?.length
+                                ? ` · ${g.sub_categories.length} Sub-Kategori`
+                                : ''
+                            })`,
+                          }))}
+                          searchPlaceholder="Cari kelompok pertanyaan..."
+                          searchable={true}
+                        />
                       </div>
 
                       <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                           Jumlah Soal
                         </label>
                         <input
@@ -1636,16 +2345,24 @@ export const AssessmentsPage: React.FC = () => {
                             const next = [...formState.question_blocks];
                             next[idx] = {
                               ...block,
-                              question_count: Number(e.target.value),
+                              question_count: Math.max(
+                                0,
+                                Math.floor(Number(e.target.value) || 0)
+                              ),
                             };
                             setFormState({ ...formState, question_blocks: next });
+                            setBlockCapNotices((prev) => {
+                              const copy = { ...prev };
+                              delete copy[block.id];
+                              return copy;
+                            });
                           }}
-                          className="w-full h-10 rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-mono tabular-nums"
+                          className="w-full h-10 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-2 font-mono tabular-nums"
                         />
                       </div>
 
                       <div className="sm:col-span-2 flex h-10 items-center">
-                        <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                        <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={block.is_random}
@@ -1671,7 +2388,7 @@ export const AssessmentsPage: React.FC = () => {
                                 label: `Blok Soal: ${qg?.name || block.question_group_id}`,
                               })
                             }
-                            className="rounded-lg p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                            className="rounded-lg p-1.5 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
                             title="Hapus blok soal"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -1681,7 +2398,7 @@ export const AssessmentsPage: React.FC = () => {
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                         Jabatan Target (Multi-Select) *
                       </label>
                       <MultiSelectDropdown
@@ -1705,81 +2422,930 @@ export const AssessmentsPage: React.FC = () => {
                       />
                     </div>
 
-                    {block.is_random && qg?.is_leveled && (
-                      <div className="grid grid-cols-3 gap-2 rounded bg-white p-2.5 border border-slate-200">
-                        <div>
-                          <label className="block text-[11px] text-slate-500">
-                            Mudah
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={block.easy_count}
-                            onChange={(e) => {
-                              const next = [...formState.question_blocks];
-                              next[idx] = {
-                                ...block,
-                                easy_count: Number(e.target.value),
-                              };
-                              setFormState({ ...formState, question_blocks: next });
-                            }}
-                            className="w-full rounded border border-slate-200 px-2 py-1 font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500">
-                            Sedang
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={block.medium_count}
-                            onChange={(e) => {
-                              const next = [...formState.question_blocks];
-                              next[idx] = {
-                                ...block,
-                                medium_count: Number(e.target.value),
-                              };
-                              setFormState({ ...formState, question_blocks: next });
-                            }}
-                            className="w-full rounded border border-slate-200 px-2 py-1 font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-500">
-                            Susah
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={block.hard_count}
-                            onChange={(e) => {
-                              const next = [...formState.question_blocks];
-                              next[idx] = {
-                                ...block,
-                                hard_count: Number(e.target.value),
-                              };
-                              setFormState({ ...formState, question_blocks: next });
-                            }}
-                            className="w-full rounded border border-slate-200 px-2 py-1 font-mono"
-                          />
-                        </div>
-                      </div>
-                    )}
+                    {(() => {
+                      if (!block.is_random) return null;
+                      const targetCount = Math.max(
+                        0,
+                        Math.floor(Number(block.question_count) || 0)
+                      );
+                      const setCapNotice = (
+                        scope: 'matrix' | 'level' | 'subcat',
+                        msg: string | null
+                      ) => {
+                        setBlockCapNotices((prev) => {
+                          if (!msg) {
+                            if (!(block.id in prev)) return prev;
+                            const copy = { ...prev };
+                            delete copy[block.id];
+                            return copy;
+                          }
+                          return { ...prev, [block.id]: { scope, message: msg } };
+                        });
+                      };
+                      const capNotice = blockCapNotices[block.id];
+
+                      const availGroupEasy = groupQuestions.filter(
+                        (q) => normalizeQuestionLevel(q.level) === 'Menengah'
+                      ).length;
+                      const availGroupMedium = groupQuestions.filter(
+                        (q) => normalizeQuestionLevel(q.level) === 'Menengah-Sulit'
+                      ).length;
+                      const availGroupHard = groupQuestions.filter(
+                        (q) => normalizeQuestionLevel(q.level) === 'Sulit'
+                      ).length;
+
+                      const renderLevelDistributionEditor = (titleText: string) => {
+                        const reqEasy = Math.max(0, Math.floor(Number(block.easy_count || 0)));
+                        const reqMedium = Math.max(0, Math.floor(Number(block.medium_count || 0)));
+                        const reqHard = Math.max(0, Math.floor(Number(block.hard_count || 0)));
+                        const sumLevel = reqEasy + reqMedium + reqHard;
+                        const remaining = targetCount - sumLevel;
+                        const isOverQuota = sumLevel > targetCount;
+
+                        const levelFields: Array<{
+                          key: 'easy_count' | 'medium_count' | 'hard_count';
+                          label: string;
+                          value: number;
+                          stock: number;
+                          otherSum: number;
+                        }> = [
+                          {
+                            key: 'easy_count',
+                            label: 'Menengah',
+                            value: reqEasy,
+                            stock: availGroupEasy,
+                            otherSum: reqMedium + reqHard,
+                          },
+                          {
+                            key: 'medium_count',
+                            label: 'Menengah-Sulit',
+                            value: reqMedium,
+                            stock: availGroupMedium,
+                            otherSum: reqEasy + reqHard,
+                          },
+                          {
+                            key: 'hard_count',
+                            label: 'Sulit',
+                            value: reqHard,
+                            stock: availGroupHard,
+                            otherSum: reqEasy + reqMedium,
+                          },
+                        ];
+
+                        const handleAutoTrimLevel = () => {
+                          let excess = sumLevel - targetCount;
+                          if (excess <= 0) return;
+                          let nextHard = reqHard;
+                          let nextMedium = reqMedium;
+                          let nextEasy = reqEasy;
+
+                          const cutHard = Math.min(nextHard, excess);
+                          nextHard -= cutHard;
+                          excess -= cutHard;
+
+                          const cutMedium = Math.min(nextMedium, excess);
+                          nextMedium -= cutMedium;
+                          excess -= cutMedium;
+
+                          const cutEasy = Math.min(nextEasy, excess);
+                          nextEasy -= cutEasy;
+
+                          const next = [...formState.question_blocks];
+                          next[idx] = {
+                            ...block,
+                            easy_count: nextEasy,
+                            medium_count: nextMedium,
+                            hard_count: nextHard,
+                          };
+                          setFormState({ ...formState, question_blocks: next });
+                          setCapNotice('level', null);
+                        };
+
+                        return (
+                          <div className="rounded-lg bg-white dark:bg-slate-900 p-3 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                {titleText}
+                              </span>
+                              <span
+                                className={`text-[11px] font-mono tabular-nums ${
+                                  isOverQuota
+                                    ? 'text-red-600 dark:text-red-400 font-semibold'
+                                    : sumLevel === targetCount && targetCount > 0
+                                      ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                      : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                Terisi: <strong>{sumLevel}</strong> / {targetCount} soal ·{' '}
+                                {isOverQuota
+                                  ? `Lebih ${sumLevel - targetCount}`
+                                  : remaining === 0
+                                    ? 'Kuota penuh'
+                                    : `Sisa ${remaining}`}
+                              </span>
+                            </div>
+
+                            {isOverQuota && (
+                              <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-red-700 dark:text-red-400">
+                                <span>
+                                  Total distribusi ({sumLevel} soal) melebihi Jumlah Soal ({targetCount} soal) sebanyak{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    +{sumLevel - targetCount}
+                                  </strong>{' '}
+                                  soal. Kurangi isian atau klik Sesuaikan Otomatis.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={handleAutoTrimLevel}
+                                  className="rounded border border-red-300 dark:border-red-700/80 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  Sesuaikan Otomatis
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                              {levelFields.map((field) => {
+                                const quotaRoom = Math.max(0, targetCount - field.otherSum);
+                                const maxAllowed = Math.min(field.stock, quotaRoom);
+                                const helpText = formatQuotaMaxCaption({
+                                  maxAllowed,
+                                  quotaRoom,
+                                  bankStock: field.stock,
+                                  targetTotal: targetCount,
+                                  currentVal: field.value,
+                                });
+                                const isStockShort = field.value > field.stock;
+
+                                return (
+                                  <div key={field.key}>
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-0.5">
+                                      {field.label}{' '}
+                                      <span className="text-slate-400 dark:text-slate-500 font-mono tabular-nums">
+                                        (Stok: {field.stock})
+                                      </span>
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={maxAllowed}
+                                      value={field.value}
+                                      onChange={(e) => {
+                                        const res = clampQuotaInput({
+                                          rawValue: Number(e.target.value),
+                                          currentValue: field.value,
+                                          otherSum: field.otherSum,
+                                          targetTotal: targetCount,
+                                          bankStock: field.stock,
+                                          fieldLabel: field.label,
+                                        });
+                                        const next = [...formState.question_blocks];
+                                        next[idx] = {
+                                          ...block,
+                                          [field.key]: res.value,
+                                        };
+                                        setFormState({ ...formState, question_blocks: next });
+                                        setCapNotice('level', res.notice);
+                                      }}
+                                      aria-label={field.label}
+                                      className={`w-full rounded border px-2 py-1 font-mono tabular-nums ${
+                                        isStockShort || isOverQuota
+                                          ? 'border-red-300 dark:border-red-700/80 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400'
+                                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                                      }`}
+                                    />
+                                    <div
+                                      className={`mt-1 text-[10px] font-mono tabular-nums ${
+                                        quotaRoom === 0 && field.value === 0
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : maxAllowed < field.stock
+                                            ? 'text-slate-500 dark:text-slate-400'
+                                            : 'text-slate-400 dark:text-slate-500'
+                                      }`}
+                                    >
+                                      {helpText}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {capNotice?.scope === 'level' && (
+                              <div className="rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                                {capNotice.message}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      };
+
+                      if (
+                        qg?.is_leveled &&
+                        qg?.enable_sub_categories &&
+                        qg.sub_categories &&
+                        qg.sub_categories.length > 0
+                      ) {
+                        const subCategories = qg.sub_categories || [];
+                        const matrix = block.sub_category_level_counts || {};
+                        const rows = subCategories.map((sc) => {
+                          const rowCounts = matrix[sc.id] || {
+                            easy: 0,
+                            medium: 0,
+                            hard: 0,
+                          };
+                          const reqEasy = Math.max(0, Math.floor(Number(rowCounts.easy || 0)));
+                          const reqMedium = Math.max(0, Math.floor(Number(rowCounts.medium || 0)));
+                          const reqHard = Math.max(0, Math.floor(Number(rowCounts.hard || 0)));
+                          const availEasy = groupQuestions.filter(
+                            (q) =>
+                              q.sub_category_id === sc.id &&
+                              normalizeQuestionLevel(q.level) === 'Menengah'
+                          ).length;
+                          const availMedium = groupQuestions.filter(
+                            (q) =>
+                              q.sub_category_id === sc.id &&
+                              normalizeQuestionLevel(q.level) === 'Menengah-Sulit'
+                          ).length;
+                          const availHard = groupQuestions.filter(
+                            (q) =>
+                              q.sub_category_id === sc.id &&
+                              normalizeQuestionLevel(q.level) === 'Sulit'
+                          ).length;
+                          return {
+                            sc,
+                            reqEasy,
+                            reqMedium,
+                            reqHard,
+                            reqTotal: reqEasy + reqMedium + reqHard,
+                            availEasy,
+                            availMedium,
+                            availHard,
+                            availTotal: availEasy + availMedium + availHard,
+                          };
+                        });
+
+                        const totalEasy = rows.reduce((acc, r) => acc + r.reqEasy, 0);
+                        const totalMedium = rows.reduce((acc, r) => acc + r.reqMedium, 0);
+                        const totalHard = rows.reduce((acc, r) => acc + r.reqHard, 0);
+                        const matrixTotal = totalEasy + totalMedium + totalHard;
+                        const matrixRemaining = targetCount - matrixTotal;
+                        const isMatrixOverQuota = matrixTotal > 0 && matrixTotal > targetCount;
+
+                        const stockEasy = rows.reduce((acc, r) => acc + r.availEasy, 0);
+                        const stockMedium = rows.reduce((acc, r) => acc + r.availMedium, 0);
+                        const stockHard = rows.reduce((acc, r) => acc + r.availHard, 0);
+                        const stockTotal = stockEasy + stockMedium + stockHard;
+
+                        const applyMatrixUpdate = (
+                          updatedMatrix: Record<
+                            string,
+                            { easy: number; medium: number; hard: number }
+                          >
+                        ) => {
+                          const nextEasy = subCategories.reduce(
+                            (acc, s) => acc + Math.max(0, Number(updatedMatrix[s.id]?.easy || 0)),
+                            0
+                          );
+                          const nextMedium = subCategories.reduce(
+                            (acc, s) => acc + Math.max(0, Number(updatedMatrix[s.id]?.medium || 0)),
+                            0
+                          );
+                          const nextHard = subCategories.reduce(
+                            (acc, s) => acc + Math.max(0, Number(updatedMatrix[s.id]?.hard || 0)),
+                            0
+                          );
+                          const nextTotal = nextEasy + nextMedium + nextHard;
+                          const nextSubCounts: Record<string, number> = {};
+                          for (const s of subCategories) {
+                            const r = updatedMatrix[s.id];
+                            if (r) {
+                              const sum = r.easy + r.medium + r.hard;
+                              if (sum > 0) nextSubCounts[s.id] = sum;
+                            }
+                          }
+                          const next = [...formState.question_blocks];
+                          next[idx] = {
+                            ...block,
+                            sub_category_level_counts: updatedMatrix,
+                            ...(nextTotal > 0
+                              ? {
+                                  easy_count: nextEasy,
+                                  medium_count: nextMedium,
+                                  hard_count: nextHard,
+                                  sub_category_counts: nextSubCounts,
+                                }
+                              : {
+                                  sub_category_counts: {},
+                                }),
+                          };
+                          setFormState({ ...formState, question_blocks: next });
+                        };
+
+                        const updateMatrixCell = (
+                          subCatId: string,
+                          subCatCode: string,
+                          levelKey: 'easy' | 'medium' | 'hard',
+                          levelLabel: string,
+                          bankStock: number,
+                          rawVal: number
+                        ) => {
+                          const currentRow = matrix[subCatId] || {
+                            easy: 0,
+                            medium: 0,
+                            hard: 0,
+                          };
+                          const currentVal = Math.max(
+                            0,
+                            Math.floor(Number(currentRow[levelKey] || 0))
+                          );
+                          const otherSum = Math.max(0, matrixTotal - currentVal);
+                          const res = clampQuotaInput({
+                            rawValue: rawVal,
+                            currentValue: currentVal,
+                            otherSum,
+                            targetTotal: targetCount,
+                            bankStock,
+                            fieldLabel: `Sel [${subCatCode}] ${levelLabel}`,
+                          });
+
+                          const updatedMatrix: Record<
+                            string,
+                            { easy: number; medium: number; hard: number }
+                          > = {};
+                          for (const s of subCategories) {
+                            const prevRow = matrix[s.id] || {
+                              easy: 0,
+                              medium: 0,
+                              hard: 0,
+                            };
+                            updatedMatrix[s.id] = {
+                              easy: Math.max(0, Math.floor(Number(prevRow.easy || 0))),
+                              medium: Math.max(0, Math.floor(Number(prevRow.medium || 0))),
+                              hard: Math.max(0, Math.floor(Number(prevRow.hard || 0))),
+                            };
+                          }
+                          updatedMatrix[subCatId][levelKey] = res.value;
+                          applyMatrixUpdate(updatedMatrix);
+                          setCapNotice('matrix', res.notice);
+                        };
+
+                        const handleAutoTrimMatrix = () => {
+                          let excess = matrixTotal - targetCount;
+                          if (excess <= 0) return;
+                          const trimmedMatrix: Record<
+                            string,
+                            { easy: number; medium: number; hard: number }
+                          > = {};
+                          for (const s of subCategories) {
+                            const prevRow = matrix[s.id] || {
+                              easy: 0,
+                              medium: 0,
+                              hard: 0,
+                            };
+                            trimmedMatrix[s.id] = {
+                              easy: Math.max(0, Math.floor(Number(prevRow.easy || 0))),
+                              medium: Math.max(0, Math.floor(Number(prevRow.medium || 0))),
+                              hard: Math.max(0, Math.floor(Number(prevRow.hard || 0))),
+                            };
+                          }
+                          for (let i = subCategories.length - 1; i >= 0 && excess > 0; i--) {
+                            const scId = subCategories[i].id;
+                            for (const key of ['hard', 'medium', 'easy'] as const) {
+                              if (excess <= 0) break;
+                              const cur = trimmedMatrix[scId][key];
+                              const cut = Math.min(cur, excess);
+                              trimmedMatrix[scId][key] = cur - cut;
+                              excess -= cut;
+                            }
+                          }
+                          applyMatrixUpdate(trimmedMatrix);
+                          setCapNotice('matrix', null);
+                        };
+
+                        return (
+                          <div className="space-y-2.5">
+                            <div className="rounded-lg bg-white dark:bg-slate-900 p-3 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                  <div className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                                    Matriks Kuota Random: Sub-Kategori × Level (Opsional)
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    Isi jumlah soal per dimensi dan tingkat kesulitan. Biarkan 0 semua jika ingin memakai distribusi level global.
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  <span
+                                    className={`text-[11px] font-mono tabular-nums ${
+                                      isMatrixOverQuota
+                                        ? 'text-red-600 dark:text-red-400 font-semibold'
+                                        : matrixTotal === targetCount && targetCount > 0
+                                          ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                          : matrixTotal > 0 && matrixTotal !== targetCount
+                                            ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                            : 'text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    Terisi: <strong>{matrixTotal}</strong> / {targetCount} soal ·{' '}
+                                    {isMatrixOverQuota
+                                      ? `Lebih ${matrixTotal - targetCount}`
+                                      : matrixRemaining === 0
+                                        ? 'Kuota penuh'
+                                        : `Sisa ${matrixRemaining}`}
+                                  </span>
+                                  {matrixTotal > 0 && matrixTotal < targetCount && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = [...formState.question_blocks];
+                                        next[idx] = {
+                                          ...block,
+                                          question_count: matrixTotal,
+                                          easy_count: totalEasy,
+                                          medium_count: totalMedium,
+                                          hard_count: totalHard,
+                                        };
+                                        setFormState({ ...formState, question_blocks: next });
+                                        setCapNotice('matrix', null);
+                                      }}
+                                      className="rounded border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 px-2 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      Terapkan ke Jumlah Soal
+                                    </button>
+                                  )}
+                                  {matrixTotal > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = [...formState.question_blocks];
+                                        next[idx] = {
+                                          ...block,
+                                          sub_category_level_counts: {},
+                                          sub_category_counts: {},
+                                        };
+                                        setFormState({ ...formState, question_blocks: next });
+                                        setCapNotice('matrix', null);
+                                      }}
+                                      className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      Reset Matriks
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {isMatrixOverQuota && (
+                                <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-red-700 dark:text-red-400">
+                                  <span>
+                                    Total matriks ({matrixTotal} soal) melebihi Jumlah Soal ({targetCount} soal) sebanyak{' '}
+                                    <strong className="font-mono tabular-nums">
+                                      +{matrixTotal - targetCount}
+                                    </strong>{' '}
+                                    soal. Kurangi sel atau klik Sesuaikan Otomatis.
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={handleAutoTrimMatrix}
+                                    className="rounded border border-red-300 dark:border-red-700/80 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    Sesuaikan Otomatis
+                                  </button>
+                                </div>
+                              )}
+
+                              <div className="overflow-x-auto rounded border border-slate-200 dark:border-slate-800">
+                                <table className="w-full border-collapse text-xs">
+                                  <thead>
+                                    <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
+                                      <th className="py-1.5 px-2.5 text-left font-semibold">
+                                        Dimensi / Sub-Kategori
+                                      </th>
+                                      <th className="py-1.5 px-2 text-center font-semibold w-28">
+                                        Menengah
+                                      </th>
+                                      <th className="py-1.5 px-2 text-center font-semibold w-32">
+                                        Menengah-Sulit
+                                      </th>
+                                      <th className="py-1.5 px-2 text-center font-semibold w-28">
+                                        Sulit
+                                      </th>
+                                      <th className="py-1.5 px-2.5 text-right font-semibold w-24">
+                                        Subtotal
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                                    {rows.map((row) => {
+                                      const easyRoom = Math.max(
+                                        0,
+                                        targetCount - (matrixTotal - row.reqEasy)
+                                      );
+                                      const easyMax = Math.min(row.availEasy, easyRoom);
+
+                                      const mediumRoom = Math.max(
+                                        0,
+                                        targetCount - (matrixTotal - row.reqMedium)
+                                      );
+                                      const mediumMax = Math.min(row.availMedium, mediumRoom);
+
+                                      const hardRoom = Math.max(
+                                        0,
+                                        targetCount - (matrixTotal - row.reqHard)
+                                      );
+                                      const hardMax = Math.min(row.availHard, hardRoom);
+
+                                      return (
+                                        <tr key={row.sc.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70">
+                                          <td className="py-1.5 px-2.5 align-middle">
+                                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                              <span className="font-mono text-orange-700 dark:text-orange-400 mr-1">
+                                                [{row.sc.code}]
+                                              </span>
+                                              {row.sc.name}
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 dark:text-slate-500 font-mono tabular-nums">
+                                              Stok total: {row.availTotal} soal
+                                            </div>
+                                          </td>
+                                          <td className="py-1.5 px-2 align-middle">
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              max={easyMax}
+                                              value={row.reqEasy}
+                                              onChange={(e) =>
+                                                updateMatrixCell(
+                                                  row.sc.id,
+                                                  row.sc.code,
+                                                  'easy',
+                                                  'Menengah',
+                                                  row.availEasy,
+                                                  Number(e.target.value)
+                                                )
+                                              }
+                                              aria-label={`${row.sc.code} Menengah`}
+                                              className={`w-full rounded border px-2 py-1 text-center font-mono tabular-nums ${
+                                                row.reqEasy > row.availEasy
+                                                  ? 'border-red-400 dark:border-red-600 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400'
+                                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                                              }`}
+                                            />
+                                            <div
+                                              className={`mt-0.5 text-center text-[10px] font-mono tabular-nums ${
+                                                row.reqEasy > row.availEasy
+                                                  ? 'text-red-600 dark:text-red-400 font-semibold'
+                                                  : 'text-slate-400 dark:text-slate-500'
+                                              }`}
+                                            >
+                                              Stok: {row.availEasy} · Maks: {easyMax}
+                                            </div>
+                                          </td>
+                                          <td className="py-1.5 px-2 align-middle">
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              max={mediumMax}
+                                              value={row.reqMedium}
+                                              onChange={(e) =>
+                                                updateMatrixCell(
+                                                  row.sc.id,
+                                                  row.sc.code,
+                                                  'medium',
+                                                  'Menengah-Sulit',
+                                                  row.availMedium,
+                                                  Number(e.target.value)
+                                                )
+                                              }
+                                              aria-label={`${row.sc.code} Menengah-Sulit`}
+                                              className={`w-full rounded border px-2 py-1 text-center font-mono tabular-nums ${
+                                                row.reqMedium > row.availMedium
+                                                  ? 'border-red-400 dark:border-red-600 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400'
+                                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                                              }`}
+                                            />
+                                            <div
+                                              className={`mt-0.5 text-center text-[10px] font-mono tabular-nums ${
+                                                row.reqMedium > row.availMedium
+                                                  ? 'text-red-600 dark:text-red-400 font-semibold'
+                                                  : 'text-slate-400 dark:text-slate-500'
+                                              }`}
+                                            >
+                                              Stok: {row.availMedium} · Maks: {mediumMax}
+                                            </div>
+                                          </td>
+                                          <td className="py-1.5 px-2 align-middle">
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              max={hardMax}
+                                              value={row.reqHard}
+                                              onChange={(e) =>
+                                                updateMatrixCell(
+                                                  row.sc.id,
+                                                  row.sc.code,
+                                                  'hard',
+                                                  'Sulit',
+                                                  row.availHard,
+                                                  Number(e.target.value)
+                                                )
+                                              }
+                                              aria-label={`${row.sc.code} Sulit`}
+                                              className={`w-full rounded border px-2 py-1 text-center font-mono tabular-nums ${
+                                                row.reqHard > row.availHard
+                                                  ? 'border-red-400 dark:border-red-600 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400'
+                                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                                              }`}
+                                            />
+                                            <div
+                                              className={`mt-0.5 text-center text-[10px] font-mono tabular-nums ${
+                                                row.reqHard > row.availHard
+                                                  ? 'text-red-600 dark:text-red-400 font-semibold'
+                                                  : 'text-slate-400 dark:text-slate-500'
+                                              }`}
+                                            >
+                                              Stok: {row.availHard} · Maks: {hardMax}
+                                            </div>
+                                          </td>
+                                          <td className="py-1.5 px-2.5 text-right align-middle font-mono tabular-nums">
+                                            <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                              {row.reqTotal}
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                              /{row.availTotal}
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                  <tfoot>
+                                    <tr className="bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 font-mono tabular-nums text-[11px]">
+                                      <td className="py-1.5 px-2.5 font-semibold text-slate-700 dark:text-slate-300">
+                                        Total Matriks
+                                      </td>
+                                      <td className="py-1.5 px-2 text-center">
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                          {totalEasy}
+                                        </span>
+                                        <span className="text-slate-400 dark:text-slate-500"> / {stockEasy}</span>
+                                      </td>
+                                      <td className="py-1.5 px-2 text-center">
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                          {totalMedium}
+                                        </span>
+                                        <span className="text-slate-400 dark:text-slate-500"> / {stockMedium}</span>
+                                      </td>
+                                      <td className="py-1.5 px-2 text-center">
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                          {totalHard}
+                                        </span>
+                                        <span className="text-slate-400 dark:text-slate-500"> / {stockHard}</span>
+                                      </td>
+                                      <td className="py-1.5 px-2.5 text-right">
+                                        <span className="font-bold text-slate-900 dark:text-slate-100">
+                                          {matrixTotal}
+                                        </span>
+                                        <span className="text-slate-400 dark:text-slate-500"> / {stockTotal}</span>
+                                      </td>
+                                    </tr>
+                                  </tfoot>
+                                </table>
+                              </div>
+
+                              {capNotice?.scope === 'matrix' && (
+                                <div className="rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                                  {capNotice.message}
+                                </div>
+                              )}
+                            </div>
+
+                            {matrixTotal === 0 ? (
+                              renderLevelDistributionEditor(
+                                'Fallback Distribusi Level Global (aktif karena matriks masih 0 semua)'
+                              )
+                            ) : (
+                              <div className="px-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                Ringkasan level tersinkron otomatis dari matriks: Menengah {totalEasy} · Menengah-Sulit {totalMedium} · Sulit {totalHard}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      if (qg?.is_leveled) {
+                        return renderLevelDistributionEditor('Distribusi Soal Random per Level');
+                      }
+
+                      if (
+                        !qg?.is_leveled &&
+                        qg?.enable_sub_categories &&
+                        qg.sub_categories &&
+                        qg.sub_categories.length > 0
+                      ) {
+                        const subCategories = qg.sub_categories;
+                        const sumSubCat = subCategories.reduce(
+                          (acc, sc) =>
+                            acc +
+                            Math.max(
+                              0,
+                              Math.floor(Number(block.sub_category_counts?.[sc.id] || 0))
+                            ),
+                          0
+                        );
+                        const remainingSub = targetCount - sumSubCat;
+                        const isSubOverQuota = sumSubCat > 0 && sumSubCat > targetCount;
+
+                        const handleAutoTrimSubCat = () => {
+                          let excess = sumSubCat - targetCount;
+                          if (excess <= 0) return;
+                          const nextCounts: Record<string, number> = {};
+                          for (const s of subCategories) {
+                            nextCounts[s.id] = Math.max(
+                              0,
+                              Math.floor(Number(block.sub_category_counts?.[s.id] || 0))
+                            );
+                          }
+                          for (let i = subCategories.length - 1; i >= 0 && excess > 0; i--) {
+                            const sId = subCategories[i].id;
+                            const cur = nextCounts[sId] || 0;
+                            const cut = Math.min(cur, excess);
+                            nextCounts[sId] = cur - cut;
+                            excess -= cut;
+                          }
+                          const next = [...formState.question_blocks];
+                          next[idx] = {
+                            ...block,
+                            sub_category_counts: nextCounts,
+                          };
+                          setFormState({ ...formState, question_blocks: next });
+                          setCapNotice('subcat', null);
+                        };
+
+                        return (
+                          <div className="rounded-lg bg-white dark:bg-slate-900 p-3 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                Kuota Random per Sub-Kategori / Dimensi (Opsional)
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`text-[11px] font-mono tabular-nums ${
+                                    isSubOverQuota
+                                      ? 'text-red-600 dark:text-red-400 font-semibold'
+                                      : sumSubCat === targetCount && targetCount > 0
+                                        ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                  }`}
+                                >
+                                  Terisi: <strong>{sumSubCat}</strong> / {targetCount} soal ·{' '}
+                                  {sumSubCat === 0
+                                    ? '0 semua = acak penuh'
+                                    : isSubOverQuota
+                                      ? `Lebih ${sumSubCat - targetCount}`
+                                      : remainingSub === 0
+                                        ? 'Kuota penuh'
+                                        : `Sisa ${remainingSub}`}
+                                </span>
+                                {sumSubCat > 0 && sumSubCat < targetCount && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = [...formState.question_blocks];
+                                      next[idx] = {
+                                        ...block,
+                                        question_count: sumSubCat,
+                                      };
+                                      setFormState({ ...formState, question_blocks: next });
+                                      setCapNotice('subcat', null);
+                                    }}
+                                    className="rounded border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    Terapkan ke Jumlah Soal
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isSubOverQuota && (
+                              <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-red-700 dark:text-red-400">
+                                <span>
+                                  Total sub-kategori ({sumSubCat} soal) melebihi Jumlah Soal ({targetCount} soal) sebanyak{' '}
+                                  <strong className="font-mono tabular-nums">
+                                    +{sumSubCat - targetCount}
+                                  </strong>{' '}
+                                  soal. Kurangi isian atau klik Sesuaikan Otomatis.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={handleAutoTrimSubCat}
+                                  className="rounded border border-red-300 dark:border-red-700/80 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  Sesuaikan Otomatis
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                              {subCategories.map((sc) => {
+                                const avail = groupQuestions.filter(
+                                  (q) => q.sub_category_id === sc.id
+                                ).length;
+                                const curVal = Math.max(
+                                  0,
+                                  Math.floor(Number(block.sub_category_counts?.[sc.id] || 0))
+                                );
+                                const otherSum = Math.max(0, sumSubCat - curVal);
+                                const quotaRoom = Math.max(0, targetCount - otherSum);
+                                const maxAllowed = Math.min(avail, quotaRoom);
+                                const helpText = formatQuotaMaxCaption({
+                                  maxAllowed,
+                                  quotaRoom,
+                                  bankStock: avail,
+                                  targetTotal: targetCount,
+                                  currentVal: curVal,
+                                });
+
+                                return (
+                                  <div key={sc.id}>
+                                    <label
+                                      className="block text-[11px] text-slate-600 dark:text-slate-400 truncate"
+                                      title={`${sc.code} — ${sc.name} (tersedia ${avail} soal)`}
+                                    >
+                                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                                        {sc.code}
+                                      </span>{' '}
+                                      <span className="text-slate-400 dark:text-slate-500 font-mono tabular-nums">
+                                        (Stok: {avail})
+                                      </span>
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={maxAllowed}
+                                      value={curVal}
+                                      onChange={(e) => {
+                                        const res = clampQuotaInput({
+                                          rawValue: Number(e.target.value),
+                                          currentValue: curVal,
+                                          otherSum,
+                                          targetTotal: targetCount,
+                                          bankStock: avail,
+                                          fieldLabel: `Dimensi [${sc.code}]`,
+                                        });
+                                        const next = [...formState.question_blocks];
+                                        next[idx] = {
+                                          ...block,
+                                          sub_category_counts: {
+                                            ...(block.sub_category_counts || {}),
+                                            [sc.id]: res.value,
+                                          },
+                                        };
+                                        setFormState({ ...formState, question_blocks: next });
+                                        setCapNotice('subcat', res.notice);
+                                      }}
+                                      aria-label={`${sc.code} Kuota`}
+                                      className={`mt-0.5 w-full rounded border px-2 py-1 font-mono tabular-nums ${
+                                        curVal > avail || isSubOverQuota
+                                          ? 'border-red-300 dark:border-red-700/80 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-400'
+                                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                                      }`}
+                                    />
+                                    <div className="mt-1 text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 truncate">
+                                      {helpText}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {capNotice?.scope === 'subcat' && (
+                              <div className="rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                                {capNotice.message}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return null;
+                    })()}
 
                     {!block.is_random && (
-                      <div className="rounded bg-white p-2.5 border border-slate-200 space-y-1.5">
-                        <p className="text-[11px] font-semibold text-slate-600">
+                      <div className="rounded bg-white dark:bg-slate-900 p-2.5 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                        <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                           Pilih Manual ({block.selected_question_ids.length}/
                           {block.question_count} butir):
                         </p>
-                        <div className="max-h-32 overflow-y-auto space-y-1">
+                        <div className="max-h-36 overflow-y-auto space-y-1">
                           {groupQuestions.map((q) => {
                             const selected = block.selected_question_ids.includes(q.id);
+                            const sc = qg?.sub_categories?.find(
+                              (item) => item.id === q.sub_category_id
+                            );
                             return (
                               <label
                                 key={q.id}
-                                className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
+                                className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer"
                               >
                                 <input
                                   type="checkbox"
@@ -1802,6 +3368,16 @@ export const AssessmentsPage: React.FC = () => {
                                   className="accent-orange-600"
                                 />
                                 <span>
+                                  {sc && (
+                                    <span className="mr-1.5 font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-400">
+                                      [{sc.code}]
+                                    </span>
+                                  )}
+                                  {qg?.is_leveled && (
+                                    <span className="mr-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                      [{normalizeQuestionLevel(q.level)}]
+                                    </span>
+                                  )}
                                   {stripHtmlToPlainText(q.title)} ({q.type})
                                 </span>
                               </label>
@@ -1817,20 +3393,20 @@ export const AssessmentsPage: React.FC = () => {
 
             {/* Card 3: Aturan Penilai (untuk Penilai Random sesuai Komposisi) */}
             {formState.scheduling_mode === 'Penilai Random sesuai Komposisi' && (
-              <div className="rounded-xl border border-slate-200 p-4 space-y-3.5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                       3. Aturan Komposisi Penilai
                     </h3>
-                    <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                       Kuota target:{' '}
-                      <strong className="text-slate-700">
+                      <strong className="text-slate-700 dark:text-slate-300">
                         {formState.assessor_quota} penilai
                       </strong>
                       <span aria-hidden="true"> · </span>
                       <span>
-                        Pilih 1 posisi yang dinilai per blok aturan dengan satu atau lebih jabatan penilai; sisa kuota jabatan kosong dialihkan ke jabatan berkandidat terbanyak di toko.
+                        Pilih 1 posisi yang dinilai per blok aturan dengan satu atau lebih jabatan penilai; sisa kuota jabatan kosong dialihkan secara merata bergilir ke jabatan penilai lain yang tersedia di toko.
                       </span>
                     </p>
                   </div>
@@ -1858,14 +3434,130 @@ export const AssessmentsPage: React.FC = () => {
                         ],
                       })
                     }
-                    className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
                   >
                     + Tambah Aturan Penilai
                   </button>
                 </div>
 
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-3.5 py-2.5 space-y-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Gunakan Resolusi Posisi Triwulan (Track Record)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Menilai = posisi dominan 3 bulan TW termasuk Magang/Refresh/PLT (seri ambil terlama) · Dinilai = posisi utama aktual bulan terakhir TW. Dapat diatur ulang saat membuat jadwal.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(formState.use_quarterly_role_resolution)}
+                      aria-label="Aktifkan Resolusi Posisi Triwulan"
+                      onClick={() => {
+                        const nextOn = !formState.use_quarterly_role_resolution;
+                        setFormState({
+                          ...formState,
+                          use_quarterly_role_resolution: nextOn,
+                          quarterly_resolution_quarter:
+                            formState.quarterly_resolution_quarter ||
+                            getCurrentCalendarQuarter(),
+                          quarterly_resolution_year:
+                            formState.quarterly_resolution_year ||
+                            new Date().getFullYear(),
+                        });
+                      }}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        formState.use_quarterly_role_resolution
+                          ? 'bg-orange-600'
+                          : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white dark:bg-slate-900 shadow transition-transform ${
+                          formState.use_quarterly_role_resolution
+                            ? 'translate-x-6'
+                            : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {formState.use_quarterly_role_resolution && (() => {
+                    const activeDefaultQuarter = (
+                      formState.quarterly_resolution_quarter === 1 ||
+                      formState.quarterly_resolution_quarter === 2 ||
+                      formState.quarterly_resolution_quarter === 3 ||
+                      formState.quarterly_resolution_quarter === 4
+                        ? formState.quarterly_resolution_quarter
+                        : getCurrentCalendarQuarter()
+                    ) as 1 | 2 | 3 | 4;
+                    const activeDefaultYear =
+                      formState.quarterly_resolution_year || new Date().getFullYear();
+                    return (
+                      <div className="border-t border-slate-200 dark:border-slate-800 pt-2.5 space-y-2">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Triwulan Acuan Default
+                            </label>
+                            <SearchableSelect
+                              ariaLabel="Triwulan Acuan Default"
+                              value={String(activeDefaultQuarter)}
+                              onChange={(val) =>
+                                setFormState({
+                                  ...formState,
+                                  quarterly_resolution_quarter: Number(val) as
+                                    | 1
+                                    | 2
+                                    | 3
+                                    | 4,
+                                })
+                              }
+                              options={[
+                                { value: '1', label: 'TW 1 (Jan – Mar)' },
+                                { value: '2', label: 'TW 2 (Apr – Jun)' },
+                                { value: '3', label: 'TW 3 (Jul – Sep)' },
+                                { value: '4', label: 'TW 4 (Okt – Des)' },
+                              ]}
+                              searchable={false}
+                              compact={true}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              Tahun Acuan Default
+                            </label>
+                            <input
+                              type="number"
+                              min={2020}
+                              max={2100}
+                              value={activeDefaultYear}
+                              onChange={(e) =>
+                                setFormState({
+                                  ...formState,
+                                  quarterly_resolution_year: Number(e.target.value),
+                                })
+                              }
+                              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200"
+                            />
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Histori 3 bulan kalender terkunci ke{' '}
+                          <strong className="font-semibold text-slate-700 dark:text-slate-300">
+                            {getQuarterMonthsSummary(activeDefaultQuarter)} {activeDefaultYear}
+                          </strong>{' '}
+                          meski pelaksanaan di bulan berbeda · Dapat diubah ulang saat penjadwalan.
+                        </p>
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 {formState.assessor_rules.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-5 text-center text-xs text-slate-500">
+                  <p className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
                     Belum ada aturan komposisi penilai. Klik{' '}
                     <strong>+ Tambah Aturan Penilai</strong> untuk menetapkan penilai per posisi yang dinilai.
                   </p>
@@ -1894,16 +3586,16 @@ export const AssessmentsPage: React.FC = () => {
                       return (
                         <div
                           key={rule.id}
-                          className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3 text-xs"
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/50 p-4 space-y-3 text-xs"
                         >
-                          <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
-                            <span className="font-semibold text-slate-700 tabular-nums">
+                          <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80 pb-2">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
                               Aturan Penilai #{idx + 1}
                               {targetPositionObj && (
-                                <span className="font-normal text-slate-500">
+                                <span className="font-normal text-slate-500 dark:text-slate-400">
                                   {' '}
                                   · Menilai:{' '}
-                                  <strong className="font-semibold text-slate-800">
+                                  <strong className="font-semibold text-slate-800 dark:text-slate-200">
                                     {formatPositionLabel(targetPositionObj)}
                                   </strong>
                                 </span>
@@ -1918,7 +3610,7 @@ export const AssessmentsPage: React.FC = () => {
                                   label: `Aturan Penilai #${idx + 1} (${rule.assessor_employment_status || 'Baru'})`,
                                 })
                               }
-                              className="rounded-lg p-1 text-red-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                              className="rounded-lg p-1 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
                               title="Hapus aturan penilai"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -1927,14 +3619,14 @@ export const AssessmentsPage: React.FC = () => {
 
                           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                             <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                 Menilai Jabatan (Posisi yang Dinilai){' '}
-                                <span className="text-red-500">*</span>
+                                <span className="text-red-500 dark:text-red-400">*</span>
                               </label>
-                              <select
+                              <SearchableSelect
+                                ariaLabel={`Menilai Jabatan (Posisi yang Dinilai) Aturan ${idx + 1}`}
                                 value={selectedTargetPositionId}
-                                onChange={(e) => {
-                                  const nextTargetId = e.target.value;
+                                onChange={(nextTargetId) => {
                                   const next = [...formState.assessor_rules];
                                   next[idx] = {
                                     ...rule,
@@ -1942,33 +3634,32 @@ export const AssessmentsPage: React.FC = () => {
                                   };
                                   setFormState({ ...formState, assessor_rules: next });
                                 }}
-                                aria-label={`Menilai Jabatan (Posisi yang Dinilai) Aturan ${idx + 1}`}
-                                className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-orange-400 focus:outline-none focus:ring-2 focus:ring-orange-100"
-                              >
-                                {positionOptions.length === 0 ? (
-                                  <option value="">-- Belum ada Master Jabatan --</option>
-                                ) : (
-                                  <>
-                                    <option value="">
-                                      -- Pilih 1 Posisi yang Dinilai --
-                                    </option>
-                                    {positionOptions.map((opt) => (
-                                      <option key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </>
-                                )}
-                              </select>
-                              <p className="mt-1 text-[11px] text-slate-500">
+                                options={
+                                  positionOptions.length === 0
+                                    ? [{ value: '', label: '-- Belum ada Master Jabatan --' }]
+                                    : [
+                                        {
+                                          value: '',
+                                          label: '-- Pilih 1 Posisi yang Dinilai --',
+                                        },
+                                        ...positionOptions.map((opt) => ({
+                                          value: opt.value,
+                                          label: opt.label,
+                                        })),
+                                      ]
+                                }
+                                searchPlaceholder="Cari jabatan..."
+                                searchable={true}
+                              />
+                              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                                 1 blok aturan hanya untuk 1 posisi target. Gunakan{' '}
-                                <span className="font-medium text-slate-700">
+                                <span className="font-medium text-slate-700 dark:text-slate-300">
                                   + Tambah Aturan Penilai
                                 </span>{' '}
                                 untuk posisi lainnya.
                               </p>
                               {hasLegacyMultiTarget && (
-                                <p className="mt-1 text-[11px] text-amber-700">
+                                <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
                                   Data lama aturan ini berisi {rule.target_position_ids.length}{' '}
                                   posisi; saat disimpan hanya 1 posisi terpilih di atas yang dipertahankan.
                                 </p>
@@ -1976,20 +3667,42 @@ export const AssessmentsPage: React.FC = () => {
                             </div>
 
                             <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                 Jabatan Penilai (Orang yang Menilai){' '}
-                                <span className="text-red-500">*</span>
+                                <span className="text-red-500 dark:text-red-400">*</span>
                               </label>
                               <MultiSelectDropdown
                                 options={positionOptions}
                                 selectedValues={currentAssessorPosIds}
+                                maxSelections={Math.max(1, formState.assessor_quota || 1)}
                                 onChange={(nextPosIds) => {
+                                  const maxQuota = Math.max(
+                                    1,
+                                    formState.assessor_quota || 1
+                                  );
+                                  const cappedPosIds = nextPosIds.slice(0, maxQuota);
+                                  const nextPosSet = new Set(cappedPosIds);
+                                  const prunedSlots = (
+                                    rule.assessor_position_slots || []
+                                  ).filter(
+                                    (g) => g.length >= 2 && nextPosSet.has(g[0])
+                                  );
+                                  if (
+                                    activeAltSlot?.ruleIdx === idx &&
+                                    !nextPosSet.has(activeAltSlot.anchorPosId)
+                                  ) {
+                                    setActiveAltSlot(null);
+                                    setAltSlotSearch('');
+                                  }
                                   const next = [...formState.assessor_rules];
                                   next[idx] = {
                                     ...rule,
-                                    assessor_position_ids: nextPosIds,
+                                    assessor_position_ids: cappedPosIds,
+                                    assessor_position_slots: prunedSlots,
                                     assessor_position_id:
-                                      nextPosIds.length === 1 ? nextPosIds[0] : 'ALL',
+                                      cappedPosIds.length === 1
+                                        ? cappedPosIds[0]
+                                        : 'ALL',
                                   };
                                   setFormState({ ...formState, assessor_rules: next });
                                 }}
@@ -2000,52 +3713,52 @@ export const AssessmentsPage: React.FC = () => {
                                 clearAllLabel="Bersihkan"
                                 ariaLabel={`Jabatan Penilai (Orang yang Menilai) Aturan ${idx + 1}`}
                               />
-                              {currentAssessorPosIds.length > 0 && (
-                                <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-                                  {currentAssessorPosIds.length} jabatan penilai dipilih · hasil acak tetap mengikuti kuota {formState.assessor_quota} penilai.
-                                </p>
-                              )}
+                              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {currentAssessorPosIds.length}/
+                                {Math.max(1, formState.assessor_quota || 1)} slot jabatan
+                                utama dipilih
+                                {currentAssessorPosIds.length >=
+                                Math.max(1, formState.assessor_quota || 1)
+                                  ? ' · batas kuota tercapai.'
+                                  : ' · sesuai batas kuota penilai.'}
+                              </p>
                             </div>
 
                             <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                Tipe Karyawan Penilai <span className="text-red-500">*</span>
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Tipe Karyawan Penilai <span className="text-red-500 dark:text-red-400">*</span>
                               </label>
-                              <select
+                              <SearchableSelect
+                                ariaLabel="Tipe Karyawan Penilai"
                                 value={rule.assessor_employment_status}
-                                onChange={(e) => {
+                                onChange={(val) => {
                                   const next = [...formState.assessor_rules];
                                   next[idx] = {
                                     ...rule,
-                                    assessor_employment_status: e.target.value as EmploymentStatus,
+                                    assessor_employment_status: val as EmploymentStatus,
                                   };
                                   setFormState({ ...formState, assessor_rules: next });
                                 }}
-                                className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-                              >
-                                {getEmploymentStatusOptions(db).length === 0 &&
-                                !rule.assessor_employment_status ? (
-                                  <option value="">-- Belum ada Status Karyawan --</option>
-                                ) : (
-                                  Array.from(
-                                    new Set([
-                                      ...getEmploymentStatusOptions(db),
-                                      ...(rule.assessor_employment_status
-                                        ? [rule.assessor_employment_status]
-                                        : []),
-                                    ])
-                                  ).map((st) => (
-                                    <option key={st} value={st}>
-                                      {st}
-                                    </option>
-                                  ))
-                                )}
-                              </select>
+                                options={
+                                  getEmploymentStatusOptions(db).length === 0 &&
+                                  !rule.assessor_employment_status
+                                    ? [{ value: '', label: '-- Belum ada Status Karyawan --' }]
+                                    : Array.from(
+                                        new Set([
+                                          ...getEmploymentStatusOptions(db),
+                                          ...(rule.assessor_employment_status
+                                            ? [rule.assessor_employment_status]
+                                            : []),
+                                        ])
+                                      ).map((st) => ({ value: st, label: st }))
+                                }
+                                searchPlaceholder="Cari tipe karyawan..."
+                              />
                             </div>
 
                             <div>
-                              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                                Lokasi Penilai <span className="text-red-500">*</span>
+                              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                Lokasi Penilai <span className="text-red-500 dark:text-red-400">*</span>
                               </label>
                               <MultiSelectDropdown
                                 options={storeLocationOptions}
@@ -2082,6 +3795,277 @@ export const AssessmentsPage: React.FC = () => {
                               />
                             </div>
                           </div>
+
+                          {/* Slot Posisi & Alternatif (klik slot posisi untuk pilih alternatif dari seluruh master jabatan) */}
+                          {currentAssessorPosIds.length > 0 &&
+                            (() => {
+                              const altSlots = rule.assessor_position_slots || [];
+                              const primarySet = new Set(currentAssessorPosIds);
+                              const formatPosShort = (pid: string) => {
+                                const posObj = db.positions.find((p) => p.id === pid);
+                                return posObj?.code?.trim() || posObj?.name || pid;
+                              };
+
+                              const getSlotAlternatives = (anchorPosId: string) => {
+                                const found = altSlots.find((g) => g[0] === anchorPosId);
+                                return found
+                                  ? found.slice(1).filter((pid) => pid !== anchorPosId)
+                                  : [];
+                              };
+
+                              const updateSlotAlternatives = (
+                                anchorPosId: string,
+                                nextAltIds: string[]
+                              ) => {
+                                const cleanedAlts = Array.from(
+                                  new Set(nextAltIds.filter((pid) => pid !== anchorPosId))
+                                );
+                                const nextMap = new Map<string, string[]>();
+                                for (const g of altSlots) {
+                                  if (g.length >= 2 && g[0] !== anchorPosId) {
+                                    nextMap.set(g[0], g);
+                                  }
+                                }
+                                if (cleanedAlts.length > 0) {
+                                  nextMap.set(anchorPosId, [anchorPosId, ...cleanedAlts]);
+                                }
+                                const orderedSlots: string[][] = [];
+                                for (const pid of currentAssessorPosIds) {
+                                  const entry = nextMap.get(pid);
+                                  if (entry) orderedSlots.push(entry);
+                                }
+                                const next = [...formState.assessor_rules];
+                                next[idx] = {
+                                  ...rule,
+                                  assessor_position_slots: orderedSlots,
+                                };
+                                setFormState({ ...formState, assessor_rules: next });
+                              };
+
+                              const openAnchorId =
+                                activeAltSlot?.ruleIdx === idx &&
+                                primarySet.has(activeAltSlot.anchorPosId)
+                                  ? activeAltSlot.anchorPosId
+                                  : null;
+
+                              const effectiveSlotSummary: string[][] =
+                                currentAssessorPosIds.map((pid) => [
+                                  pid,
+                                  ...getSlotAlternatives(pid),
+                                ]);
+
+                              const searchLower = altSlotSearch.trim().toLowerCase();
+                              const candidateAltPositions = openAnchorId
+                                ? db.positions.filter((p) => {
+                                    if (p.id === openAnchorId) return false;
+                                    if (!searchLower) return true;
+                                    return formatPositionLabel(p)
+                                      .toLowerCase()
+                                      .includes(searchLower);
+                                  })
+                                : [];
+
+                              const openAnchorAlts = openAnchorId
+                                ? getSlotAlternatives(openAnchorId)
+                                : [];
+
+                              return (
+                                <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-2.5">
+                                  <div>
+                                    <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                                      Slot Komposisi &amp; Alternatif Posisi (Klik Slot)
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      Klik salah satu slot di bawah untuk menambahkan 1 atau lebih posisi alternatif (mis. klik JS lalu pilih SPV menjadi JS / SPV). Sistem akan memilih acak secara berimbang di antara posisi dalam slot tersebut.
+                                    </p>
+                                  </div>
+
+                                  <div className="flex flex-wrap gap-2">
+                                    {currentAssessorPosIds.map((anchorId, slotOrder) => {
+                                      const altIds = getSlotAlternatives(anchorId);
+                                      const isSelectedPanel = openAnchorId === anchorId;
+                                      const slotLabel = [
+                                        formatPosShort(anchorId),
+                                        ...altIds.map(formatPosShort),
+                                      ].join(' / ');
+                                      return (
+                                        <button
+                                          key={anchorId}
+                                          type="button"
+                                          onClick={() => {
+                                            if (isSelectedPanel) {
+                                              setActiveAltSlot(null);
+                                              setAltSlotSearch('');
+                                            } else {
+                                              setActiveAltSlot({
+                                                ruleIdx: idx,
+                                                anchorPosId: anchorId,
+                                              });
+                                              setAltSlotSearch('');
+                                            }
+                                          }}
+                                          aria-expanded={isSelectedPanel}
+                                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                                            isSelectedPanel
+                                              ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 font-semibold text-orange-950 dark:text-orange-200 ring-2 ring-orange-500/20'
+                                              : altIds.length > 0
+                                                ? 'border-orange-300 dark:border-orange-700 bg-orange-50/60 dark:bg-orange-950/40 font-semibold text-slate-900 dark:text-slate-100 hover:bg-orange-50 dark:hover:bg-orange-950/40'
+                                                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 font-medium text-slate-700 dark:text-slate-300 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                          }`}
+                                        >
+                                          <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                                            #{slotOrder + 1}
+                                          </span>
+                                          <span>{slotLabel}</span>
+                                          {altIds.length === 0 && (
+                                            <span className="text-[11px] text-orange-600 dark:text-orange-400">
+                                              + Alt
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {openAnchorId && (
+                                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2.5">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                            Alternatif untuk Slot{' '}
+                                            <span className="text-orange-700 dark:text-orange-400">
+                                              {formatPosShort(openAnchorId)}
+                                            </span>
+                                            {openAnchorAlts.length > 0 && (
+                                              <span className="font-mono text-slate-600 dark:text-slate-400">
+                                                {' '}
+                                                ({' '}
+                                                {[
+                                                  formatPosShort(openAnchorId),
+                                                  ...openAnchorAlts.map(formatPosShort),
+                                                ].join(' / ')}{' '}
+                                                )
+                                              </span>
+                                            )}
+                                          </p>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            Pilih 1 atau lebih posisi master sebagai pengganti/pasangan acak untuk slot ini.
+                                          </p>
+                                        </div>
+                                        <div className="inline-flex items-center gap-2">
+                                          {openAnchorAlts.length > 0 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateSlotAlternatives(openAnchorId, [])
+                                              }
+                                              className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 cursor-pointer whitespace-nowrap"
+                                            >
+                                              Bersihkan Alternatif
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setActiveAltSlot(null);
+                                              setAltSlotSearch('');
+                                            }}
+                                            className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                                          >
+                                            Selesai
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      <div className="relative">
+                                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
+                                        <input
+                                          type="text"
+                                          value={altSlotSearch}
+                                          onChange={(e) => setAltSlotSearch(e.target.value)}
+                                          placeholder="Cari kode atau nama jabatan alternatif..."
+                                          className="h-8 w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-8 pr-7 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
+                                        />
+                                        {altSlotSearch && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setAltSlotSearch('')}
+                                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                                            aria-label="Hapus pencarian alternatif"
+                                          >
+                                            <X className="h-3.5 w-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-800">
+                                        {candidateAltPositions.length === 0 ? (
+                                          <p className="px-3 py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+                                            Tidak ada posisi lain yang cocok.
+                                          </p>
+                                        ) : (
+                                          candidateAltPositions.map((posItem) => {
+                                            const checked = openAnchorAlts.includes(
+                                              posItem.id
+                                            );
+                                            const inOtherSlot = primarySet.has(
+                                              posItem.id
+                                            );
+                                            return (
+                                              <label
+                                                key={posItem.id}
+                                                className={`flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                                                  checked
+                                                    ? 'bg-orange-50/70 dark:bg-orange-950/40 text-orange-950 dark:text-orange-200 font-medium'
+                                                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                                }`}
+                                              >
+                                                <span className="flex min-w-0 items-center gap-2.5">
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={(e) => {
+                                                      const nextAlts = e.target.checked
+                                                        ? [...openAnchorAlts, posItem.id]
+                                                        : openAnchorAlts.filter(
+                                                            (id) => id !== posItem.id
+                                                          );
+                                                      updateSlotAlternatives(
+                                                        openAnchorId,
+                                                        nextAlts
+                                                      );
+                                                    }}
+                                                    className="accent-orange-600 h-3.5 w-3.5 shrink-0"
+                                                  />
+                                                  <span className="truncate">
+                                                    {formatPositionLabel(posItem)}
+                                                  </span>
+                                                </span>
+                                                <span className="shrink-0 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                                  {inOtherSlot
+                                                    ? 'Sudah di slot utama'
+                                                    : 'Di luar slot utama'}
+                                                </span>
+                                              </label>
+                                            );
+                                          })
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                    Komposisi efektif ({effectiveSlotSummary.length} dari kuota{' '}
+                                    {Math.max(1, formState.assessor_quota || 1)} slot):{' '}
+                                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                                      {effectiveSlotSummary
+                                        .map((g) => g.map(formatPosShort).join(' / '))
+                                        .join(' · ')}
+                                    </span>
+                                  </p>
+                                </div>
+                              );
+                            })()}
                         </div>
                       );
                     })}
@@ -2094,7 +4078,7 @@ export const AssessmentsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
                 Batal
               </button>
