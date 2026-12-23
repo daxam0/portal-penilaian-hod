@@ -644,6 +644,13 @@ export async function handleSyncEmployee(
   }
 }
 
+function isAuthUserBanned(bannedUntil?: string | null): boolean {
+  if (!bannedUntil) return false;
+  const ts = Date.parse(bannedUntil);
+  if (!Number.isFinite(ts)) return false;
+  return ts > Date.now();
+}
+
 export async function handleSyncAllEmployees(
   req: ApiRequestLike,
   res: ApiResponseLike,
@@ -675,15 +682,58 @@ export async function handleSyncAllEmployees(
       return;
     }
 
-    const { data: empRows, error: fetchErr } = await supabaseAdmin
+    const body = getBodyObject(req);
+    const rawOffset = Number(body.offset);
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+    const rawMaxWrites = Number(body.maxWrites);
+    const maxWrites =
+      Number.isFinite(rawMaxWrites) && rawMaxWrites > 0
+        ? Math.min(15, Math.floor(rawMaxWrites))
+        : 8;
+
+    let hasAuthUserIdCol = true;
+    let { data: empRows, error: fetchErr } = await supabaseAdmin
       .from('employees')
-      .select('nip, full_name, email, birth_date, is_active')
-      .is('deleted_at', null);
+      .select('nip, full_name, email, birth_date, is_active, auth_user_id')
+      .is('deleted_at', null)
+      .order('nip', { ascending: true });
+
+    if (
+      fetchErr &&
+      String(fetchErr.message || '').toLowerCase().includes('auth_user_id')
+    ) {
+      hasAuthUserIdCol = false;
+      const retry = await supabaseAdmin
+        .from('employees')
+        .select('nip, full_name, email, birth_date, is_active')
+        .is('deleted_at', null)
+        .order('nip', { ascending: true });
+      empRows = retry.data as typeof empRows;
+      fetchErr = retry.error;
+    }
 
     if (fetchErr || !empRows) {
       res.status(500).json({
         ok: false,
         error: fetchErr?.message || 'Gagal membaca daftar karyawan dari Supabase.',
+      });
+      return;
+    }
+
+    const rows = empRows as Record<string, unknown>[];
+    const total = rows.length;
+    if (offset >= total) {
+      res.status(200).json({
+        ok: true,
+        total,
+        nextOffset: total,
+        done: true,
+        created: 0,
+        linked: 0,
+        skipped: 0,
+        failed: 0,
+        sampleErrors: [],
       });
       return;
     }
@@ -695,8 +745,35 @@ export async function handleSyncAllEmployees(
     let skipped = 0;
     let failed = 0;
     const sampleErrors: string[] = [];
+    const pushSampleError = (msg: string) => {
+      if (sampleErrors.length < 10) sampleErrors.push(msg);
+    };
 
-    for (const raw of empRows as Record<string, unknown>[]) {
+    type SyncTask =
+      | {
+          kind: 'link';
+          nip: string;
+          authUserId: string;
+          isActive: boolean;
+          needsBanUpdate: boolean;
+          needsLinkUpdate: boolean;
+        }
+      | {
+          kind: 'create';
+          nip: string;
+          name: string;
+          email: string;
+          defaultPw: string;
+        };
+
+    const pendingTasks: SyncTask[] = [];
+    const queuedCreateEmails = new Set<string>();
+    let cursor = offset;
+
+    while (cursor < total && pendingTasks.length < maxWrites) {
+      const raw = rows[cursor];
+      cursor += 1;
+
       const nip = String(raw.nip || '').trim();
       const name = String(raw.full_name || '').trim();
       const email = String(raw.email || '').trim().toLowerCase();
@@ -705,23 +782,32 @@ export async function handleSyncAllEmployees(
 
       if (!nip || !EMAIL_REGEX.test(email)) {
         skipped += 1;
-        if (sampleErrors.length < 10) {
-          sampleErrors.push(`NIP ${nip || '-'}: email kosong atau tidak valid.`);
-        }
+        pushSampleError(`NIP ${nip || '-'}: email kosong atau tidak valid.`);
         continue;
       }
 
       const existingAuth = byEmail.get(email);
       if (existingAuth) {
-        await supabaseAdmin.auth.admin
-          .updateUserById(existingAuth.id, {
-            ban_duration: isActive ? 'none' : AUTH_BAN_DURATION,
-          })
-          .catch(() => {});
-        await updateEmployeeAuthMetaSafe(supabaseAdmin, nip, {
-          auth_user_id: existingAuth.id,
+        const currentlyBanned = isAuthUserBanned(existingAuth.banned_until);
+        const needsBanUpdate = currentlyBanned === isActive;
+        const dbAuthUserId = hasAuthUserIdCol
+          ? String(raw.auth_user_id || '').trim()
+          : '';
+        const needsLinkUpdate = dbAuthUserId !== existingAuth.id;
+
+        if (!needsBanUpdate && !needsLinkUpdate) {
+          skipped += 1;
+          continue;
+        }
+
+        pendingTasks.push({
+          kind: 'link',
+          nip,
+          authUserId: existingAuth.id,
+          isActive,
+          needsBanUpdate,
+          needsLinkUpdate,
         });
-        linked += 1;
         continue;
       }
 
@@ -732,42 +818,87 @@ export async function handleSyncAllEmployees(
 
       if (!defaultPw || defaultPw.length < 6) {
         skipped += 1;
-        if (sampleErrors.length < 10) {
-          sampleErrors.push(`NIP ${nip}: tanggal lahir belum valid.`);
-        }
+        pushSampleError(`NIP ${nip}: tanggal lahir belum valid.`);
         continue;
       }
 
-      const { data: createdUser, error: createErr } =
-        await supabaseAdmin.auth.admin.createUser({
-          email,
-          password: defaultPw,
-          email_confirm: true,
-          user_metadata: { nip, name },
-        });
-
-      if (createErr || !createdUser.user) {
-        failed += 1;
-        if (sampleErrors.length < 10) {
-          sampleErrors.push(
-            `NIP ${nip} (${email}): ${createErr?.message || 'gagal dibuat'}`
-          );
-        }
+      if (queuedCreateEmails.has(email)) {
+        skipped += 1;
+        pushSampleError(`NIP ${nip} (${email}): email duplikat dalam satu batch.`);
         continue;
       }
+      queuedCreateEmails.add(email);
 
-      byEmail.set(email, { id: createdUser.user.id, email });
-      await updateEmployeeAuthMetaSafe(supabaseAdmin, nip, {
-        auth_user_id: createdUser.user.id,
-        is_default_password: true,
-        password_updated_at: null,
+      pendingTasks.push({
+        kind: 'create',
+        nip,
+        name,
+        email,
+        defaultPw,
       });
-      created += 1;
+    }
+
+    const CONCURRENCY = 4;
+    for (let i = 0; i < pendingTasks.length; i += CONCURRENCY) {
+      const slice = pendingTasks.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        slice.map(async (task) => {
+          if (task.kind === 'link') {
+            try {
+              if (task.needsBanUpdate) {
+                await supabaseAdmin.auth.admin
+                  .updateUserById(task.authUserId, {
+                    ban_duration: task.isActive ? 'none' : AUTH_BAN_DURATION,
+                  })
+                  .catch(() => {});
+              }
+              if (task.needsLinkUpdate) {
+                await updateEmployeeAuthMetaSafe(supabaseAdmin, task.nip, {
+                  auth_user_id: task.authUserId,
+                });
+              }
+              linked += 1;
+            } catch (err) {
+              failed += 1;
+              pushSampleError(
+                `NIP ${task.nip}: ${err instanceof Error ? err.message : 'gagal menautkan akun'}`
+              );
+            }
+            return;
+          }
+
+          const { data: createdUser, error: createErr } =
+            await supabaseAdmin.auth.admin.createUser({
+              email: task.email,
+              password: task.defaultPw,
+              email_confirm: true,
+              user_metadata: { nip: task.nip, name: task.name },
+            });
+
+          if (createErr || !createdUser.user) {
+            failed += 1;
+            pushSampleError(
+              `NIP ${task.nip} (${task.email}): ${createErr?.message || 'gagal dibuat'}`
+            );
+            return;
+          }
+
+          byEmail.set(task.email, { id: createdUser.user.id, email: task.email });
+          await updateEmployeeAuthMetaSafe(supabaseAdmin, task.nip, {
+            auth_user_id: createdUser.user.id,
+            is_default_password: true,
+            password_updated_at: null,
+          });
+          created += 1;
+        })
+      );
     }
 
     res.status(200).json({
       ok: true,
-      total: empRows.length,
+      total,
+      nextOffset: cursor,
+      done: cursor >= total,
       created,
       linked,
       skipped,

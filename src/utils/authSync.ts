@@ -31,12 +31,25 @@ export interface SyncEmployeeAuthResult {
 export interface SyncAllAuthResult {
   ok: boolean;
   total?: number;
+  processed?: number;
+  nextOffset?: number;
+  done?: boolean;
+  partial?: boolean;
   created?: number;
   linked?: number;
   skipped?: number;
   failed?: number;
   sampleErrors?: string[];
   error?: string;
+}
+
+export interface SyncAllAuthProgress {
+  processed: number;
+  total: number;
+  created: number;
+  linked: number;
+  skipped: number;
+  failed: number;
 }
 
 export function formatBirthDateToDefaultPassword(birthDate?: string): string {
@@ -106,38 +119,141 @@ export async function syncEmployeeAuthAccount(
   }
 }
 
-export async function syncAllEmployeeAuthAccounts(): Promise<SyncAllAuthResult> {
+export async function syncAllEmployeeAuthAccounts(options?: {
+  onProgress?: (progress: SyncAllAuthProgress) => void;
+  maxWrites?: number;
+}): Promise<SyncAllAuthResult> {
+  const maxWrites = Math.min(15, Math.max(1, options?.maxWrites ?? 8));
+  const MAX_BATCH_CALLS = 200;
+
+  let offset = 0;
+  let total = 0;
+  let created = 0;
+  let linked = 0;
+  let skipped = 0;
+  let failed = 0;
+  const sampleErrors: string[] = [];
+
   try {
     const headers = await getBearerHeaders();
-    const res = await fetch('/api/auth/sync-all-employees', {
-      method: 'POST',
-      headers,
-    });
-    const rawText = await res.text().catch(() => '');
-    let data: Partial<SyncAllAuthResult> = {};
-    if (rawText) {
-      try {
-        data = JSON.parse(rawText) as Partial<SyncAllAuthResult>;
-      } catch {
-        data = {};
+
+    for (let step = 0; step < MAX_BATCH_CALLS; step += 1) {
+      const res = await fetch('/api/auth/sync-all-employees', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ offset, maxWrites }),
+      });
+      const rawText = await res.text().catch(() => '');
+      let data: Partial<SyncAllAuthResult> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Partial<SyncAllAuthResult>;
+        } catch {
+          data = {};
+        }
       }
+
+      if (!res.ok || !data.ok) {
+        const textHint =
+          !data.error && rawText && !rawText.trimStart().startsWith('<')
+            ? ` — ${rawText.trim().slice(0, 140)}`
+            : '';
+        return {
+          ok: false,
+          partial: offset > 0,
+          processed: offset,
+          total,
+          created,
+          linked,
+          skipped,
+          failed,
+          sampleErrors,
+          error:
+            data.error ||
+            `Gagal sinkronisasi massal Auth (HTTP ${res.status})${textHint}.`,
+        };
+      }
+
+      if (typeof data.total === 'number') total = data.total;
+      created += data.created || 0;
+      linked += data.linked || 0;
+      skipped += data.skipped || 0;
+      failed += data.failed || 0;
+      if (Array.isArray(data.sampleErrors)) {
+        for (const msg of data.sampleErrors) {
+          if (sampleErrors.length < 10) sampleErrors.push(msg);
+        }
+      }
+
+      const nextOffset =
+        typeof data.nextOffset === 'number' ? data.nextOffset : total;
+      const done = Boolean(data.done) || nextOffset >= total;
+
+      options?.onProgress?.({
+        processed: Math.min(nextOffset, total || nextOffset),
+        total,
+        created,
+        linked,
+        skipped,
+        failed,
+      });
+
+      if (done) {
+        return {
+          ok: true,
+          total,
+          processed: total,
+          nextOffset: total,
+          done: true,
+          created,
+          linked,
+          skipped,
+          failed,
+          sampleErrors,
+        };
+      }
+
+      if (nextOffset <= offset) {
+        return {
+          ok: false,
+          partial: offset > 0,
+          processed: offset,
+          total,
+          created,
+          linked,
+          skipped,
+          failed,
+          sampleErrors,
+          error: 'Progres sinkronisasi terhenti karena posisi batch tidak bertambah.',
+        };
+      }
+
+      offset = nextOffset;
     }
-    if (!res.ok) {
-      const textHint =
-        !data.error && rawText && !rawText.trimStart().startsWith('<')
-          ? ` — ${rawText.trim().slice(0, 140)}`
-          : '';
-      return {
-        ok: false,
-        error:
-          data.error ||
-          `Gagal sinkronisasi massal Auth (HTTP ${res.status})${textHint}.`,
-      };
-    }
-    return { ...data, ok: Boolean(data.ok) };
+
+    return {
+      ok: false,
+      partial: offset > 0,
+      processed: offset,
+      total,
+      created,
+      linked,
+      skipped,
+      failed,
+      sampleErrors,
+      error: 'Batas maksimum batch tercapai. Klik ulang untuk melanjutkan sisa data.',
+    };
   } catch (err) {
     return {
       ok: false,
+      partial: offset > 0,
+      processed: offset,
+      total,
+      created,
+      linked,
+      skipped,
+      failed,
+      sampleErrors,
       error:
         err instanceof Error
           ? err.message

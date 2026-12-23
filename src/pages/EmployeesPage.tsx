@@ -191,6 +191,10 @@ export const EmployeesPage: React.FC = () => {
   const [authPasswordTouched, setAuthPasswordTouched] = useState(false);
   const [showAuthPassword, setShowAuthPassword] = useState(false);
   const [isSyncingBulkAuth, setIsSyncingBulkAuth] = useState(false);
+  const [bulkSyncProgress, setBulkSyncProgress] = useState<{
+    processed: number;
+    total: number;
+  } | null>(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
 
   const [groupBy, setGroupBy] = useState<'' | 'store' | 'position' | 'division'>('store');
@@ -1190,9 +1194,30 @@ export const EmployeesPage: React.FC = () => {
 
   const handleBulkSyncAuth = async () => {
     setIsSyncingBulkAuth(true);
-    const res = await syncAllEmployeeAuthAccounts();
+    setBulkSyncProgress(null);
+    const res = await syncAllEmployeeAuthAccounts({
+      maxWrites: 8,
+      onProgress: ({ processed, total }) => {
+        setBulkSyncProgress({ processed, total });
+      },
+    });
     setIsSyncingBulkAuth(false);
+    setBulkSyncProgress(null);
+
     if (!res.ok) {
+      if (res.partial) {
+        await refreshFromSupabase();
+        const prog =
+          res.total && res.total > 0
+            ? ` (${res.processed || 0}/${res.total} diproses · ${res.created || 0} baru · ${res.linked || 0} terhubung)`
+            : '';
+        showToast(
+          'Sinkronisasi Terhenti Sebagian',
+          `${res.error || 'Koneksi terputus.'}${prog} Klik ulang tombol untuk melanjutkan sisa karyawan.`,
+          'warning'
+        );
+        return;
+      }
       showToast(
         'Sinkronisasi Massal Gagal',
         res.error || 'Pastikan SUPABASE_SERVICE_ROLE_KEY sudah aktif di Secrets server.',
@@ -1258,8 +1283,12 @@ export const EmployeesPage: React.FC = () => {
                     isSyncingBulkAuth ? 'animate-spin' : ''
                   }`}
                 />
-                <span className="hidden sm:inline">
-                  {isSyncingBulkAuth ? 'Menyinkronkan...' : 'Sinkronkan Akun Auth'}
+                <span className="hidden sm:inline tabular-nums">
+                  {isSyncingBulkAuth
+                    ? bulkSyncProgress && bulkSyncProgress.total > 0
+                      ? `${bulkSyncProgress.processed} / ${bulkSyncProgress.total}...`
+                      : 'Menyinkronkan...'
+                    : 'Sinkronkan Akun Auth'}
                 </span>
               </button>
             )}
