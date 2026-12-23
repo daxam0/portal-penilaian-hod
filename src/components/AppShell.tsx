@@ -410,7 +410,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <div
                 role="dialog"
                 aria-label="Pemberitahuan Tugas Penilaian"
-                className="absolute right-0 mt-2 w-80 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 z-50"
+                className="fixed left-3 right-3 top-[72px] w-auto sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 z-50"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 px-4 py-3">
                   <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">

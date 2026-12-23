@@ -1773,15 +1773,22 @@ export async function syncDatabaseDiffToSupabase(
       next.employee_handling_stores,
       (x) => x.id
     );
-    await runUpsert(
-      'employee_handling_stores',
-      upserts.map((h) => ({
+    await runDelete('employee_handling_stores', 'id', deletedIds.filter(isUuid));
+    const uniqueUpserts = new Map<string, Record<string, unknown>>();
+    for (const h of upserts) {
+      const storeUuid = asUuidOrNull(h.store_id);
+      if (!h.employee_nip || !storeUuid) continue;
+      uniqueUpserts.set(`${h.employee_nip}::${storeUuid}`, {
         id: h.id,
         employee_nip: h.employee_nip,
-        store_id: asUuidOrNull(h.store_id),
-      }))
+        store_id: storeUuid,
+      });
+    }
+    await runUpsert(
+      'employee_handling_stores',
+      Array.from(uniqueUpserts.values()),
+      'employee_nip,store_id'
     );
-    await runDelete('employee_handling_stores', 'id', deletedIds.filter(isUuid));
   }
 
   // 6. attendance_score_rules (presence_rubrics)

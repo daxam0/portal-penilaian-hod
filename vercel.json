@@ -1,7 +1,12 @@
 {
+  "functions": {
+    "api/auth/sync-all-employees.ts": {
+      "maxDuration": 60
+    }
+  },
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

@@ -307,20 +307,44 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
   };
 
   return (
-    <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 px-4 sm:px-5 py-3">
+    <div className="@container border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+      <div
+        className={`flex items-center justify-between gap-2.5 px-4 sm:px-5 py-3 ${
+          mobileLeftAction ? 'flex-nowrap' : 'flex-wrap'
+        }`}
+      >
         {leftContent && (
-          <div className={`${mobileLeftAction ? 'hidden sm:flex' : 'flex'} min-w-0 flex-1 flex-wrap items-center gap-2.5`}>
+          <div
+            className={`${
+              mobileLeftAction
+                ? 'hidden @[800px]:flex shrink-0'
+                : 'flex flex-wrap'
+            } min-w-0 items-center gap-2.5`}
+          >
             {leftContent}
           </div>
         )}
 
-        <div className={`flex items-center gap-2 sm:gap-2.5 ${leftContent && !mobileLeftAction ? 'w-full sm:w-auto' : 'w-full sm:w-auto sm:ml-auto'} justify-end`}>
-          {mobileLeftAction && (
-            <div className="sm:hidden shrink-0">{mobileLeftAction}</div>
-          )}
+        {mobileLeftAction && (
+          <div className="flex @[800px]:hidden shrink-0 items-center">
+            {mobileLeftAction}
+          </div>
+        )}
 
-          <div className="relative flex-1 sm:flex-initial sm:w-64 min-w-0">
+        <div
+          className={`flex items-center justify-end gap-2 sm:gap-2.5 ${
+            mobileLeftAction
+              ? 'min-w-0 flex-1 @[800px]:flex-initial @[800px]:ml-auto'
+              : 'w-full sm:w-auto sm:ml-auto shrink-0'
+          }`}
+        >
+          <div
+            className={`relative min-w-0 ${
+              mobileLeftAction
+                ? 'flex-1 sm:flex-initial sm:w-64'
+                : 'flex-1 sm:flex-initial sm:w-60 lg:w-64'
+            }`}
+          >
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
             <input
               type="text"

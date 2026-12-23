@@ -104,7 +104,7 @@ const AppLoadingSkeleton: React.FC = () => {
             <div className="h-5 w-32 animate-pulse rounded-md bg-slate-200/80 dark:bg-slate-800" />
           </div>
         </div>
-        <div className="h-9 w-9 animate-pulse rounded-full bg-orange-100/80 dark:bg-orange-950/60 border border-orange-200/60 dark:border-orange-900/50" />
+        <div className="h-10 w-10 animate-pulse rounded-full bg-slate-200/80 dark:bg-slate-800" />
       </header>
 
       {/* Body: Sidebar + Main Content */}

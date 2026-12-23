@@ -73,6 +73,40 @@ import {
   type TableFilterField,
 } from '../components/TableControls';
 
+type EmployeeColumnKey = 'nip' | 'name' | 'position' | 'store' | 'area';
+
+const EMPLOYEE_HEADER_COLUMNS: {
+  key: EmployeeColumnKey;
+  label: string;
+  thClassName: string;
+}[] = [
+  {
+    key: 'nip',
+    label: 'NIP',
+    thClassName: 'min-w-[95px] px-4 py-3 font-semibold whitespace-nowrap',
+  },
+  {
+    key: 'name',
+    label: 'Nama',
+    thClassName: 'min-w-[170px] px-4 py-3 font-semibold',
+  },
+  {
+    key: 'position',
+    label: 'Posisi',
+    thClassName: 'min-w-[175px] px-4 py-3 font-semibold',
+  },
+  {
+    key: 'store',
+    label: 'Lokasi Penempatan',
+    thClassName: 'min-w-[155px] px-4 py-3 font-semibold',
+  },
+  {
+    key: 'area',
+    label: 'Area',
+    thClassName: 'min-w-[110px] px-4 py-3 font-semibold',
+  },
+];
+
 function getEntityCodeOnly(
   entity?: { code?: string | null; name?: string | null } | null
 ): string {
@@ -174,6 +208,11 @@ export const EmployeesPage: React.FC = () => {
     left: number;
   } | null>(null);
   const actionMenuPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const [columnSort, setColumnSort] = useState<{
+    key: EmployeeColumnKey;
+    dir: 'asc' | 'desc';
+  } | null>(null);
 
   useEffect(() => {
     if (!actionMenu) return;
@@ -585,18 +624,63 @@ export const EmployeesPage: React.FC = () => {
     [groupBy, db.stores, db.positions, divisions]
   );
 
+  const getColumnSortText = useCallback(
+    (emp: Employee, key: EmployeeColumnKey): string => {
+      if (key === 'nip') return emp.nip || '';
+      if (key === 'name') return emp.name || '';
+      if (key === 'position') {
+        const pos = db.positions.find((p) => p.id === emp.position_id);
+        return pos ? getPositionNameOnly(pos) : emp.position_id || '';
+      }
+      if (key === 'store') {
+        const st = db.stores.find((s) => s.id === emp.store_id);
+        return st ? formatStoreLabel(st) : emp.store_id || '';
+      }
+      const st = db.stores.find((s) => s.id === emp.store_id);
+      const areaId = st ? (st.area_id || '').trim() : (emp.area_id || '').trim();
+      const ar = areaId ? db.areas.find((a) => a.id === areaId) : undefined;
+      return ar ? getEntityCodeOnly(ar) : 'Tanpa Area';
+    },
+    [db.positions, db.stores, db.areas]
+  );
+
   const sortedScopedEmployees = useMemo(() => {
     const dir = sortDir === 'asc' ? 1 : -1;
     return [...scopedEmployees].sort((a, b) => {
       if (groupBy) {
+        if (columnSort?.key === 'area' && groupBy === 'store') {
+          const areaCmp = getColumnSortText(a, 'area').localeCompare(
+            getColumnSortText(b, 'area'),
+            'id',
+            { sensitivity: 'base' }
+          );
+          if (areaCmp !== 0) return areaCmp * (columnSort.dir === 'asc' ? 1 : -1);
+        }
         const ga = getEmployeeGroupLabel(a);
         const gb = getEmployeeGroupLabel(b);
+        const gDir =
+          (columnSort?.key === 'store' && groupBy === 'store') ||
+          (columnSort?.key === 'position' && groupBy === 'position')
+            ? columnSort.dir === 'asc'
+              ? 1
+              : -1
+            : dir;
         const gCmp = ga.localeCompare(gb, 'id', { sensitivity: 'base' });
-        if (gCmp !== 0) return gCmp * dir;
+        if (gCmp !== 0) return gCmp * gDir;
+      }
+      if (columnSort) {
+        const cDir = columnSort.dir === 'asc' ? 1 : -1;
+        const va = getColumnSortText(a, columnSort.key);
+        const vb = getColumnSortText(b, columnSort.key);
+        const cmp = va.localeCompare(vb, 'id', {
+          numeric: columnSort.key === 'nip',
+          sensitivity: 'base',
+        });
+        if (cmp !== 0) return cmp * cDir;
       }
       return a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }) * dir;
     });
-  }, [scopedEmployees, groupBy, sortDir, getEmployeeGroupLabel]);
+  }, [scopedEmployees, groupBy, sortDir, columnSort, getEmployeeGroupLabel, getColumnSortText]);
 
   const employeesTable = useTableState(sortedScopedEmployees, {
     filterFn: employeeFilterFn,
@@ -936,15 +1020,24 @@ export const EmployeesPage: React.FC = () => {
         ? prev.employees.map((em) => (em.nip === editingEmpNip ? cleanEmp : em))
         : [...prev.employees, cleanEmp];
 
+      const existingHandlingForEmp = prev.employee_handling_stores.filter(
+        (h) => h.employee_nip === cleanEmp.nip
+      );
+      const existingIdByStoreId = new Map<string, string>();
+      for (const h of existingHandlingForEmp) {
+        if (!existingIdByStoreId.has(h.store_id)) {
+          existingIdByStoreId.set(h.store_id, h.id);
+        }
+      }
       const filteredHandling = prev.employee_handling_stores.filter(
         (h) => h.employee_nip !== cleanEmp.nip
       );
       const effectiveHandling =
         cleanEmp.role === 'SuperUser' || cleanEmp.role === 'Admin'
-          ? handlingStoreIds
+          ? Array.from(new Set(handlingStoreIds.map((s) => s.trim()).filter(Boolean)))
           : [];
       const newHandling = effectiveHandling.map((stId) => ({
-        id: newUuid(),
+        id: existingIdByStoreId.get(stId) || newUuid(),
         employee_nip: cleanEmp.nip,
         store_id: stId,
       }));
@@ -1196,7 +1289,7 @@ export const EmployeesPage: React.FC = () => {
         <Card className="@container overflow-hidden">
           <TableToolbar
             leftContent={
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 whitespace-nowrap">
                 <div
                   className={`inline-flex h-9 items-center rounded-lg border bg-white dark:bg-slate-800 transition-colors ${
                     groupBy
@@ -1210,9 +1303,10 @@ export const EmployeesPage: React.FC = () => {
                   <SearchableSelect
                     ariaLabel="Kelompokkan berdasar"
                     value={groupBy}
-                    onChange={(val) =>
-                      setGroupBy(val as '' | 'store' | 'position' | 'division')
-                    }
+                    onChange={(val) => {
+                      setColumnSort(null);
+                      setGroupBy(val as '' | 'store' | 'position' | 'division');
+                    }}
                     options={[
                       { value: '', label: '-' },
                       { value: 'store', label: 'Lokasi' },
@@ -1229,7 +1323,10 @@ export const EmployeesPage: React.FC = () => {
                 <SearchableSelect
                   ariaLabel="Urutan pengelompokan"
                   value={sortDir}
-                  onChange={(val) => setSortDir(val as 'asc' | 'desc')}
+                  onChange={(val) => {
+                    setColumnSort(null);
+                    setSortDir(val as 'asc' | 'desc');
+                  }}
                   options={[
                     { value: 'asc', label: 'Naik (A–Z)' },
                     { value: 'desc', label: 'Turun (Z–A)' },
@@ -1292,11 +1389,12 @@ export const EmployeesPage: React.FC = () => {
                           <SearchableSelect
                             ariaLabel="Kelompokkan berdasar"
                             value={groupBy}
-                            onChange={(val) =>
+                            onChange={(val) => {
+                              setColumnSort(null);
                               setGroupBy(
                                 val as '' | 'store' | 'position' | 'division'
-                              )
-                            }
+                              );
+                            }}
                             options={[
                               { value: '', label: '-' },
                               { value: 'store', label: 'Lokasi' },
@@ -1313,7 +1411,10 @@ export const EmployeesPage: React.FC = () => {
                           <SearchableSelect
                             ariaLabel="Urutan"
                             value={sortDir}
-                            onChange={(val) => setSortDir(val as 'asc' | 'desc')}
+                            onChange={(val) => {
+                              setColumnSort(null);
+                              setSortDir(val as 'asc' | 'desc');
+                            }}
                             options={[
                               { value: 'asc', label: 'Naik (A–Z)' },
                               { value: 'desc', label: 'Turun (Z–A)' },
@@ -1325,6 +1426,7 @@ export const EmployeesPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              setColumnSort(null);
                               setGroupBy('');
                               setSortDir('asc');
                             }}
@@ -1351,13 +1453,56 @@ export const EmployeesPage: React.FC = () => {
             <table className="w-full min-w-[760px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[95px] px-4 py-3 font-semibold whitespace-nowrap">
-                    NIP
-                  </th>
-                  <th className="min-w-[170px] px-4 py-3 font-semibold">Nama</th>
-                  <th className="min-w-[175px] px-4 py-3 font-semibold">Posisi</th>
-                  <th className="min-w-[155px] px-4 py-3 font-semibold">Lokasi Penempatan</th>
-                  <th className="min-w-[110px] px-4 py-3 font-semibold">Area</th>
+                  {EMPLOYEE_HEADER_COLUMNS.map((col) => {
+                    const isSorted = columnSort?.key === col.key;
+                    const isAsc = isSorted && columnSort.dir === 'asc';
+                    const isDesc = isSorted && columnSort.dir === 'desc';
+
+                    return (
+                      <th key={col.key} className={col.thClassName}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setColumnSort((prev) =>
+                              prev?.key === col.key && prev.dir === 'asc'
+                                ? { key: col.key, dir: 'desc' }
+                                : { key: col.key, dir: 'asc' }
+                            )
+                          }
+                          title={
+                            isAsc
+                              ? `${col.label}: A–Z (klik untuk Z–A)`
+                              : isDesc
+                                ? `${col.label}: Z–A (klik untuk A–Z)`
+                                : `Urutkan ${col.label} (A–Z)`
+                          }
+                          aria-label={
+                            isAsc
+                              ? `${col.label}, urut A sampai Z. Klik untuk ubah ke Z sampai A`
+                              : isDesc
+                                ? `${col.label}, urut Z sampai A. Klik untuk ubah ke A sampai Z`
+                                : `Urutkan kolom ${col.label} dari A sampai Z`
+                          }
+                          className={`group inline-flex max-w-full items-center gap-1 rounded-md -mx-1.5 px-1.5 py-0.5 text-left transition-colors cursor-pointer ${
+                            isSorted
+                              ? 'text-[#ad540d] dark:text-orange-300 bg-[#fffbeb]/80 dark:bg-orange-950/40'
+                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 hover:text-slate-900 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          <span className="whitespace-nowrap">{col.label}</span>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                              isAsc
+                                ? 'rotate-180 text-[#ad540d] dark:text-orange-300'
+                                : isDesc
+                                  ? 'rotate-0 text-[#ad540d] dark:text-orange-300'
+                                  : 'rotate-0 text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300'
+                            }`}
+                          />
+                        </button>
+                      </th>
+                    );
+                  })}
                   <th className="min-w-[68px] px-3 py-3 text-center font-semibold whitespace-nowrap">
                     Aktif
                   </th>
