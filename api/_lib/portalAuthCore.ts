@@ -463,7 +463,7 @@ export function createSupabasePortalDeps(overrideSupabaseUrl?: string): PortalAu
     async findEmployeeByNip(nip) {
       const { data, error } = await supabaseAdmin
         .from('employees')
-        .select('nip, email, name, birth_date, is_active, auth_user_id')
+        .select('nip, full_name, email, birth_date, is_active, auth_user_id')
         .eq('nip', nip)
         .is('deleted_at', null)
         .limit(1);
@@ -475,21 +475,29 @@ export function createSupabasePortalDeps(overrideSupabaseUrl?: string): PortalAu
         if (code === '42703' || msg.includes('auth_user_id')) {
           const retry = await supabaseAdmin
             .from('employees')
-            .select('nip, email, name, birth_date, is_active')
+            .select('nip, full_name, email, birth_date, is_active')
             .eq('nip', nip)
             .is('deleted_at', null)
             .limit(1);
           if (retry.error) {
             return { employee: null, error: retry.error.message };
           }
-          const row = retry.data?.[0] as PortalEmployeeRecord | undefined;
-          return { employee: row ?? null };
+          const raw = retry.data?.[0] as (Omit<PortalEmployeeRecord, 'name'> & { full_name?: string | null }) | undefined;
+          return {
+            employee: raw
+              ? { ...raw, name: raw.full_name ?? null }
+              : null,
+          };
         }
         return { employee: null, error: error.message };
       }
 
-      const row = data?.[0] as PortalEmployeeRecord | undefined;
-      return { employee: row ?? null };
+      const raw = data?.[0] as (Omit<PortalEmployeeRecord, 'name'> & { full_name?: string | null }) | undefined;
+      return {
+        employee: raw
+          ? { ...raw, name: raw.full_name ?? null }
+          : null,
+      };
     },
 
     async ensureSupabaseSession(employee) {
