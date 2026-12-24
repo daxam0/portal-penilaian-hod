@@ -712,7 +712,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md">
-        <div className="grid grid-cols-4 h-16">
+        <div className="flex h-16 items-stretch w-full">
           {mobileBottomMenus.map((item) => {
             const Icon = item.icon;
             const isActive = activeMenu === item.id;
@@ -724,28 +724,28 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   e.preventDefault();
                   setActiveMenu(item.id);
                 }}
-                className={`flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium transition-colors ${
+                className={`flex flex-1 min-w-0 flex-col items-center justify-center min-h-[44px] px-1 text-[10px] font-medium transition-colors ${
                   isActive
                     ? 'text-[#ad540d] dark:text-orange-400 font-semibold'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Icon className="h-5 w-5 mb-1" />
-                <span className="truncate max-w-[72px]">{item.shortLabel}</span>
+                <Icon className="h-5 w-5 mb-1 shrink-0" />
+                <span className="truncate max-w-full">{item.shortLabel}</span>
               </a>
             );
           })}
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
-            className={`flex flex-col items-center justify-center min-h-[44px] text-[10px] font-medium ${
+            className={`flex flex-1 min-w-0 flex-col items-center justify-center min-h-[44px] px-1 text-[10px] font-medium cursor-pointer ${
               !mobileBottomMenus.some((m) => m.id === activeMenu)
                 ? 'text-[#ad540d] dark:text-orange-400 font-semibold'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            <Menu className="h-5 w-5 mb-1" />
-            <span>Menu</span>
+            <Menu className="h-5 w-5 mb-1 shrink-0" />
+            <span className="truncate max-w-full">Menu</span>
           </button>
         </div>
       </nav>
