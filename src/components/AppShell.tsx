@@ -672,7 +672,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         )}
 
         {/* Main Content Area */}
-        <div className="flex flex-1 flex-col min-w-0 pb-20 md:pb-0">
+        <div className="flex flex-1 flex-col min-w-0 pb-24 md:pb-0">
           <main className="flex-1 w-full p-4 sm:p-6 lg:p-8">
             {tableErrors.length > 0 && (
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-800 dark:text-red-200">
@@ -711,8 +711,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </div>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md">
-        <div className="flex h-16 items-stretch w-full">
+      <nav className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]">
+        <div className="flex h-[74px] items-center w-full px-1">
           {mobileBottomMenus.map((item) => {
             const Icon = item.icon;
             const isActive = activeMenu === item.id;
@@ -724,29 +724,63 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   e.preventDefault();
                   setActiveMenu(item.id);
                 }}
-                className={`flex flex-1 min-w-0 flex-col items-center justify-center min-h-[44px] px-1 text-[10px] font-medium transition-colors ${
-                  isActive
-                    ? 'text-[#ad540d] dark:text-orange-400 font-semibold'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
+                aria-current={isActive ? 'page' : undefined}
+                className="flex flex-1 min-w-0 flex-col items-center justify-center gap-1 py-1.5 min-h-[56px] transition-colors"
               >
-                <Icon className="h-5 w-5 mb-1 shrink-0" />
-                <span className="truncate max-w-full">{item.shortLabel}</span>
+                <span
+                  className={`flex h-9 w-14 items-center justify-center rounded-full transition-colors ${
+                    isActive
+                      ? 'bg-[#fef3c7] dark:bg-orange-950/75 text-[#d95f02] dark:text-orange-400 [&>svg]:stroke-[2.25]'
+                      : 'bg-transparent text-slate-400 dark:text-slate-500 [&>svg]:stroke-[1.75]'
+                  }`}
+                >
+                  <Icon className="h-[22px] w-[22px] shrink-0" />
+                </span>
+                <span
+                  className={`truncate max-w-full px-0.5 text-[11px] leading-tight transition-colors ${
+                    isActive
+                      ? 'text-[#d95f02] dark:text-orange-400 font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 font-medium'
+                  }`}
+                >
+                  {item.shortLabel}
+                </span>
               </a>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setMobileDrawerOpen(true)}
-            className={`flex flex-1 min-w-0 flex-col items-center justify-center min-h-[44px] px-1 text-[10px] font-medium cursor-pointer ${
-              !mobileBottomMenus.some((m) => m.id === activeMenu)
-                ? 'text-[#ad540d] dark:text-orange-400 font-semibold'
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            <Menu className="h-5 w-5 mb-1 shrink-0" />
-            <span className="truncate max-w-full">Menu</span>
-          </button>
+          {(() => {
+            const isMenuActive = !mobileBottomMenus.some((m) => m.id === activeMenu);
+            return (
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-expanded={mobileDrawerOpen}
+                className="flex flex-1 min-w-0 flex-col items-center justify-center gap-1 py-1.5 min-h-[56px] cursor-pointer transition-colors"
+              >
+                <span
+                  className={`flex h-9 w-14 items-center justify-center rounded-full transition-colors ${
+                    isMenuActive
+                      ? 'bg-[#fef3c7] dark:bg-orange-950/75 text-[#d95f02] dark:text-orange-400'
+                      : 'bg-transparent text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  <Menu
+                    className="h-[22px] w-[22px] shrink-0"
+                    strokeWidth={isMenuActive ? 2.25 : 1.75}
+                  />
+                </span>
+                <span
+                  className={`truncate max-w-full px-0.5 text-[11px] leading-tight transition-colors ${
+                    isMenuActive
+                      ? 'text-[#d95f02] dark:text-orange-400 font-semibold'
+                      : 'text-slate-500 dark:text-slate-400 font-medium'
+                  }`}
+                >
+                  Menu
+                </span>
+              </button>
+            );
+          })()}
         </div>
       </nav>
 
