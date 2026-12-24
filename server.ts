@@ -13,6 +13,12 @@ import {
   handleSyncAllEmployees,
   handleSyncEmployee,
 } from './api/_lib/authCore.js';
+import {
+  applyFrameHeaders,
+  handlePortalAuth,
+  handlePortalLogout,
+  handlePortalSession,
+} from './api/_lib/portalAuthCore.js';
 
 dotenv.config();
 
@@ -74,6 +80,26 @@ function resolveServerSupabaseUrl(): string {
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+
+  // Send CSP frame-ancestors from PORTAL_ORIGIN in production/Vercel and never emit X-Frame-Options.
+  // In local/dev preview (NODE_ENV !== 'production' && !VERCEL), skip frame-ancestors on HTML pages
+  // so the embedded preview iframe is not blocked by a production PORTAL_ORIGIN secret.
+  app.use((_req, res, next) => {
+    res.removeHeader('X-Frame-Options');
+    if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+      applyFrameHeaders(res);
+    }
+    next();
+  });
+
+  // Portal SSO entry point (application/x-www-form-urlencoded, CSRF-exempt, POST only).
+  app.all(
+    ['/auth/portal', '/api/auth/portal'],
+    express.urlencoded({ extended: false, limit: '64kb' }),
+    async (req, res) => {
+      await handlePortalAuth(req, res, undefined, resolveServerSupabaseUrl());
+    }
+  );
 
   // Same-origin Supabase proxy fallback when client browsers cannot reach *.supabase.co directly
   app.use(
@@ -184,6 +210,16 @@ async function startServer() {
   // Self-service marker called after employee updates their own password via supabase.auth.updateUser
   app.post('/api/auth/mark-password-changed', async (req, res) => {
     await handleMarkPasswordChanged(req, res, resolveServerSupabaseUrl());
+  });
+
+  // Portal SSO session hydration & 2-hour sliding idle heartbeat
+  app.all('/api/auth/portal-session', async (req, res) => {
+    await handlePortalSession(req, res, undefined, resolveServerSupabaseUrl());
+  });
+
+  // Portal SSO logout
+  app.all('/api/auth/portal-logout', async (req, res) => {
+    await handlePortalLogout(req, res, undefined, resolveServerSupabaseUrl());
   });
 
   if (process.env.NODE_ENV === 'production') {

@@ -6,7 +6,11 @@
   },
   "rewrites": [
     {
-      "source": "/((?!api/).*)",
+      "source": "/auth/portal",
+      "destination": "/api/auth/portal"
+    },
+    {
+      "source": "/((?!api/|auth/portal(?:/|$)).*)",
       "destination": "/index.html"
     }
   ]

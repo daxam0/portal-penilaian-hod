@@ -838,4 +838,37 @@ BEGIN
     EXECUTE 'CREATE POLICY "Anon read employee email for NIP login" ON public.employees FOR SELECT TO anon USING (true);';
   END IF;
 END $$;
+
+-- 4. Tabel SSO Login dari Portal (jti sekali pakai & sesi Portal 2 jam idle)
+-- PENTING: Sengaja TIDAK dimasukkan ke loop policy authenticated di atas.
+-- RLS diaktifkan tanpa policy anon/authenticated sehingga hanya Service Role (server-side) yang bisa mengakses.
+CREATE TABLE IF NOT EXISTS public.portal_used_jtis (
+  jti TEXT PRIMARY KEY,
+  sub TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_used_jtis_expires_at
+  ON public.portal_used_jtis (expires_at);
+
+ALTER TABLE public.portal_used_jtis ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.portal_sessions (
+  session_hash TEXT PRIMARY KEY,
+  employee_nip TEXT NOT NULL,
+  supabase_access_token TEXT,
+  supabase_refresh_token TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portal_sessions_expires_at
+  ON public.portal_sessions (expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_portal_sessions_employee_nip
+  ON public.portal_sessions (employee_nip);
+
+ALTER TABLE public.portal_sessions ENABLE ROW LEVEL SECURITY;
 `;

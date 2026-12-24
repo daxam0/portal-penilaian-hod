@@ -171,6 +171,30 @@ function clearSavedNavigation(): void {
   }
 }
 
+const PORTAL_SESSION_MARKER_KEY = 'portal_penilaian_via_portal';
+const PORTAL_IDLE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+const PORTAL_HEARTBEAT_THROTTLE_MS = 5 * 60 * 1000;
+
+function readPortalSessionMarker(): boolean {
+  try {
+    return localStorage.getItem(PORTAL_SESSION_MARKER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePortalSessionMarker(active: boolean) {
+  try {
+    if (active) {
+      localStorage.setItem(PORTAL_SESSION_MARKER_KEY, '1');
+    } else {
+      localStorage.removeItem(PORTAL_SESSION_MARKER_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { showToast } = useToast();
   const rawPathname = window.location.pathname;
@@ -198,6 +222,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [missingTables, setMissingTables] = useState<string[]>([]);
   const [tableErrors, setTableErrors] = useState<string[]>([]);
   const intendedPathRef = useRef<string>(initialTargetPath);
+  const isPortalSessionRef = useRef<boolean>(false);
+  const lastActivityTsRef = useRef<number>(Date.now());
+  const lastHeartbeatTsRef = useRef<number>(0);
 
   const connectionMode: 'supabase' | 'unconfigured' =
     isSupabaseConfigured && supabase ? 'supabase' : 'unconfigured';
@@ -417,9 +444,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let loadedDb = structuredClone(EMPTY_DATABASE_STATE);
 
       if (isSupabaseConfigured && supabase) {
+        // Hydrate Portal SSO session first so it completely replaces any previous browser session
+        let portalHandled = false;
+        try {
+          const portalRes = await fetch('/api/auth/portal-session', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          if (portalRes.ok) {
+            const portalData = (await portalRes.json()) as {
+              active?: boolean;
+              session?: { access_token?: string; refresh_token?: string } | null;
+            };
+            if (
+              portalData.active &&
+              portalData.session?.access_token &&
+              portalData.session?.refresh_token
+            ) {
+              const { error: setErr } = await supabase.auth.setSession({
+                access_token: portalData.session.access_token,
+                refresh_token: portalData.session.refresh_token,
+              });
+              if (!setErr) {
+                isPortalSessionRef.current = true;
+                writePortalSessionMarker(true);
+                lastActivityTsRef.current = Date.now();
+                lastHeartbeatTsRef.current = Date.now();
+                portalHandled = true;
+              }
+            } else if (portalData.active === false && readPortalSessionMarker()) {
+              // Previous Portal session expired (2h idle) or ended server-side
+              await supabase.auth.signOut().catch(() => {});
+              isPortalSessionRef.current = false;
+              writePortalSessionMarker(false);
+            }
+          }
+        } catch {
+          // Ignore network errors probing Portal session endpoint
+        }
+        if (!active) return;
+
         // Restore/refresh active Supabase Auth session first so table queries carry a fresh JWT
         const { data: sessionData } = await supabase.auth.getSession();
         if (!active) return;
+        if (!portalHandled && !sessionData.session && readPortalSessionMarker()) {
+          isPortalSessionRef.current = false;
+          writePortalSessionMarker(false);
+        }
 
         const res = await fetchDatabaseFromSupabase();
         if (!active) return;
@@ -470,6 +542,110 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       active = false;
     };
   }, []);
+
+  // Synchronize 2-hour sliding idle timeout for Portal SSO sessions
+  useEffect(() => {
+    if (!currentUser || !isPortalSessionRef.current) return;
+
+    let cancelled = false;
+
+    const expirePortalSession = async () => {
+      if (cancelled) return;
+      isPortalSessionRef.current = false;
+      writePortalSessionMarker(false);
+      await fetch('/api/auth/portal-logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
+      if (isSupabaseConfigured && supabase) {
+        await supabase.auth.signOut().catch(() => {});
+      }
+      if (cancelled) return;
+      clearSavedNavigation();
+      intendedPathRef.current = '/dashboard';
+      setPendingNavTarget(null);
+      setCurrentUser(null);
+      setActiveMenuState('dashboard');
+      window.history.replaceState({}, '', '/login');
+      showToast(
+        'Sesi Portal Berakhir',
+        'Sesi tidak aktif selama 2 jam. Buka ulang dari menu Penilaian di Portal.',
+        'info'
+      );
+    };
+
+    const sendHeartbeat = async (force = false) => {
+      if (cancelled || !isPortalSessionRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastHeartbeatTsRef.current < PORTAL_HEARTBEAT_THROTTLE_MS) {
+        return;
+      }
+      lastHeartbeatTsRef.current = now;
+      try {
+        let payload: Record<string, string> | undefined;
+        if (isSupabaseConfigured && supabase) {
+          const { data } = await supabase.auth.getSession();
+          if (data.session?.access_token && data.session?.refresh_token) {
+            payload = {
+              access_token: data.session.access_token,
+              refresh_token: data.session.refresh_token,
+            };
+          }
+        }
+        const res = await fetch('/api/auth/portal-session', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload || {}),
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as { active?: boolean };
+        if (json.active === false) {
+          await expirePortalSession();
+        }
+      } catch {
+        // Ignore transient network errors during heartbeat
+      }
+    };
+
+    const onActivity = () => {
+      lastActivityTsRef.current = Date.now();
+      void sendHeartbeat(false);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        const idleMs = Date.now() - lastActivityTsRef.current;
+        if (idleMs >= PORTAL_IDLE_TIMEOUT_MS) {
+          void expirePortalSession();
+        } else {
+          lastActivityTsRef.current = Date.now();
+          void sendHeartbeat(false);
+        }
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (Date.now() - lastActivityTsRef.current >= PORTAL_IDLE_TIMEOUT_MS) {
+        void expirePortalSession();
+      }
+    }, 60_000);
+
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity, { passive: true });
+    window.addEventListener('scroll', onActivity, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('scroll', onActivity);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [currentUser, showToast]);
 
   const mutateDb = useCallback(
     (
@@ -624,6 +800,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...employeeMatch,
             role: normalizeRole(employeeMatch.role),
           };
+          isPortalSessionRef.current = false;
+          writePortalSessionMarker(false);
           setCurrentUser(normalizedUser);
           redirectToIntended(
             normalizedUser.role,
@@ -637,6 +815,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // 4. Cek apakah akun Master non-karyawan via metadata Supabase Auth
         const masterProfile = resolveNonEmployeeSupabaseUser(authData.user);
         if (masterProfile) {
+          isPortalSessionRef.current = false;
+          writePortalSessionMarker(false);
           setCurrentUser(masterProfile);
           redirectToIntended(
             masterProfile.role,
@@ -670,6 +850,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const logout = useCallback(async () => {
+    if (isPortalSessionRef.current || readPortalSessionMarker()) {
+      await fetch('/api/auth/portal-logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
+    }
+    isPortalSessionRef.current = false;
+    writePortalSessionMarker(false);
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut().catch(() => {});
     }

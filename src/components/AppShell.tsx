@@ -334,7 +334,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
       {/* Unified Full-Width Top Bar (Straight continuous bottom border, no sidebar line cutting through) */}
-      <header className="no-print sticky top-0 z-40 flex h-16 w-full items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pr-4 sm:pr-6">
+      <header className="no-print sticky top-0 z-40 flex h-16 w-full items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pr-3 sm:pr-6">
         {/* Left: Hamburger aligned with 72px rail + Logo & Portal Penilaian */}
         <div className="flex items-center min-w-0">
           <div className="hidden md:flex w-[72px] items-center justify-center shrink-0">
@@ -354,21 +354,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               e.preventDefault();
               setActiveMenu('dashboard');
             }}
-            className="flex items-center gap-2.5 pl-4 md:pl-1 min-w-0"
+            className="flex items-center gap-2 pl-3 sm:pl-4 md:pl-1 min-w-0"
           >
             <img
               src="/logo.png"
               alt="Portal Penilaian"
               className="h-8 w-8 object-contain shrink-0"
             />
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            <span className="truncate text-[15px] sm:text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
               Portal Penilaian
             </span>
           </a>
         </div>
 
         {/* Right: Global Search + Notification Bell + Account Avatar Dropdown */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-3 shrink-0">
           <PWAInstallButton />
 
           <TopBarSearch />
@@ -513,7 +513,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
 
             {accountMenuOpen && (
-              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 overflow-hidden z-50">
+              <div className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 overflow-hidden z-50">
                 {/* User Name Header */}
                 <div className="flex items-center gap-2.5 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
                   <UserCircle2 className="h-5 w-5 shrink-0 text-slate-400 dark:text-slate-500" />
