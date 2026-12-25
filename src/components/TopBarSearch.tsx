@@ -741,7 +741,7 @@ export const TopBarSearch: React.FC = () => {
           <div
             role="listbox"
             aria-label="Hasil pencarian global"
-            className="absolute right-0 mt-2 w-80 sm:w-96 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 z-50"
+            className="absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl dark:shadow-black/50 z-50"
           >
             {renderResultsList()}
           </div>

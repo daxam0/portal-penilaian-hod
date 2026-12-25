@@ -25,7 +25,6 @@ import {
   RotateCcw,
   Share2,
   ShieldAlert,
-  User as UserIcon,
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -782,7 +781,13 @@ export const DashboardPage: React.FC = () => {
   const currentUserStore = db.stores.find((s) => s.id === currentUser.store_id);
   const currentUserStoreLabel = currentUserStore
     ? formatStoreLabel(currentUserStore)
-    : currentUser.store_id;
+    : currentUser.store_id || '';
+  const hasCurrentUserStore = Boolean(currentUserStoreLabel.trim());
+  const currentUserNickname = currentUser.nickname?.trim() || '';
+  const showDistinctNickname = Boolean(
+    currentUserNickname &&
+      currentUserNickname.toLowerCase() !== currentUser.name.trim().toLowerCase()
+  );
   const isUserRole = currentUser.role === 'User';
   const hasTopFilterActive = hasActiveRelationalFilter(dashFilter);
 
@@ -863,37 +868,58 @@ export const DashboardPage: React.FC = () => {
         />
 
         {/* Account Identity Banner (ALL Roles) */}
-        <Card className="px-5 py-4 border-l-4 border-l-orange-600">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800/70">
-                <UserIcon className="h-5 w-5" />
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-snug">
+                <span className="break-words">{currentUser.name}</span>
+                <span className="text-xs sm:text-[0.93em] font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                  ({currentUser.nip})
+                </span>
+                {hasCurrentUserStore && (
+                  <>
+                    <span
+                      className="hidden sm:inline font-normal text-slate-300 dark:text-slate-600"
+                      aria-hidden="true"
+                    >
+                      -
+                    </span>
+                    <span className="hidden sm:inline font-semibold text-slate-800 dark:text-slate-200 break-words">
+                      {currentUserStoreLabel}
+                    </span>
+                  </>
+                )}
               </div>
-              <div className="min-w-0">
-                <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight break-words">
-                  {currentUser.name}{' '}
-                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
-                    ({currentUser.nip})
-                  </span>{' '}
-                  - {currentUserStoreLabel}
+              {hasCurrentUserStore && (
+                <p className="mt-0.5 sm:hidden text-xs font-medium text-slate-600 dark:text-slate-300 leading-snug break-words">
+                  {currentUserStoreLabel}
                 </p>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Nama Panggilan:{' '}
-                  <strong className="font-semibold text-slate-800 dark:text-slate-200">
-                    {currentUser.nickname?.trim() || currentUser.name}
-                  </strong>
-                  <span className="mx-2 text-slate-300 dark:text-slate-600" aria-hidden="true">
-                    ·
-                  </span>
+              )}
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 sm:gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                {showDistinctNickname && (
+                  <>
+                    <span className="break-words">
+                      Nama Panggilan:{' '}
+                      <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                        {currentUserNickname}
+                      </strong>
+                    </span>
+                    <span
+                      className="hidden sm:inline text-slate-300 dark:text-slate-600"
+                      aria-hidden="true"
+                    >
+                      ·
+                    </span>
+                  </>
+                )}
+                <span className="whitespace-nowrap">
                   Akses:{' '}
                   <strong className="font-semibold text-orange-700 dark:text-orange-400">
                     {currentUser.role}
                   </strong>
-                </p>
+                </span>
               </div>
             </div>
-          </div>
-        </Card>
+        </div>
 
         {/* Role User: Langsung Tampilkan Rekap Rapor Nilai Pribadi */}
         {isUserRole ? (

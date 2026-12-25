@@ -770,7 +770,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const msg = authErr?.message || '';
           const friendlyError =
             msg.toLowerCase().includes('invalid login credentials') || !msg
-              ? 'NIP/Email atau Password salah di Supabase Authentication.'
+              ? 'NIP/Email atau Password salah, atau akun tidak ditemukan.'
               : msg;
           return { ok: false, error: friendlyError };
         }

@@ -3,7 +3,7 @@
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --color-orange-50: #fffbeb;
   --color-orange-100: #fef3c7;
   --color-orange-200: #fde5a0;
@@ -34,6 +34,13 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+code,
+pre,
+code.font-mono,
+pre.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 /* Hide scrollbars visually on small/mobile screens while keeping scroll functional */

@@ -102,20 +102,29 @@ export const Modal: React.FC<{
   title: string;
   subtitle?: string;
   maxWidthClass?: string;
+  maxHeightClass?: string;
   children: React.ReactNode;
-}> = ({ open, onClose, title, subtitle, maxWidthClass = 'max-w-2xl', children }) => {
+}> = ({
+  open,
+  onClose,
+  title,
+  subtitle,
+  maxWidthClass = 'max-w-2xl',
+  maxHeightClass = 'max-h-[78dvh] sm:max-h-[88vh]',
+  children,
+}) => {
   if (!open) return null;
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4 overflow-y-auto"
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4 sm:p-5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl`}
+        className={`w-full ${maxWidthClass} ${maxHeightClass} flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 px-6 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-3 sm:gap-4 border-b border-slate-200 dark:border-slate-800 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{title}</h2>
             {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>}
@@ -123,13 +132,13 @@ export const Modal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            className="shrink-0 rounded-lg p-1.5 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
             aria-label="Tutup modal"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">{children}</div>
       </div>
     </div>
   );
@@ -154,12 +163,12 @@ export const ConfirmDeleteModal: React.FC<{
 
   return (
     <div
-      className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-4 overflow-y-auto"
+      className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 dark:bg-black/70 p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-md rounded-xl border border-orange-200 dark:border-orange-900/70 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-start gap-3.5 border-b border-orange-100 dark:border-orange-900/60 bg-orange-50/70 dark:bg-orange-950/40 px-6 py-4">
+      <div className="w-full max-w-md max-h-[calc(100dvh-1.5rem)] rounded-xl border border-orange-200 dark:border-orange-900/70 bg-white dark:bg-slate-900 shadow-2xl overflow-y-auto">
+        <div className="flex items-start gap-3 sm:gap-3.5 border-b border-orange-100 dark:border-orange-900/60 bg-orange-50/70 dark:bg-orange-950/40 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-orange-200 dark:border-orange-800/70 bg-white dark:bg-slate-900 text-orange-600 dark:text-orange-400">
             <AlertTriangle className="h-5 w-5" />
           </div>
@@ -172,14 +181,14 @@ export const ConfirmDeleteModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 dark:text-slate-500 hover:bg-white dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            className="shrink-0 rounded-lg p-1 text-slate-400 dark:text-slate-500 hover:bg-white dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
             aria-label="Tutup konfirmasi hapus"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="px-6 py-5 space-y-3">
+        <div className="px-4 py-4 sm:px-6 sm:py-5 space-y-3">
           {itemName && (
             <div className="rounded-lg border border-orange-200 dark:border-orange-900/60 bg-orange-50/40 dark:bg-orange-950/30 px-3.5 py-2.5">
               <p className="text-[11px] font-medium text-orange-700 dark:text-orange-300">Item yang akan dihapus:</p>
@@ -189,7 +198,7 @@ export const ConfirmDeleteModal: React.FC<{
           <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">{description}</p>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/50 px-6 py-3.5">
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/50 px-4 py-3 sm:px-6 sm:py-3.5">
           <button
             type="button"
             onClick={onClose}
@@ -235,12 +244,12 @@ export const ConfirmPermanentDeleteModal: React.FC<{
 
   return (
     <div
-      className="no-print fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 overflow-y-auto"
+      className="no-print fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-md rounded-xl border border-red-300 dark:border-red-900/70 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-start gap-3.5 border-b border-red-100 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-6 py-4">
+      <div className="w-full max-w-md max-h-[calc(100dvh-1.5rem)] rounded-xl border border-red-300 dark:border-red-900/70 bg-white dark:bg-slate-900 shadow-2xl overflow-y-auto">
+        <div className="flex items-start gap-3 sm:gap-3.5 border-b border-red-100 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-4 py-3.5 sm:px-6 sm:py-4">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-200 dark:border-red-800/70 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400">
             <AlertTriangle className="h-5 w-5" />
           </div>
@@ -255,14 +264,14 @@ export const ConfirmPermanentDeleteModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-red-400 hover:bg-white dark:hover:bg-slate-800 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
+            className="shrink-0 rounded-lg p-1 text-red-400 hover:bg-white dark:hover:bg-slate-800 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
             aria-label="Tutup konfirmasi hapus permanen"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="px-6 py-5 space-y-4">
+        <div className="px-4 py-4 sm:px-6 sm:py-5 space-y-4">
           {itemName && (
             <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/30 px-3.5 py-2.5 space-y-1">
               {moduleName && (
@@ -298,7 +307,7 @@ export const ConfirmPermanentDeleteModal: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-6 py-3.5">
+        <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-4 py-3 sm:px-6 sm:py-3.5">
           <button
             type="button"
             onClick={onClose}

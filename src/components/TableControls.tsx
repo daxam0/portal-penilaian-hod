@@ -142,12 +142,16 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [draftFilters, setDraftFilters] = useState<Record<string, string>>(appliedFilters);
   const [popoverCoords, setPopoverCoords] = useState<{
+    isMobile: boolean;
     top: number;
-    right: number;
+    left: number;
+    width: number;
     maxHeight: number;
   }>({
+    isMobile: false,
     top: 0,
-    right: 16,
+    left: 12,
+    width: 320,
     maxHeight: 380,
   });
 
@@ -187,21 +191,41 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
   const activeFilterCount = activeFilterEntries.length;
 
   const updatePopoverPosition = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+
+    if (vw < 640) {
+      const width = Math.min(340, vw - margin * 2);
+      const maxHeight = Math.max(260, Math.min(400, Math.round(vh * 0.56)));
+      setPopoverCoords({
+        isMobile: true,
+        top: 0,
+        left: Math.round((vw - width) / 2),
+        width,
+        maxHeight,
+      });
+      return;
+    }
+
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
-    const rightOffset = Math.max(12, window.innerWidth - rect.right);
-    const maxCap = Math.max(260, Math.min(Math.round(window.innerHeight * 0.52), 400));
+    const width = Math.min(320, vw - margin * 2);
+    const left = Math.max(margin, Math.min(rect.right - width, vw - width - margin));
+    const maxCap = Math.max(260, Math.min(Math.round(vh * 0.56), 420));
     const estHeight = Math.min(maxCap, 128 + filterFields.length * 64);
     const preferredTop = rect.bottom + 8;
-    const spaceBelow = window.innerHeight - preferredTop - 12;
+    const spaceBelow = vh - preferredTop - margin;
     const top =
       spaceBelow >= Math.min(estHeight, 260)
         ? preferredTop
-        : Math.max(12, Math.min(rect.top - estHeight - 8, window.innerHeight - estHeight - 12));
-    const maxHeight = Math.max(220, Math.min(maxCap, window.innerHeight - top - 12));
+        : Math.max(margin, Math.min(rect.top - estHeight - 8, vh - estHeight - margin));
+    const maxHeight = Math.max(220, Math.min(maxCap, vh - top - margin));
     setPopoverCoords({
+      isMobile: false,
       top,
-      right: rightOffset,
+      left,
+      width,
       maxHeight,
     });
   };
@@ -446,18 +470,38 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
       {hasFilters &&
         popoverOpen &&
         createPortal(
-          <div
-            ref={popoverRef}
-            style={{
-              position: 'fixed',
-              top: `${popoverCoords.top}px`,
-              right: `${popoverCoords.right}px`,
-              maxHeight: `${popoverCoords.maxHeight}px`,
-            }}
-            className="z-50 flex w-72 sm:w-80 max-w-[calc(100vw-24px)] flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xl"
-            role="dialog"
-            aria-label="Filter Tabel"
-          >
+          <>
+            {popoverCoords.isMobile && (
+              <div
+                aria-hidden="true"
+                onClick={() => setPopoverOpen(false)}
+                className="fixed inset-0 z-[59] bg-slate-900/35 dark:bg-black/55 backdrop-blur-[1px]"
+              />
+            )}
+            <div
+              ref={popoverRef}
+              style={
+                popoverCoords.isMobile
+                  ? {
+                      position: 'fixed',
+                      top: '50%',
+                      left: '50%',
+                      transform: 'translate(-50%, -50%)',
+                      width: `${popoverCoords.width}px`,
+                      maxHeight: `${popoverCoords.maxHeight}px`,
+                    }
+                  : {
+                      position: 'fixed',
+                      top: `${popoverCoords.top}px`,
+                      left: `${popoverCoords.left}px`,
+                      width: `${popoverCoords.width}px`,
+                      maxHeight: `${popoverCoords.maxHeight}px`,
+                    }
+              }
+              className="z-[60] flex max-w-[calc(100vw-24px)] flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xl"
+              role="dialog"
+              aria-label="Filter Tabel"
+            >
             <div className="flex shrink-0 items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Filter</span>
               <button
@@ -537,7 +581,8 @@ export const TableToolbar: React.FC<TableToolbarProps> = ({
                 Terapkan filter
               </button>
             </div>
-          </div>,
+            </div>
+          </>,
           document.body
         )}
     </div>

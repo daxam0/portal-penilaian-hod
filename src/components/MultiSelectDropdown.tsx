@@ -89,10 +89,11 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
       ? Math.max(12, rect.top - panelHeight - 6)
       : Math.min(window.innerHeight - panelHeight - 12, rect.bottom + 6);
 
+    const safeWidth = Math.min(rect.width, window.innerWidth - 24);
     setMenuCoords({
       top,
-      left: Math.max(12, Math.min(rect.left, window.innerWidth - rect.width - 12)),
-      width: rect.width,
+      left: Math.max(12, Math.min(rect.left, window.innerWidth - safeWidth - 12)),
+      width: safeWidth,
       maxHeight,
     });
   };

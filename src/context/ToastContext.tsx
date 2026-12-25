@@ -40,7 +40,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       {children}
       <div
         aria-live="polite"
-        className="no-print fixed top-4 right-4 z-[100] flex w-full max-w-sm flex-col gap-2 pointer-events-none px-4 sm:px-0 overflow-visible"
+        className="no-print fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[100] flex w-[calc(100%-2rem)] max-w-[310px] flex-col items-center gap-2 pointer-events-none sm:top-4 sm:left-auto sm:right-4 sm:translate-x-0 sm:w-full sm:max-w-sm sm:items-end overflow-visible"
       >
         <AnimatePresence initial={false}>
           {toasts.map((toast) => {
@@ -49,42 +49,46 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 ? 'border-red-200 dark:border-red-800/70'
                 : toast.type === 'warning'
                   ? 'border-amber-200 dark:border-amber-800/70'
-                  : 'border-orange-200 dark:border-orange-800/70';
+                  : toast.type === 'info'
+                    ? 'border-slate-200/90 dark:border-slate-700/80'
+                    : 'border-orange-200 dark:border-orange-800/70';
             const icon =
               toast.type === 'error' ? (
-                <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 shrink-0" />
+                <AlertCircle className="h-4 w-4 sm:h-5 sm:w-5 mt-0.5 text-red-600 dark:text-red-400 shrink-0" />
               ) : toast.type === 'warning' ? (
-                <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <AlertCircle className="h-4 w-4 sm:h-5 sm:w-5 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : toast.type === 'info' ? (
-                <Info className="h-5 w-5 text-slate-600 dark:text-slate-400 shrink-0" />
+                <Info className="h-4 w-4 sm:h-5 sm:w-5 mt-0.5 text-slate-600 dark:text-slate-400 shrink-0" />
               ) : (
-                <CheckCircle2 className="h-5 w-5 text-orange-600 dark:text-orange-400 shrink-0" />
+                <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5 mt-0.5 text-orange-600 dark:text-orange-400 shrink-0" />
               );
 
             return (
               <motion.div
                 key={toast.id}
                 layout
-                initial={{ opacity: 0, x: 40 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 360 }}
+                initial={{ opacity: 0, y: -12, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -10, scale: 0.96 }}
                 transition={{ duration: 0.2, ease: 'easeOut' }}
                 drag="x"
                 dragConstraints={{ left: 0, right: 0 }}
-                dragElastic={{ left: 0.05, right: 0.9 }}
-                whileDrag={{ scale: 0.99 }}
+                dragElastic={{ left: 0.6, right: 0.6 }}
+                whileDrag={{ scale: 0.98 }}
                 onDragEnd={(_event, info) => {
-                  if (info.offset.x > 75 || info.velocity.x > 300) {
+                  if (Math.abs(info.offset.x) > 65 || Math.abs(info.velocity.x) > 300) {
                     removeToast(toast.id);
                   }
                 }}
-                className={`pointer-events-auto flex items-start gap-3 rounded-xl border ${borderClass} bg-white dark:bg-slate-900 p-3.5 shadow-lg shadow-slate-900/5 dark:shadow-black/40 cursor-grab active:cursor-grabbing touch-pan-y select-none`}
+                className={`pointer-events-auto flex w-fit max-w-full sm:w-full items-start gap-2.5 sm:gap-3 rounded-xl border ${borderClass} bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-3 py-2.5 sm:p-3.5 shadow-lg shadow-slate-900/8 dark:shadow-black/40 cursor-grab active:cursor-grabbing touch-pan-y select-none`}
               >
                 {icon}
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{toast.title}</p>
+                  <p className="text-[13px] sm:text-sm font-semibold leading-snug text-slate-900 dark:text-slate-100">
+                    {toast.title}
+                  </p>
                   {toast.message && (
-                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    <p className="mt-0.5 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 leading-snug sm:leading-relaxed">
                       {toast.message}
                     </p>
                   )}
@@ -93,10 +97,10 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   type="button"
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => removeToast(toast.id)}
-                  className="rounded-lg p-1 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  className="-mr-0.5 rounded-lg p-0.5 sm:p-1 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer shrink-0"
                   aria-label="Tutup notifikasi"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 </button>
               </motion.div>
             );

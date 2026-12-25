@@ -53,7 +53,8 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [coords, setCoords] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     left: number;
     width: number;
     maxHeight: number;
@@ -101,22 +102,24 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
       const spaceBelow = window.innerHeight - rect.bottom - 12;
       const spaceAbove = rect.top - 12;
-      const preferredMax = showSearch ? 300 : 256;
+      const isMobile = window.innerWidth < 640;
+      const preferredMax = showSearch ? (isMobile ? 220 : 300) : isMobile ? 200 : 256;
 
       if (spaceBelow >= 170 || spaceBelow >= spaceAbove) {
         setCoords({
           top: rect.bottom + 6,
+          bottom: undefined,
           left,
           width,
-          maxHeight: Math.max(140, Math.min(preferredMax, spaceBelow)),
+          maxHeight: Math.max(120, Math.min(preferredMax, spaceBelow)),
         });
       } else {
-        const h = Math.max(140, Math.min(preferredMax, spaceAbove));
         setCoords({
-          top: Math.max(12, rect.top - h - 6),
+          top: undefined,
+          bottom: window.innerHeight - rect.top + 6,
           left,
           width,
-          maxHeight: h,
+          maxHeight: Math.max(120, Math.min(preferredMax, spaceAbove)),
         });
       }
     };
@@ -225,7 +228,8 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
             data-custom-select-portal="true"
             style={{
               position: 'fixed',
-              top: `${coords.top}px`,
+              ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),
+              ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
               left: `${coords.left}px`,
               width: `${coords.width}px`,
               maxHeight: `${coords.maxHeight}px`,
@@ -353,7 +357,8 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [coords, setCoords] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     left: number;
     width: number;
     maxHeight: number;
@@ -402,22 +407,24 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
 
       const spaceBelow = window.innerHeight - rect.bottom - 12;
       const spaceAbove = rect.top - 12;
-      const preferredMax = showSearch ? 320 : 268;
+      const isMobile = window.innerWidth < 640;
+      const preferredMax = showSearch ? (isMobile ? 236 : 320) : isMobile ? 210 : 268;
 
       if (spaceBelow >= 170 || spaceBelow >= spaceAbove) {
         setCoords({
           top: rect.bottom + 6,
+          bottom: undefined,
           left,
           width,
-          maxHeight: Math.max(150, Math.min(preferredMax, spaceBelow)),
+          maxHeight: Math.max(120, Math.min(preferredMax, spaceBelow)),
         });
       } else {
-        const h = Math.max(150, Math.min(preferredMax, spaceAbove));
         setCoords({
-          top: Math.max(12, rect.top - h - 6),
+          top: undefined,
+          bottom: window.innerHeight - rect.top + 6,
           left,
           width,
-          maxHeight: h,
+          maxHeight: Math.max(120, Math.min(preferredMax, spaceAbove)),
         });
       }
     };
@@ -536,7 +543,8 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
             data-custom-select-portal="true"
             style={{
               position: 'fixed',
-              top: `${coords.top}px`,
+              ...(coords.top !== undefined ? { top: `${coords.top}px` } : {}),
+              ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
               left: `${coords.left}px`,
               width: `${coords.width}px`,
               maxHeight: `${coords.maxHeight}px`,

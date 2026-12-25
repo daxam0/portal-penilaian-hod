@@ -80,10 +80,12 @@ const SlimCompareSlotCard: React.FC<SlotFilterPopoverProps> = ({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [draftFilter, setDraftFilter] = useState<RelationalAssessmentFilter>(filter);
   const [popoverCoords, setPopoverCoords] = useState<{
+    isMobile: boolean;
     top: number;
-    right: number;
+    left: number;
+    width: number;
     maxHeight: number;
-  }>({ top: 0, right: 12, maxHeight: 420 });
+  }>({ isMobile: false, top: 0, left: 12, width: 320, maxHeight: 420 });
 
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -94,23 +96,45 @@ const SlimCompareSlotCard: React.FC<SlotFilterPopoverProps> = ({
   );
 
   const updatePopoverPosition = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+
+    if (vw < 640) {
+      const width = Math.min(340, vw - margin * 2);
+      const maxHeight = Math.max(260, Math.min(400, Math.round(vh * 0.56)));
+      setPopoverCoords({
+        isMobile: true,
+        top: 0,
+        left: Math.round((vw - width) / 2),
+        width,
+        maxHeight,
+      });
+      return;
+    }
+
     if (!filterBtnRef.current) return;
     const rect = filterBtnRef.current.getBoundingClientRect();
-    const spaceBelow = window.innerHeight - rect.bottom - 16;
+    const width = Math.min(360, vw - margin * 2);
+    const left = Math.max(margin, Math.min(rect.right - width, vw - width - margin));
+    const spaceBelow = vh - rect.bottom - 16;
     const spaceAbove = rect.top - 16;
-    const right = Math.max(12, window.innerWidth - rect.right);
 
     if (spaceBelow >= 260 || spaceBelow >= spaceAbove) {
       setPopoverCoords({
+        isMobile: false,
         top: rect.bottom + 8,
-        right,
+        left,
+        width,
         maxHeight: Math.max(220, Math.min(440, spaceBelow)),
       });
     } else {
       const height = Math.max(220, Math.min(440, spaceAbove));
       setPopoverCoords({
-        top: Math.max(12, rect.top - height - 8),
-        right,
+        isMobile: false,
+        top: Math.max(margin, rect.top - height - 8),
+        left,
+        width,
         maxHeight: height,
       });
     }
@@ -255,75 +279,96 @@ const SlimCompareSlotCard: React.FC<SlotFilterPopoverProps> = ({
 
       {popoverOpen &&
         createPortal(
-          <div
-            ref={popoverRef}
-            style={{
-              position: 'fixed',
-              top: `${popoverCoords.top}px`,
-              right: `${popoverCoords.right}px`,
-              maxHeight: `${popoverCoords.maxHeight}px`,
-            }}
-            className="z-[65] flex w-[300px] sm:w-[360px] max-w-[calc(100vw-24px)] flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xl"
-            role="dialog"
-            aria-label={`Filter Slot ${letter}`}
-          >
-            <div className="flex shrink-0 items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[10px] font-bold text-white"
-                  style={{ backgroundColor: color }}
-                >
-                  {letter}
-                </span>
-                <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Filter
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleReset}
-                className="shrink-0 text-xs font-semibold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
-              >
-                Atur ulang filter
-              </button>
-            </div>
-
-            <div className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
-              <RelationalFilterFields
-                filter={draftFilter}
-                options={draftOptions}
-                onPatch={(patch) =>
-                  setDraftFilter((prev) =>
-                    applyRelationalFilterChange(
-                      prev,
-                      patch,
-                      db,
-                      scopedStores,
-                      rows
-                    )
-                  )
-                }
-                layout="slot"
-              />
-            </div>
-
-            <div className="mt-3 flex shrink-0 items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
+          <>
+            {popoverCoords.isMobile && (
+              <div
+                aria-hidden="true"
                 onClick={() => setPopoverOpen(false)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-              >
-                Tutup
-              </button>
-              <button
-                type="button"
-                onClick={handleApply}
-                className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
-              >
-                Terapkan filter
-              </button>
+                className="fixed inset-0 z-[64] bg-slate-900/35 dark:bg-black/55 backdrop-blur-[1px]"
+              />
+            )}
+            <div
+              ref={popoverRef}
+              style={
+                popoverCoords.isMobile
+                  ? {
+                      position: 'fixed',
+                      top: '50%',
+                      left: '50%',
+                      transform: 'translate(-50%, -50%)',
+                      width: `${popoverCoords.width}px`,
+                      maxHeight: `${popoverCoords.maxHeight}px`,
+                    }
+                  : {
+                      position: 'fixed',
+                      top: `${popoverCoords.top}px`,
+                      left: `${popoverCoords.left}px`,
+                      width: `${popoverCoords.width}px`,
+                      maxHeight: `${popoverCoords.maxHeight}px`,
+                    }
+              }
+              className="z-[65] flex max-w-[calc(100vw-24px)] flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xl"
+              role="dialog"
+              aria-label={`Filter Slot ${letter}`}
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[10px] font-bold text-white"
+                    style={{ backgroundColor: color }}
+                  >
+                    {letter}
+                  </span>
+                  <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Filter
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="shrink-0 text-xs font-semibold text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
+                >
+                  Atur ulang filter
+                </button>
+              </div>
+
+              <div className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
+                <RelationalFilterFields
+                  filter={draftFilter}
+                  options={draftOptions}
+                  onPatch={(patch) =>
+                    setDraftFilter((prev) =>
+                      applyRelationalFilterChange(
+                        prev,
+                        patch,
+                        db,
+                        scopedStores,
+                        rows
+                      )
+                    )
+                  }
+                  layout="slot"
+                />
+              </div>
+
+              <div className="mt-3 flex shrink-0 items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setPopoverOpen(false)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApply}
+                  className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer transition-colors"
+                >
+                  Terapkan filter
+                </button>
+              </div>
             </div>
-          </div>,
+          </>,
           document.body
         )}
     </div>
@@ -554,6 +599,7 @@ export const ModeCompareModal: React.FC<ModeCompareModalProps> = ({
       title="Mode Compare Head-to-Head"
       subtitle="Klik ikon Filter pada tiap slot untuk memilih karyawan, lokasi, divisi, penilaian, atau periode."
       maxWidthClass="max-w-5xl"
+      maxHeightClass="max-h-[70dvh] sm:max-h-[84vh]"
     >
       <div className="space-y-4">
         {/* Compact Slim Slot Cards */}

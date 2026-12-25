@@ -200,9 +200,16 @@ export const EmployeesPage: React.FC = () => {
   const [groupBy, setGroupBy] = useState<'' | 'store' | 'position' | 'division'>('store');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [mobileGroupOpen, setMobileGroupOpen] = useState(false);
-  const [mobileGroupCoords, setMobileGroupCoords] = useState<{ top: number; left: number }>({
+  const [mobileGroupCoords, setMobileGroupCoords] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({
     top: 0,
     left: 12,
+    width: 256,
+    maxHeight: 340,
   });
   const mobileGroupBtnRef = useRef<HTMLButtonElement | null>(null);
   const mobileGroupPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -251,10 +258,22 @@ export const EmployeesPage: React.FC = () => {
     if (!mobileGroupOpen) return;
     const updatePos = () => {
       if (!mobileGroupBtnRef.current) return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const margin = 12;
+      const width = Math.min(280, vw - margin * 2);
       const rect = mobileGroupBtnRef.current.getBoundingClientRect();
+      const spaceBelow = vh - rect.bottom - margin;
+      const maxHeight = Math.max(200, Math.min(360, spaceBelow));
+      const top =
+        spaceBelow >= 200
+          ? rect.bottom + 8
+          : Math.max(margin, vh - Math.min(320, vh - margin * 2) - margin);
       setMobileGroupCoords({
-        top: rect.bottom + 8,
-        left: Math.max(12, Math.min(rect.left, window.innerWidth - 272)),
+        top,
+        left: Math.max(margin, Math.min(rect.left, vw - width - margin)),
+        width,
+        maxHeight,
       });
     };
     updatePos();
@@ -1392,8 +1411,10 @@ export const EmployeesPage: React.FC = () => {
                         position: 'fixed',
                         top: `${mobileGroupCoords.top}px`,
                         left: `${mobileGroupCoords.left}px`,
+                        width: `${mobileGroupCoords.width}px`,
+                        maxHeight: `${mobileGroupCoords.maxHeight}px`,
                       }}
-                      className="z-50 w-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xl"
+                      className="z-[60] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xl"
                       role="dialog"
                       aria-label="Kelompokkan & Urutkan"
                     >
