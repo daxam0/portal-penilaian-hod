@@ -15,10 +15,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Copy, Filter, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Copy, Filter, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { AppDatabaseState, Store } from '../types';
 import type { StandaloneScoreRow } from '../utils/scoringEngine';
-import { Modal } from './UIPrimitives';
 import {
   EMPTY_RELATIONAL_FILTER,
   RelationalFilterFields,
@@ -33,9 +32,16 @@ import {
   type RelationalAssessmentFilter,
 } from './DashboardFilterControls';
 
-interface CompareSlot {
+export interface CompareSlot {
   id: string;
   filter: RelationalAssessmentFilter;
+}
+
+export function createDefaultCompareSlots(): CompareSlot[] {
+  return [
+    { id: 'slot-1', filter: { ...EMPTY_RELATIONAL_FILTER } },
+    { id: 'slot-2', filter: { ...EMPTY_RELATIONAL_FILTER } },
+  ];
 }
 
 const SLOT_LETTERS = ['A', 'B', 'C', 'D', 'E'];
@@ -375,9 +381,10 @@ const SlimCompareSlotCard: React.FC<SlotFilterPopoverProps> = ({
   );
 };
 
-interface ModeCompareModalProps {
-  open: boolean;
-  onClose: () => void;
+interface ModeComparePanelProps {
+  onBack: () => void;
+  slots: CompareSlot[];
+  setSlots: React.Dispatch<React.SetStateAction<CompareSlot[]>>;
   db: AppDatabaseState;
   scopedStores: Store[];
   rows: StandaloneScoreRow[];
@@ -388,9 +395,10 @@ interface ModeCompareModalProps {
   chartSecondarySlate: string;
 }
 
-export const ModeCompareModal: React.FC<ModeCompareModalProps> = ({
-  open,
-  onClose,
+export const ModeComparePanel: React.FC<ModeComparePanelProps> = ({
+  onBack,
+  slots,
+  setSlots,
   db,
   scopedStores,
   rows,
@@ -405,10 +413,10 @@ export const ModeCompareModal: React.FC<ModeCompareModalProps> = ({
     [chartSecondarySlate]
   );
 
-  const [slots, setSlots] = useState<CompareSlot[]>(() => [
-    { id: 'slot-1', filter: { ...EMPTY_RELATIONAL_FILTER } },
-    { id: 'slot-2', filter: { ...EMPTY_RELATIONAL_FILTER } },
-  ]);
+  const hasAnyActiveFilter = useMemo(
+    () => slots.some((slot) => hasActiveRelationalFilter(slot.filter)),
+    [slots]
+  );
 
   const setSlotFilter = (slotId: string, nextFilter: RelationalAssessmentFilter) => {
     setSlots((prev) =>
@@ -422,6 +430,10 @@ export const ModeCompareModal: React.FC<ModeCompareModalProps> = ({
         slot.id === slotId ? { ...slot, filter: { ...EMPTY_RELATIONAL_FILTER } } : slot
       )
     );
+  };
+
+  const resetAllSlots = () => {
+    setSlots(createDefaultCompareSlots());
   };
 
   const addSlot = (copyFrom?: RelationalAssessmentFilter) => {
@@ -593,208 +605,238 @@ export const ModeCompareModal: React.FC<ModeCompareModalProps> = ({
   const hasAnyData = evaluatedSlots.some((ev) => ev.count > 0);
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Mode Compare Head-to-Head"
-      subtitle="Klik ikon Filter pada tiap slot untuk memilih karyawan, lokasi, divisi, penilaian, atau periode."
-      maxWidthClass="max-w-5xl"
-      maxHeightClass="max-h-[70dvh] sm:max-h-[84vh]"
-    >
-      <div className="space-y-4">
-        {/* Compact Slim Slot Cards */}
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {evaluatedSlots.map((ev) => (
-              <SlimCompareSlotCard
-                key={ev.slot.id}
-                slotIndex={ev.index}
-                letter={ev.letter}
-                color={ev.color}
-                filter={ev.slot.filter}
-                primaryLabel={ev.primaryLabel}
-                subtitleLabel={ev.subtitleLabel}
-                activeCount={ev.activeCount}
-                db={db}
-                scopedStores={scopedStores}
-                rows={rows}
-                canDuplicate={slots.length < 5}
-                canRemove={slots.length > 2}
-                onApply={(next) => setSlotFilter(ev.slot.id, next)}
-                onReset={() => resetSlot(ev.slot.id)}
-                onDuplicate={() => addSlot(ev.slot.filter)}
-                onRemove={() => removeSlot(ev.slot.id)}
-              />
-            ))}
-          </div>
-
-          {slots.length < 5 && (
-            <div className="flex justify-start">
-              <button
-                type="button"
-                onClick={() => addSlot()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-orange-300 dark:border-orange-800 bg-orange-50/60 dark:bg-orange-950/30 px-3 py-1.5 text-xs font-semibold text-[#ad540d] dark:text-orange-300 hover:bg-orange-100/70 dark:hover:bg-orange-950/50 cursor-pointer transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Tambah Slot ({slots.length}/5)
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Auto-Selected Chart */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+    <div className="no-print space-y-5 sm:space-y-6">
+      {/* Full-Page Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-2.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+            <span>Kembali ke Dashboard</span>
+          </button>
           <div>
-            <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-              {chartConfig.type === 'radar'
-                ? 'Visualisasi Radar Perbandingan'
-                : 'Visualisasi Batang Perbandingan'}
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {chartConfig.subtitle}
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-2xl text-balance">
+              Mode Compare Head-to-Head
+            </h1>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 max-w-3xl">
+              Klik ikon Filter pada tiap slot untuk memilih karyawan, lokasi, divisi, penilaian, atau periode.
             </p>
           </div>
+        </div>
 
-          {!hasAnyData ? (
-            <div className="flex h-60 items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
-              Belum ada data penilaian yang cocok dengan kombinasi filter pada slot pembanding.
-            </div>
-          ) : chartConfig.type === 'radar' ? (
-            <div className="h-80 w-full">
+        {hasAnyActiveFilter && (
+          <div className="flex shrink-0 items-center sm:pt-11">
+            <button
+              type="button"
+              onClick={resetAllSlots}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+              <span>Reset Semua Slot</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Full-Width Responsive Slot Cards */}
+      <div className="space-y-3">
+        <div
+          className={`grid grid-cols-1 gap-3 md:grid-cols-2 ${
+            slots.length >= 4 ? 'xl:grid-cols-3' : ''
+          }`}
+        >
+          {evaluatedSlots.map((ev) => (
+            <SlimCompareSlotCard
+              key={ev.slot.id}
+              slotIndex={ev.index}
+              letter={ev.letter}
+              color={ev.color}
+              filter={ev.slot.filter}
+              primaryLabel={ev.primaryLabel}
+              subtitleLabel={ev.subtitleLabel}
+              activeCount={ev.activeCount}
+              db={db}
+              scopedStores={scopedStores}
+              rows={rows}
+              canDuplicate={slots.length < 5}
+              canRemove={slots.length > 2}
+              onApply={(next) => setSlotFilter(ev.slot.id, next)}
+              onReset={() => resetSlot(ev.slot.id)}
+              onDuplicate={() => addSlot(ev.slot.filter)}
+              onRemove={() => removeSlot(ev.slot.id)}
+            />
+          ))}
+        </div>
+
+        {slots.length < 5 && (
+          <div className="flex justify-start">
+            <button
+              type="button"
+              onClick={() => addSlot()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-orange-300 dark:border-orange-800 bg-orange-50/60 dark:bg-orange-950/30 px-3.5 text-xs font-semibold text-[#ad540d] dark:text-orange-300 hover:bg-orange-100/70 dark:hover:bg-orange-950/50 cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Tambah Slot ({slots.length}/5)
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Spacious Auto-Selected Chart */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3">
+        <div>
+          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            {chartConfig.type === 'radar'
+              ? 'Visualisasi Radar Perbandingan'
+              : 'Visualisasi Batang Perbandingan'}
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            {chartConfig.subtitle}
+          </p>
+        </div>
+
+        {!hasAnyData ? (
+          <div className="flex h-64 sm:h-80 items-center justify-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            Belum ada data penilaian yang cocok dengan kombinasi filter pada slot pembanding.
+          </div>
+        ) : chartConfig.type === 'radar' ? (
+          <div className="h-72 sm:h-96 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <RadarChart data={chartConfig.data}>
+                <PolarGrid stroke={chartGridStroke} />
+                <PolarAngleAxis
+                  dataKey="kategori"
+                  tick={{ fontSize: 11, fill: chartTickFill }}
+                />
+                <PolarRadiusAxis
+                  angle={30}
+                  domain={[0, 100]}
+                  tick={{ fontSize: 10, fill: chartTickFill }}
+                />
+                {evaluatedSlots.map((ev) => (
+                  <Radar
+                    key={ev.slot.id}
+                    name={ev.displayKey}
+                    dataKey={ev.displayKey}
+                    stroke={ev.color}
+                    fill={ev.color}
+                    fillOpacity={0.18}
+                  />
+                ))}
+                <Legend wrapperStyle={{ fontSize: '12px', color: chartTickFill }} />
+                <Tooltip
+                  contentStyle={chartTooltipStyle}
+                  itemStyle={isDark ? { color: '#E2E8F0' } : undefined}
+                />
+              </RadarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="w-full overflow-x-auto">
+            <div
+              className="h-72 sm:h-[360px]"
+              style={{ minWidth: Math.max(460, evaluatedSlots.length * 140) }}
+            >
               <ResponsiveContainer width="100%" height="100%">
-                <RadarChart data={chartConfig.data}>
-                  <PolarGrid stroke={chartGridStroke} />
-                  <PolarAngleAxis
-                    dataKey="kategori"
+                <BarChart data={chartConfig.data}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartGridStroke} />
+                  <XAxis
+                    dataKey="slotLabel"
                     tick={{ fontSize: 11, fill: chartTickFill }}
+                    stroke={chartGridStroke}
                   />
-                  <PolarRadiusAxis
-                    angle={30}
+                  <YAxis
                     domain={[0, 100]}
-                    tick={{ fontSize: 10, fill: chartTickFill }}
+                    tick={{ fontSize: 11, fill: chartTickFill }}
+                    stroke={chartGridStroke}
                   />
-                  {evaluatedSlots.map((ev) => (
-                    <Radar
-                      key={ev.slot.id}
-                      name={ev.displayKey}
-                      dataKey={ev.displayKey}
-                      stroke={ev.color}
-                      fill={ev.color}
-                      fillOpacity={0.18}
-                    />
-                  ))}
-                  <Legend wrapperStyle={{ fontSize: '12px', color: chartTickFill }} />
                   <Tooltip
                     contentStyle={chartTooltipStyle}
                     itemStyle={isDark ? { color: '#E2E8F0' } : undefined}
                   />
-                </RadarChart>
+                  <Legend wrapperStyle={{ fontSize: '12px', color: chartTickFill }} />
+                  <Bar
+                    dataKey="rataSkor"
+                    name="Rata-rata Skor"
+                    fill="#F09E0F"
+                    radius={[4, 4, 0, 0]}
+                  />
+                  <Bar
+                    dataKey="kelulusanPct"
+                    name="% Kelulusan"
+                    fill={chartSecondarySlate}
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
               </ResponsiveContainer>
             </div>
-          ) : (
-            <div className="w-full overflow-x-auto">
-              <div
-                className="h-72"
-                style={{ minWidth: Math.max(480, evaluatedSlots.length * 140) }}
-              >
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartConfig.data}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={chartGridStroke} />
-                    <XAxis
-                      dataKey="slotLabel"
-                      tick={{ fontSize: 11, fill: chartTickFill }}
-                      stroke={chartGridStroke}
-                    />
-                    <YAxis
-                      domain={[0, 100]}
-                      tick={{ fontSize: 11, fill: chartTickFill }}
-                      stroke={chartGridStroke}
-                    />
-                    <Tooltip
-                      contentStyle={chartTooltipStyle}
-                      itemStyle={isDark ? { color: '#E2E8F0' } : undefined}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '12px', color: chartTickFill }} />
-                    <Bar
-                      dataKey="rataSkor"
-                      name="Rata-rata Skor"
-                      fill="#F09E0F"
-                      radius={[4, 4, 0, 0]}
-                    />
-                    <Bar
-                      dataKey="kelulusanPct"
-                      name="% Kelulusan"
-                      fill={chartSecondarySlate}
-                      radius={[4, 4, 0, 0]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Summary Metric Cards per Slot */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {evaluatedSlots.map((ev) => (
-            <div
-              key={`summary-${ev.slot.id}`}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 space-y-2"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10.5px] font-bold text-white"
-                  style={{ backgroundColor: ev.color }}
-                >
-                  {ev.letter}
-                </span>
-                <p
-                  className={`truncate text-xs font-semibold ${
-                    ev.activeCount === 0
-                      ? 'text-slate-400 dark:text-slate-500'
-                      : 'text-slate-900 dark:text-slate-100'
-                  }`}
-                  title={ev.primaryLabel}
-                >
-                  {ev.primaryLabel}
-                </p>
-              </div>
-              {ev.count === 0 ? (
-                <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                  Belum ada data penilaian pada filter ini.
-                </p>
-              ) : (
-                <div className="grid grid-cols-3 gap-2 pt-0.5 tabular-nums">
-                  <div>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      Rata-rata
-                    </p>
-                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {ev.avgScore}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      Lulus
-                    </p>
-                    <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
-                      {ev.passRate}%
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                      Penilaian
-                    </p>
-                    <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                      {ev.count}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+          </div>
+        )}
       </div>
-    </Modal>
+
+      {/* Summary Metric Cards per Slot */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {evaluatedSlots.map((ev) => (
+          <div
+            key={`summary-${ev.slot.id}`}
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 space-y-2.5"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10.5px] font-bold text-white"
+                style={{ backgroundColor: ev.color }}
+              >
+                {ev.letter}
+              </span>
+              <p
+                className={`truncate text-xs font-semibold ${
+                  ev.activeCount === 0
+                    ? 'text-slate-400 dark:text-slate-500'
+                    : 'text-slate-900 dark:text-slate-100'
+                }`}
+                title={ev.primaryLabel}
+              >
+                {ev.primaryLabel}
+              </p>
+            </div>
+            {ev.count === 0 ? (
+              <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                Belum ada data penilaian pada filter ini.
+              </p>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 pt-0.5 tabular-nums">
+                <div>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    Rata-rata
+                  </p>
+                  <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {ev.avgScore}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    Lulus
+                  </p>
+                  <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                    {ev.passRate}%
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                    Penilaian
+                  </p>
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                    {ev.count}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
   );
 };

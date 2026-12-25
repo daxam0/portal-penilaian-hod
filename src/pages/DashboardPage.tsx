@@ -78,7 +78,11 @@ import {
   resolveEmployeeAreaId,
   type RelationalAssessmentFilter,
 } from '../components/DashboardFilterControls';
-import { ModeCompareModal } from '../components/ModeCompareModal';
+import {
+  ModeComparePanel,
+  createDefaultCompareSlots,
+  type CompareSlot,
+} from '../components/ModeCompareModal';
 import { SearchableSelect } from '../components/SearchableSelect';
 
 type DashboardTab = 'overview' | 'standalone' | 'group-matrix';
@@ -142,6 +146,9 @@ export const DashboardPage: React.FC = () => {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [sharePeriod, setSharePeriod] = useState('TW2 2026');
   const [compareOpen, setCompareOpen] = useState(false);
+  const [compareSlots, setCompareSlots] = useState<CompareSlot[]>(() =>
+    createDefaultCompareSlots()
+  );
   const [printEmployeeNip, setPrintEmployeeNip] = useState<string | null>(null);
 
   // Manual Essay Grading inside Detail Modal
@@ -797,6 +804,24 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {!isUserRole && compareOpen ? (
+        <ModeComparePanel
+          onBack={() => {
+            setCompareOpen(false);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          slots={compareSlots}
+          setSlots={setCompareSlots}
+          db={db}
+          scopedStores={scopedStores}
+          rows={rawStandalone}
+          isDark={isDark}
+          chartGridStroke={chartGridStroke}
+          chartTickFill={chartTickFill}
+          chartTooltipStyle={chartTooltipStyle}
+          chartSecondarySlate={chartSecondarySlate}
+        />
+      ) : (
       <div className="no-print space-y-6">
         <PageHeader
           title="Dashboard Penilaian"
@@ -822,7 +847,10 @@ export const DashboardPage: React.FC = () => {
               {!isUserRole && (
                 <button
                   type="button"
-                  onClick={() => setCompareOpen(true)}
+                  onClick={() => {
+                    setCompareOpen(true);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
                   aria-label="Mode Compare"
                   title="Mode Compare"
                   className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
@@ -1761,6 +1789,7 @@ export const DashboardPage: React.FC = () => {
         </>
         )}
       </div>
+      )}
 
       {/* Modal: Detail Penilai + Profil Psikotest + Manual Essay Grading */}
       <Modal
@@ -2152,20 +2181,6 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       </Modal>
-
-      {/* Modal: Mode Compare Head-to-Head (2-5 Dynamic Relational Slots) */}
-      <ModeCompareModal
-        open={compareOpen}
-        onClose={() => setCompareOpen(false)}
-        db={db}
-        scopedStores={scopedStores}
-        rows={rawStandalone}
-        isDark={isDark}
-        chartGridStroke={chartGridStroke}
-        chartTickFill={chartTickFill}
-        chartTooltipStyle={chartTooltipStyle}
-        chartSecondarySlate={chartSecondarySlate}
-      />
 
       {/* Print-Only PDF Rapor View */}
       <div className="hidden print-only p-8 bg-white text-slate-900">
