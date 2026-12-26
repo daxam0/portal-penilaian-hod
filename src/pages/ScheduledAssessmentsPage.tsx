@@ -79,7 +79,10 @@ import {
   type TableFilterField,
 } from '../components/TableControls';
 
-type SubTab = 'schedules' | 'refresh-monitoring';
+import { AdhocQueuePanel } from '../components/AdhocQueuePanel';
+import { computeAdhocTriggerQueue } from '../utils/adhocTriggerEngine';
+
+type SubTab = 'schedules' | 'adhoc-queue' | 'refresh-monitoring';
 
 const SCHEDULED_TAB_KEY = 'portal_penilaian_tab_scheduled';
 
@@ -104,7 +107,11 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     if (currentUser?.role === 'User') return 'refresh-monitoring';
     try {
       const saved = window.localStorage.getItem(SCHEDULED_TAB_KEY);
-      if (saved === 'schedules' || saved === 'refresh-monitoring') {
+      if (
+        saved === 'schedules' ||
+        saved === 'adhoc-queue' ||
+        saved === 'refresh-monitoring'
+      ) {
         return saved;
       }
     } catch {
@@ -382,10 +389,20 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     currentUser?.role === 'SuperAdmin' ||
     scopedRefreshPrograms.length > 0;
 
+  const showAdhocQueueTab =
+    Boolean(currentUser) && currentUser!.role !== 'User' && !isTasksMode;
+
+  const adhocQueueItems = useMemo(() => {
+    if (!showAdhocQueueTab || !currentUser) return [];
+    return computeAdhocTriggerQueue(db, currentUser);
+  }, [showAdhocQueueTab, currentUser, db]);
+
   const effectiveSubTab: SubTab =
     currentUser?.role === 'User'
       ? 'refresh-monitoring'
       : !showRefreshMonitoringTab && subTab === 'refresh-monitoring'
+      ? 'schedules'
+      : !showAdhocQueueTab && subTab === 'adhoc-queue'
       ? 'schedules'
       : subTab;
 
@@ -1668,6 +1685,20 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                 Daftar Jadwal Penilaian
               </button>
             )}
+            {showAdhocQueueTab && (
+              <button
+                type="button"
+                onClick={() => setSubTab('adhoc-queue')}
+                className={`flex-auto text-center rounded-lg px-4 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  effectiveSubTab === 'adhoc-queue'
+                    ? 'bg-orange-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                Antrean Ad-Hoc
+                {adhocQueueItems.length > 0 ? ` (${adhocQueueItems.length})` : ''}
+              </button>
+            )}
             {showRefreshMonitoringTab && (
               <button
                 type="button"
@@ -1969,6 +2000,11 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             </div>
           )}
         </div>
+      )}
+
+      {/* SUB-TAB 2: ANTREAN AD-HOC (TRIGGER GRUP ASESMEN) */}
+      {!isTasksMode && effectiveSubTab === 'adhoc-queue' && showAdhocQueueTab && (
+        <AdhocQueuePanel items={adhocQueueItems} />
       )}
 
       {/* SUB-TAB 3: MONITORING REFRESH BULANAN */}

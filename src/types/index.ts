@@ -421,6 +421,27 @@ export interface GroupSanctionRule {
   sanction: SanctionType;
 }
 
+export type GroupAdhocActionMode =
+  | 'note_only'
+  | 'missing_components'
+  | 'selected_components';
+
+export interface GroupAdhocTriggerRule {
+  id: string;
+  trigger_count: number; // 1, 2, 3...
+  label: string;
+  action_mode: GroupAdhocActionMode;
+  target_component_ids: string[];
+  default_due_days: number;
+}
+
+export interface DismissedAdhocRecord {
+  key: string; // `${gaId}|${nip}|${periodLabel}|${ruleId}`
+  dismissed_at: string;
+  dismissed_by_nip: string;
+  reason?: string;
+}
+
 export interface RefreshRoadmapMonth {
   month_number: number;
   activity_focus: string;
@@ -442,6 +463,8 @@ export interface GroupAssessment {
   year_outputs: GroupCycleYearConfig[];
   eligibility_matrix: GroupEligibilityInterval[];
   sanction_rules: GroupSanctionRule[];
+  adhoc_rules?: GroupAdhocTriggerRule[];
+  dismissed_adhoc_keys?: DismissedAdhocRecord[];
   program_duration_months: number;
   roadmap: RefreshRoadmapMonth[];
   recovery_consecutive_periods: number;

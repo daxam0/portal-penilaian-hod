@@ -971,6 +971,12 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         : Array.isArray(triggerObj?.rules)
           ? (triggerObj.rules as GroupAssessment['sanction_rules'])
           : [],
+      adhoc_rules: Array.isArray(triggerObj?.adhoc_rules)
+        ? (triggerObj.adhoc_rules as GroupAssessment['adhoc_rules'])
+        : [],
+      dismissed_adhoc_keys: Array.isArray(triggerObj?.dismissed_adhoc_keys)
+        ? (triggerObj.dismissed_adhoc_keys as GroupAssessment['dismissed_adhoc_keys'])
+        : [],
       program_duration_months: Number(r.refresh_duration_months ?? 6),
       roadmap,
       recovery_consecutive_periods: Number(triggerObj?.recovery_consecutive_periods ?? 2),
@@ -2241,6 +2247,8 @@ export async function syncDatabaseDiffToSupabase(
             rules: ga.sanction_rules,
             recovery_consecutive_periods: ga.recovery_consecutive_periods,
             recovery_min_score: ga.recovery_min_score,
+            adhoc_rules: ga.adhoc_rules ?? [],
+            dismissed_adhoc_keys: ga.dismissed_adhoc_keys ?? [],
           },
           refresh_duration_months: ga.program_duration_months,
           deleted_at: null,

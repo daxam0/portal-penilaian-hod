@@ -9,6 +9,8 @@ import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import type {
   CycleYearOutput,
   DeletedRecordEntry,
+  GroupAdhocActionMode,
+  GroupAdhocTriggerRule,
   GroupAssessment,
   GroupFrequency,
   SanctionType,
@@ -152,6 +154,25 @@ export const GroupAssessmentsPage: React.FC = () => {
         { trigger_count: 3, sanction: 'Demosi' },
         { trigger_count: 4, sanction: 'Terminate' },
       ],
+      adhoc_rules: [
+        {
+          id: newUuid(),
+          trigger_count: 1,
+          label: 'Opsi 1 · Evaluasi & Catatan',
+          action_mode: 'note_only',
+          target_component_ids: [],
+          default_due_days: 14,
+        },
+        {
+          id: newUuid(),
+          trigger_count: 2,
+          label: 'Opsi 2 · Ad-Hoc Komponen Belum Dinilai',
+          action_mode: 'missing_components',
+          target_component_ids: [],
+          default_due_days: 14,
+        },
+      ],
+      dismissed_adhoc_keys: [],
       program_duration_months: 3,
       roadmap: [
         {
@@ -188,7 +209,10 @@ export const GroupAssessmentsPage: React.FC = () => {
   const openEdit = (ga: GroupAssessment) => {
     setEditingId(ga.id);
     setPendingSubTrash([]);
-    setFormState(structuredClone(ga));
+    const cloned = structuredClone(ga);
+    cloned.adhoc_rules = cloned.adhoc_rules ?? [];
+    cloned.dismissed_adhoc_keys = cloned.dismissed_adhoc_keys ?? [];
+    setFormState(cloned);
     setFormOpen(true);
   };
 
@@ -463,6 +487,29 @@ export const GroupAssessmentsPage: React.FC = () => {
                         Pulih permanen bila skor &ge; {ga.recovery_min_score} selama{' '}
                         {ga.recovery_consecutive_periods} periode berturut-turut.
                       </p>
+                      {(ga.adhoc_rules || []).length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-0.5">
+                          <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            Aturan Ad-Hoc Bertingkat
+                          </p>
+                          {(ga.adhoc_rules || [])
+                            .slice()
+                            .sort((a, b) => a.trigger_count - b.trigger_count)
+                            .map((ar) => (
+                              <p
+                                key={ar.id}
+                                className="text-[11px] text-slate-600 dark:text-slate-400"
+                              >
+                                Trigger {ar.trigger_count}x · {ar.label} ·{' '}
+                                {ar.action_mode === 'note_only'
+                                  ? 'Catatan saja'
+                                  : ar.action_mode === 'missing_components'
+                                    ? 'Semua belum dinilai'
+                                    : `${ar.target_component_ids.length} komponen pilihan`}
+                              </p>
+                            ))}
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -876,6 +923,212 @@ export const GroupAssessmentsPage: React.FC = () => {
                     />
                   </div>
                 ))}
+              </div>
+
+              {/* Aturan Trigger & Ad-Hoc Bertingkat */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Aturan Trigger &amp; Penilaian Ad-Hoc Bertingkat
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Jika komponen bertanda Trigger mencapai jumlah di bawah standar, sisa komponen yang belum dinilai masuk ke Antrean Ad-Hoc. Jika semua komponen triwulan sudah lengkap, Ad-Hoc otomatis tidak muncul.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current = formState.adhoc_rules || [];
+                      const nextCount =
+                        current.length > 0
+                          ? Math.max(...current.map((r) => r.trigger_count)) + 1
+                          : 1;
+                      const nextRule: GroupAdhocTriggerRule = {
+                        id: newUuid(),
+                        trigger_count: nextCount,
+                        label: `Opsi ${nextCount} · Tindak Lanjut Trigger ${nextCount}x`,
+                        action_mode: nextCount === 1 ? 'note_only' : 'missing_components',
+                        target_component_ids: [],
+                        default_due_days: 14,
+                      };
+                      setFormState({
+                        ...formState,
+                        adhoc_rules: [...current, nextRule],
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:text-orange-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Tambah Aturan Ad-Hoc
+                  </button>
+                </div>
+
+                {(formState.adhoc_rules || []).length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-lg border border-dashed border-slate-200 dark:border-slate-700 p-3">
+                    Belum ada aturan Ad-Hoc otomatis. Klik Tambah Aturan Ad-Hoc untuk mengatur tindakan bertingkat (misal Trigger 1x, Trigger 2x).
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(formState.adhoc_rules || []).map((rule, rIdx) => (
+                      <div
+                        key={rule.id}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                              Trigger (x)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={12}
+                              value={rule.trigger_count}
+                              onChange={(e) => {
+                                const next = [...(formState.adhoc_rules || [])];
+                                next[rIdx] = {
+                                  ...rule,
+                                  trigger_count: Math.max(1, Number(e.target.value) || 1),
+                                };
+                                setFormState({ ...formState, adhoc_rules: next });
+                              }}
+                              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs tabular-nums"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                              Label Opsi / Tindakan
+                            </label>
+                            <input
+                              type="text"
+                              value={rule.label}
+                              onChange={(e) => {
+                                const next = [...(formState.adhoc_rules || [])];
+                                next[rIdx] = { ...rule, label: e.target.value };
+                                setFormState({ ...formState, adhoc_rules: next });
+                              }}
+                              placeholder="Misal: Opsi 2 · Ad-Hoc Semua"
+                              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                              Mode Penanganan
+                            </label>
+                            <SearchableSelect
+                              ariaLabel={`Mode penanganan trigger ${rule.trigger_count}x`}
+                              value={rule.action_mode}
+                              onChange={(val) => {
+                                const next = [...(formState.adhoc_rules || [])];
+                                next[rIdx] = {
+                                  ...rule,
+                                  action_mode: val as GroupAdhocActionMode,
+                                };
+                                setFormState({ ...formState, adhoc_rules: next });
+                              }}
+                              options={[
+                                { value: 'note_only', label: 'Catatan / Opsi Manual' },
+                                {
+                                  value: 'missing_components',
+                                  label: 'Semua Belum Dinilai',
+                                },
+                                {
+                                  value: 'selected_components',
+                                  label: 'Komponen Pilihan',
+                                },
+                              ]}
+                              searchable={false}
+                              compact={true}
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                              Tenggat (Hari)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={90}
+                              value={rule.default_due_days}
+                              disabled={rule.action_mode === 'note_only'}
+                              onChange={(e) => {
+                                const next = [...(formState.adhoc_rules || [])];
+                                next[rIdx] = {
+                                  ...rule,
+                                  default_due_days: Math.max(
+                                    1,
+                                    Math.min(90, Number(e.target.value) || 14)
+                                  ),
+                                };
+                                setFormState({ ...formState, adhoc_rules: next });
+                              }}
+                              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs tabular-nums disabled:opacity-50"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-1 flex justify-end pb-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = (formState.adhoc_rules || []).filter(
+                                  (r) => r.id !== rule.id
+                                );
+                                setFormState({ ...formState, adhoc_rules: next });
+                              }}
+                              aria-label="Hapus aturan Ad-Hoc"
+                              className="text-red-500 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 cursor-pointer p-1"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {rule.action_mode === 'selected_components' && (
+                          <div className="pt-1 flex flex-wrap items-center gap-3">
+                            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                              Komponen sasaran:
+                            </span>
+                            {formState.components.map((comp) => {
+                              const ag = db.assessment_groups.find(
+                                (g) => g.id === comp.assessment_group_id
+                              );
+                              const checked = rule.target_component_ids.includes(comp.id);
+                              return (
+                                <label
+                                  key={comp.id}
+                                  className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      const nextIds = e.target.checked
+                                        ? [...rule.target_component_ids, comp.id]
+                                        : rule.target_component_ids.filter(
+                                            (id) => id !== comp.id
+                                          );
+                                      const next = [...(formState.adhoc_rules || [])];
+                                      next[rIdx] = {
+                                        ...rule,
+                                        target_component_ids: nextIds,
+                                      };
+                                      setFormState({ ...formState, adhoc_rules: next });
+                                    }}
+                                    className="accent-orange-600"
+                                  />
+                                  <span>{ag?.name || comp.assessment_group_id}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

@@ -871,4 +871,24 @@ CREATE INDEX IF NOT EXISTS idx_portal_sessions_employee_nip
   ON public.portal_sessions (employee_nip);
 
 ALTER TABLE public.portal_sessions ENABLE ROW LEVEL SECURITY;
+
+-- Optional idempotent guard for tiered Trigger -> Ad-Hoc configuration
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'grup_asesments'
+  ) THEN
+    ALTER TABLE public.grup_asesments
+      ADD COLUMN IF NOT EXISTS trigger_rules JSONB NOT NULL DEFAULT '{}'::jsonb;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'scheduled_assessments'
+  ) THEN
+    CREATE INDEX IF NOT EXISTS idx_scheduled_assessments_period
+      ON public.scheduled_assessments (period_year, period_quarter);
+  END IF;
+END $$;
 `;
