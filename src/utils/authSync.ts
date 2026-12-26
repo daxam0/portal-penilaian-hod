@@ -38,6 +38,7 @@ export interface SyncAllAuthResult {
   created?: number;
   linked?: number;
   skipped?: number;
+  connected?: number;
   failed?: number;
   sampleErrors?: string[];
   error?: string;
@@ -49,6 +50,7 @@ export interface SyncAllAuthProgress {
   created: number;
   linked: number;
   skipped: number;
+  connected: number;
   failed: number;
 }
 
@@ -131,6 +133,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
   let created = 0;
   let linked = 0;
   let skipped = 0;
+  let connected = 0;
   let failed = 0;
   const sampleErrors: string[] = [];
 
@@ -166,6 +169,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
           created,
           linked,
           skipped,
+          connected,
           failed,
           sampleErrors,
           error:
@@ -178,6 +182,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
       created += data.created || 0;
       linked += data.linked || 0;
       skipped += data.skipped || 0;
+      connected += data.connected || 0;
       failed += data.failed || 0;
       if (Array.isArray(data.sampleErrors)) {
         for (const msg of data.sampleErrors) {
@@ -195,6 +200,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
         created,
         linked,
         skipped,
+        connected,
         failed,
       });
 
@@ -208,6 +214,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
           created,
           linked,
           skipped,
+          connected,
           failed,
           sampleErrors,
         };
@@ -222,6 +229,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
           created,
           linked,
           skipped,
+          connected,
           failed,
           sampleErrors,
           error: 'Progres sinkronisasi terhenti karena posisi batch tidak bertambah.',
@@ -239,6 +247,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
       created,
       linked,
       skipped,
+      connected,
       failed,
       sampleErrors,
       error: 'Batas maksimum batch tercapai. Klik ulang untuk melanjutkan sisa data.',
@@ -252,6 +261,7 @@ export async function syncAllEmployeeAuthAccounts(options?: {
       created,
       linked,
       skipped,
+      connected,
       failed,
       sampleErrors,
       error:

@@ -732,6 +732,7 @@ export async function handleSyncAllEmployees(
         created: 0,
         linked: 0,
         skipped: 0,
+        connected: 0,
         failed: 0,
         sampleErrors: [],
       });
@@ -743,6 +744,7 @@ export async function handleSyncAllEmployees(
     let created = 0;
     let linked = 0;
     let skipped = 0;
+    let connected = 0;
     let failed = 0;
     const sampleErrors: string[] = [];
     const pushSampleError = (msg: string) => {
@@ -797,6 +799,7 @@ export async function handleSyncAllEmployees(
 
         if (!needsBanUpdate && !needsLinkUpdate) {
           skipped += 1;
+          connected += 1;
           continue;
         }
 
@@ -858,6 +861,7 @@ export async function handleSyncAllEmployees(
                 });
               }
               linked += 1;
+              connected += 1;
             } catch (err) {
               failed += 1;
               pushSampleError(
@@ -890,6 +894,7 @@ export async function handleSyncAllEmployees(
             password_updated_at: null,
           });
           created += 1;
+          connected += 1;
         })
       );
     }
@@ -902,6 +907,7 @@ export async function handleSyncAllEmployees(
       created,
       linked,
       skipped,
+      connected,
       failed,
       sampleErrors,
     });

@@ -845,38 +845,40 @@ export const DashboardPage: React.FC = () => {
                 </button>
               )}
               {!isUserRole && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCompareOpen(true);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  aria-label="Mode Compare"
-                  title="Mode Compare"
-                  className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <GitCompare className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-orange-600 dark:text-orange-400" />
-                  <span className="hidden sm:inline">Mode Compare</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompareOpen(true);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    aria-label="Mode Compare"
+                    title="Mode Compare"
+                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <GitCompare className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-orange-600 dark:text-orange-400" />
+                    <span className="hidden sm:inline">Mode Compare</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      activeTab === 'group-matrix'
+                        ? exportGroupMatrixToExcel(groupMatrixTable.filteredItems, groupPeriods)
+                        : exportStandaloneToExcel(
+                            rankedStandalone,
+                            'Rekap_Penilaian_HOD.xlsx',
+                            currentUser.role
+                          )
+                    }
+                    aria-label="Export Excel"
+                    title="Export Excel"
+                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="hidden sm:inline">Export Excel</span>
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                onClick={() =>
-                  !isUserRole && activeTab === 'group-matrix'
-                    ? exportGroupMatrixToExcel(groupMatrixTable.filteredItems, groupPeriods)
-                    : exportStandaloneToExcel(
-                        rankedStandalone,
-                        'Rekap_Penilaian_HOD.xlsx',
-                        currentUser.role
-                      )
-                }
-                aria-label="Export Excel"
-                title="Export Excel"
-                className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span className="hidden sm:inline">Export Excel</span>
-              </button>
               <button
                 type="button"
                 onClick={() =>

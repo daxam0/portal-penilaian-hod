@@ -1228,7 +1228,7 @@ export const EmployeesPage: React.FC = () => {
         await refreshFromSupabase();
         const prog =
           res.total && res.total > 0
-            ? ` (${res.processed || 0}/${res.total} diproses · ${res.created || 0} baru · ${res.linked || 0} terhubung)`
+            ? ` (${res.processed || 0}/${res.total} diproses · ${res.created || 0} baru · ${res.linked || 0} diperbarui · ${res.connected || 0} terhubung)`
             : '';
         showToast(
           'Sinkronisasi Terhenti Sebagian',
@@ -1245,7 +1245,7 @@ export const EmployeesPage: React.FC = () => {
       return;
     }
     await refreshFromSupabase();
-    const summary = `Baru dibuat: ${res.created || 0} · Terhubung: ${res.linked || 0} · Dilewati: ${res.skipped || 0} · Gagal: ${res.failed || 0}`;
+    const summary = `Baru dibuat: ${res.created || 0} · Diperbarui: ${res.linked || 0} · Dilewati: ${res.skipped || 0} · Terhubung: ${res.connected || 0} · Gagal: ${res.failed || 0}`;
     showToast(
       'Sinkronisasi Akun Auth Selesai',
       res.sampleErrors && res.sampleErrors.length > 0
