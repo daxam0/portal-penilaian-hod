@@ -78,6 +78,12 @@ import {
   useTableState,
   type TableFilterField,
 } from '../components/TableControls';
+import {
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
 
 import { AdhocQueuePanel } from '../components/AdhocQueuePanel';
 import { computeAdhocTriggerQueue } from '../utils/adhocTriggerEngine';
@@ -306,7 +312,47 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     [db.assessment_groups]
   );
 
-  const schedulesTable = useTableState(scopedSchedules, {
+  const scheduleSort = useColumnSort<
+    | 'instrument'
+    | 'mode'
+    | 'target'
+    | 'date'
+    | 'progress'
+    | 'presence'
+  >();
+
+  const sortedScopedSchedules = useMemo(
+    () =>
+      sortRowsByState(scopedSchedules, scheduleSort.sort, {
+        instrument: (sch) => {
+          const asm = db.assessments.find((a) => a.id === sch.assessment_id);
+          return `${asm?.name || sch.assessment_id} ${sch.period_label}`;
+        },
+        mode: (sch) => sch.scheduling_mode,
+        target: (sch) => {
+          const targetEmp = sch.target_employee_nip
+            ? db.employees.find((e) => e.nip === sch.target_employee_nip)
+            : null;
+          if (targetEmp) return targetEmp.name;
+          const store = db.stores.find(
+            (s) => s.id === (sch.target_store_id || sch.mass_assessor_store_id)
+          );
+          return `${sch.target_employment_status || ''} ${store ? formatStoreLabel(store) : ''}`.trim();
+        },
+        date: (sch) => sch.start_date || '',
+        progress: (sch) => {
+          const tasks = db.assessment_assignments.filter(
+            (a) => a.scheduled_assessment_id === sch.id
+          );
+          if (tasks.length === 0) return 0;
+          return tasks.filter((t) => t.status === 'completed').length / tasks.length;
+        },
+        presence: (sch) => (sch.include_presence ? 1 : 0),
+      }),
+    [scopedSchedules, scheduleSort.sort, db.assessments, db.employees, db.stores, db.assessment_assignments]
+  );
+
+  const schedulesTable = useTableState(sortedScopedSchedules, {
     filterFn: (sch, searchLower, appliedFilters) => {
       const asm = db.assessments.find((a) => a.id === sch.assessment_id);
       if (
@@ -1744,24 +1790,52 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                 <table className="w-full min-w-[1080px] border-collapse text-left text-xs">
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                     <tr>
-                      <th className="min-w-[230px] px-4 py-3 font-semibold">
-                        Instrumen &amp; Periode
-                      </th>
-                      <th className="min-w-[130px] px-4 py-3 font-semibold whitespace-nowrap">
-                        Mode Penjadwalan
-                      </th>
-                      <th className="min-w-[240px] px-4 py-3 font-semibold">Target &amp; Toko</th>
-                      <th className="min-w-[165px] px-4 py-3 font-semibold whitespace-nowrap">
-                        Rentang Tanggal
-                      </th>
-                      <th className="min-w-[110px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                        Progres Tugas
-                      </th>
-                      <th className="min-w-[95px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                        Presensi
-                      </th>
-                      <th className="min-w-[115px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                        Matriks Penilai
+                      <SortableTh
+                        label="Instrumen & Periode"
+                        sortKey="instrument"
+                        sort={scheduleSort.sort}
+                        onToggle={scheduleSort.toggleSort}
+                        className="min-w-[230px] px-4 py-3"
+                      />
+                      <SortableTh
+                        label="Mode Penjadwalan"
+                        sortKey="mode"
+                        sort={scheduleSort.sort}
+                        onToggle={scheduleSort.toggleSort}
+                        className="min-w-[130px] px-4 py-3"
+                      />
+                      <SortableTh
+                        label="Target & Toko"
+                        sortKey="target"
+                        sort={scheduleSort.sort}
+                        onToggle={scheduleSort.toggleSort}
+                        className="min-w-[240px] px-4 py-3"
+                      />
+                      <SortableTh
+                        label="Rentang Tanggal"
+                        sortKey="date"
+                        sort={scheduleSort.sort}
+                        onToggle={scheduleSort.toggleSort}
+                        className="min-w-[165px] px-4 py-3"
+                      />
+                      <SortableTh
+                        label="Progres Tugas"
+                        sortKey="progress"
+                        sort={scheduleSort.sort}
+                        onToggle={scheduleSort.toggleSort}
+                        align="right"
+                        className="min-w-[110px] px-4 py-3"
+                      />
+                      <SortableTh
+                        label="Presensi"
+                        sortKey="presence"
+                        sort={scheduleSort.sort}
+                        onToggle={scheduleSort.toggleSort}
+                        align="right"
+                        className="min-w-[95px] px-4 py-3"
+                      />
+                      <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                        Aksi
                       </th>
                     </tr>
                   </thead>
@@ -1857,29 +1931,14 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                             <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                               {done}/{tasks.length}
                             </td>
-                            <td
-                              className="px-4 py-3 text-right whitespace-nowrap"
-                              onClick={(e) => e.stopPropagation()}
-                            >
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
                               {sch.include_presence ? (
-                                currentUser.role === 'SuperUser' ||
-                                currentUser.role === 'SuperAdmin' ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const firstTarget = tasks[0]?.target_employee_nip || '';
-                                      setPresenceTargetNip(firstTarget);
-                                      setLateCount(0);
-                                      setUnexcusedAbsence(0);
-                                      setPresenceModalSchedule(sch);
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer"
-                                  >
-                                    Input Presensi
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Wajib SuperUser</span>
-                                )
+                                <span className="text-[11px] font-medium text-orange-700 dark:text-orange-400">
+                                  {currentUser.role === 'SuperUser' ||
+                                  currentUser.role === 'SuperAdmin'
+                                    ? 'Aktif'
+                                    : 'Wajib SuperUser'}
+                                </span>
                               ) : (
                                 <span className="text-[11px] text-slate-400 dark:text-slate-500">Tidak aktif</span>
                               )}
@@ -1888,25 +1947,43 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                               className="px-4 py-3 text-right whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={openMatrix}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-300 dark:hover:border-orange-700 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer transition-colors"
-                                >
-                                  <Users className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                                  Rekap Penilai
-                                </button>
-                                {currentUser.role === 'SuperAdmin' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setDeleteScheduleTarget(sch)}
-                                    title="Hapus jadwal penilaian"
-                                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-400 dark:text-slate-500 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                )}
+                              <div className="inline-flex items-center justify-end">
+                                <RowActionMenu
+                                  ariaLabel={`Aksi untuk ${asm?.name || sch.assessment_id}`}
+                                  items={[
+                                    {
+                                      key: 'matrix',
+                                      label: 'Rekap Penilai',
+                                      icon: <Users className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                      onClick: openMatrix,
+                                    },
+                                    {
+                                      key: 'presence',
+                                      label: 'Input Presensi',
+                                      icon: <ClipboardCheck className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                      hidden:
+                                        !sch.include_presence ||
+                                        (currentUser.role !== 'SuperUser' &&
+                                          currentUser.role !== 'SuperAdmin'),
+                                      onClick: () => {
+                                        const firstTarget = tasks[0]?.target_employee_nip || '';
+                                        setPresenceTargetNip(firstTarget);
+                                        setLateCount(0);
+                                        setUnexcusedAbsence(0);
+                                        setPresenceModalSchedule(sch);
+                                      },
+                                    },
+                                    {
+                                      key: 'delete',
+                                      label: 'Hapus Jadwal',
+                                      icon: <Trash2 className="h-3.5 w-3.5" />,
+                                      danger: true,
+                                      dividerBefore: true,
+                                      hidden: currentUser.role !== 'SuperAdmin',
+                                      onClick: () => setDeleteScheduleTarget(sch),
+                                    },
+                                  ]}
+                                />
                               </div>
                             </td>
                           </tr>

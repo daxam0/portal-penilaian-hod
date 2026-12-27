@@ -31,6 +31,14 @@ import { QuestionImportModal } from '../components/QuestionImportModal';
 import { SubCategoryBuilder } from '../components/SubCategoryBuilder';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
+import {
+  ReorderButtons,
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+  type SortableValue,
+} from '../components/TableActions';
 import type {
   CustomOptionScoringMode,
   DeletedRecordEntry,
@@ -286,7 +294,37 @@ export const QuestionsPage: React.FC = () => {
     [db.question_groups, db.positions]
   );
 
-  const globalTable = useTableState(db.questions, { filterFn: matchQuestion });
+  const qSortGetters = useMemo<
+    Record<'title' | 'group' | 'type' | 'position', (q: Question) => SortableValue>
+  >(
+    () => ({
+      title: (q) => stripHtmlToPlainText(q.title),
+      group: (q) =>
+        db.question_groups.find((g) => g.id === q.question_group_id)?.name ||
+        q.question_group_id,
+      type: (q) => `${q.type} ${q.level || ''}`,
+      position: (q) =>
+        q.position_ids
+          .map((pid) => {
+            const p = db.positions.find((pos) => pos.id === pid);
+            return p ? formatPositionCode(p) : pid;
+          })
+          .join(', '),
+    }),
+    [db.question_groups, db.positions]
+  );
+
+  const globalSort = useColumnSort<'title' | 'group' | 'type' | 'position'>();
+  const folderSort = useColumnSort<'title' | 'group' | 'type' | 'position'>();
+
+  const sortedGlobalQuestions = useMemo(
+    () => sortRowsByState(db.questions, globalSort.sort, qSortGetters),
+    [db.questions, globalSort.sort, qSortGetters]
+  );
+
+  const globalTable = useTableState(sortedGlobalQuestions, {
+    filterFn: matchQuestion,
+  });
 
   const folderQuestions = useMemo(() => {
     if (!selectedFolder) return [];
@@ -297,7 +335,14 @@ export const QuestionsPage: React.FC = () => {
     );
   }, [db.questions, selectedFolder, groupIdSet]);
 
-  const folderTable = useTableState(folderQuestions, { filterFn: matchQuestion });
+  const sortedFolderQuestions = useMemo(
+    () => sortRowsByState(folderQuestions, folderSort.sort, qSortGetters),
+    [folderQuestions, folderSort.sort, qSortGetters]
+  );
+
+  const folderTable = useTableState(sortedFolderQuestions, {
+    filterFn: matchQuestion,
+  });
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.menu !== 'questions') return;
@@ -823,41 +868,31 @@ export const QuestionsPage: React.FC = () => {
           {posCodesText || '-'}
         </td>
         <td className="px-4 py-3 text-right whitespace-nowrap">
-          <div className="inline-flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => openDuplicate(q)}
-              title="Duplikat pertanyaan (atur sebelum simpan)"
-              aria-label="Duplikat pertanyaan"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-              Duplikat
-            </button>
-            <button
-              type="button"
-              onClick={() => openEdit(q)}
-              title="Ubah pertanyaan"
-              aria-label="Ubah pertanyaan"
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setDeleteTarget({
-                  kind: 'question',
-                  question: q,
-                })
-              }
-              title="Hapus pertanyaan"
-              aria-label="Hapus pertanyaan"
-              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <RowActionMenu
+            ariaLabel={`Aksi pertanyaan ${stripHtmlToPlainText(q.title).slice(0, 32)}`}
+            items={[
+              {
+                key: 'duplicate',
+                label: 'Duplikasi',
+                icon: <Copy className="h-3.5 w-3.5" />,
+                onClick: () => openDuplicate(q),
+              },
+              {
+                key: 'edit',
+                label: 'Ubah',
+                icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                onClick: () => openEdit(q),
+              },
+              {
+                key: 'delete',
+                label: 'Hapus',
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                danger: true,
+                dividerBefore: true,
+                onClick: () => setDeleteTarget({ kind: 'question', question: q }),
+              },
+            ]}
+          />
         </td>
       </tr>
     );
@@ -1045,16 +1080,28 @@ export const QuestionsPage: React.FC = () => {
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
                         No
                       </th>
-                      <th className="min-w-[280px] px-4 py-2.5 font-semibold">
-                        Judul &amp; Deskripsi Soal
-                      </th>
-                      <th className="min-w-[170px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Tipe &amp; Level
-                      </th>
-                      <th className="min-w-[140px] px-4 py-2.5 font-semibold">
-                        Jabatan Target
-                      </th>
-                      <th className="min-w-[160px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                      <SortableTh
+                        label="Judul & Deskripsi Soal"
+                        sortKey="title"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[280px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Tipe & Level"
+                        sortKey="type"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[170px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Jabatan Target"
+                        sortKey="position"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[140px] px-4 py-2.5"
+                      />
+                      <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Aksi
                       </th>
                     </tr>
@@ -1188,48 +1235,31 @@ export const QuestionsPage: React.FC = () => {
 
                       <div className="flex shrink-0 items-center gap-2 ml-auto">
                         {!section.isVirtual && (
-                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
-                            <button
-                              type="button"
-                              disabled={nonVirtualIdx <= 0}
-                              onClick={() => moveQuestionGroup(section.id, 'up')}
-                              title={`Naikkan urutan "${section.name}"`}
-                              aria-label={`Naikkan urutan ${section.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={nonVirtualIdx >= nonVirtualCount - 1}
-                              onClick={() => moveQuestionGroup(section.id, 'down')}
-                              title={`Turunkan urutan "${section.name}"`}
-                              aria-label={`Turunkan urutan ${section.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                          <ReorderButtons
+                            canMoveUp={nonVirtualIdx > 0}
+                            canMoveDown={nonVirtualIdx < nonVirtualCount - 1}
+                            onMoveUp={() => moveQuestionGroup(section.id, 'up')}
+                            onMoveDown={() => moveQuestionGroup(section.id, 'down')}
+                          />
                         )}
-                        {!section.isVirtual && (
-                          <button
-                            type="button"
-                            onClick={() => openCreate(section.id)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                          >
-                            <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            Tambah
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => enterFolder(section.id)}
-                          aria-label={`Buka kelompok ${section.name}`}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                        >
-                          <span>Buka</span>
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </button>
+                        <RowActionMenu
+                          ariaLabel={`Aksi folder ${section.name}`}
+                          items={[
+                            {
+                              key: 'open',
+                              label: 'Buka Folder',
+                              icon: <ChevronRight className="h-3.5 w-3.5" />,
+                              onClick: () => enterFolder(section.id),
+                            },
+                            {
+                              key: 'add',
+                              label: 'Tambah Soal',
+                              icon: <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                              hidden: section.isVirtual,
+                              onClick: () => openCreate(section.id),
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
                   );
@@ -1269,19 +1299,35 @@ export const QuestionsPage: React.FC = () => {
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
                         No
                       </th>
-                      <th className="min-w-[280px] px-4 py-2.5 font-semibold">
-                        Judul &amp; Deskripsi Soal
-                      </th>
-                      <th className="min-w-[170px] px-4 py-2.5 font-semibold">
-                        Kelompok
-                      </th>
-                      <th className="min-w-[170px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Tipe &amp; Level
-                      </th>
-                      <th className="min-w-[140px] px-4 py-2.5 font-semibold">
-                        Jabatan Target
-                      </th>
-                      <th className="min-w-[160px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                      <SortableTh
+                        label="Judul & Deskripsi Soal"
+                        sortKey="title"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[280px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Kelompok"
+                        sortKey="group"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[170px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Tipe & Level"
+                        sortKey="type"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[170px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Jabatan Target"
+                        sortKey="position"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[140px] px-4 py-2.5"
+                      />
+                      <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Aksi
                       </th>
                     </tr>

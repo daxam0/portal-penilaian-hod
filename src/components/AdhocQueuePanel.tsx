@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Search, SkipForward } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Eye, Search, SkipForward } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import {
@@ -10,6 +10,12 @@ import {
 } from '../utils/adhocTriggerEngine';
 import { Card, EmptyState, Modal } from './UIPrimitives';
 import { SearchableSelect } from './SearchableSelect';
+import {
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from './TableActions';
 
 interface AdhocQueuePanelProps {
   items: AdhocQueueItem[];
@@ -48,9 +54,13 @@ export const AdhocQueuePanel: React.FC<AdhocQueuePanelProps> = ({ items }) => {
     ];
   }, [items]);
 
+  const { sort, toggleSort } = useColumnSort<
+    'employee' | 'group_period' | 'trigger' | 'components'
+  >();
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
+    const matched = items.filter((item) => {
       if (gaFilter !== 'ALL' && item.groupAssessment.id !== gaFilter) return false;
       if (!q) return true;
       const hay = [
@@ -68,7 +78,13 @@ export const AdhocQueuePanel: React.FC<AdhocQueuePanelProps> = ({ items }) => {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [items, search, gaFilter]);
+    return sortRowsByState(matched, sort, {
+      employee: (item) => item.employee.name,
+      group_period: (item) => `${item.groupAssessment.name} ${item.periodLabel}`,
+      trigger: (item) => item.triggerCount,
+      components: (item) => item.targets.length,
+    });
+  }, [items, search, gaFilter, sort]);
 
   const visibleSelectedKeys = useMemo(() => {
     const allowed = new Set(filteredItems.map((i) => i.key));
@@ -283,11 +299,35 @@ export const AdhocQueuePanel: React.FC<AdhocQueuePanelProps> = ({ items }) => {
                     className="accent-orange-600 cursor-pointer"
                   />
                 </th>
-                <th className="px-4 py-3 font-semibold">Karyawan</th>
-                <th className="px-4 py-3 font-semibold">Grup &amp; Periode</th>
-                <th className="px-4 py-3 font-semibold">Alasan Trigger</th>
-                <th className="px-4 py-3 font-semibold">Komponen Sasaran</th>
-                <th className="px-4 py-3 font-semibold text-right">Aksi</th>
+                <SortableTh
+                  label="Karyawan"
+                  sortKey="employee"
+                  sort={sort}
+                  onToggle={toggleSort}
+                  className="px-4 py-3"
+                />
+                <SortableTh
+                  label="Grup & Periode"
+                  sortKey="group_period"
+                  sort={sort}
+                  onToggle={toggleSort}
+                  className="px-4 py-3"
+                />
+                <SortableTh
+                  label="Alasan Trigger"
+                  sortKey="trigger"
+                  sort={sort}
+                  onToggle={toggleSort}
+                  className="px-4 py-3"
+                />
+                <SortableTh
+                  label="Komponen Sasaran"
+                  sortKey="components"
+                  sort={sort}
+                  onToggle={toggleSort}
+                  className="px-4 py-3"
+                />
+                <th className="w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -373,25 +413,29 @@ export const AdhocQueuePanel: React.FC<AdhocQueuePanelProps> = ({ items }) => {
                         </ul>
                       </td>
                       <td className="px-4 py-3 align-top text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openPublishModal([item])}
-                            className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer whitespace-nowrap transition-colors"
-                          >
-                            Tinjau &amp; Terbitkan
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDismissTarget(item);
-                              setDismissReason('');
-                            }}
-                            title="Lewati rekomendasi ini"
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap transition-colors"
-                          >
-                            <SkipForward className="h-3.5 w-3.5" /> Lewati
-                          </button>
+                        <div className="inline-flex items-center justify-end">
+                          <RowActionMenu
+                            ariaLabel={`Aksi untuk ${item.employee.name}`}
+                            menuWidth={196}
+                            items={[
+                              {
+                                key: 'publish',
+                                label: 'Tinjau & Terbitkan',
+                                icon: <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                onClick: () => openPublishModal([item]),
+                              },
+                              {
+                                key: 'dismiss',
+                                label: 'Lewati',
+                                icon: <SkipForward className="h-3.5 w-3.5" />,
+                                dividerBefore: true,
+                                onClick: () => {
+                                  setDismissTarget(item);
+                                  setDismissReason('');
+                                },
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -424,6 +468,28 @@ export const AdhocQueuePanel: React.FC<AdhocQueuePanelProps> = ({ items }) => {
                       {item.employee.nip} · {item.storeName} · {item.periodLabel}
                     </p>
                   </div>
+                  <RowActionMenu
+                    ariaLabel={`Aksi untuk ${item.employee.name}`}
+                    menuWidth={196}
+                    items={[
+                      {
+                        key: 'publish',
+                        label: 'Tinjau & Terbitkan',
+                        icon: <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                        onClick: () => openPublishModal([item]),
+                      },
+                      {
+                        key: 'dismiss',
+                        label: 'Lewati',
+                        icon: <SkipForward className="h-3.5 w-3.5" />,
+                        dividerBefore: true,
+                        onClick: () => {
+                          setDismissTarget(item);
+                          setDismissReason('');
+                        },
+                      },
+                    ]}
+                  />
                 </div>
                 <p className="text-xs font-semibold text-red-600 dark:text-red-400 tabular-nums">
                   {item.triggerSourceNames.join(', ')} · {item.triggerCount}x di
@@ -455,25 +521,6 @@ export const AdhocQueuePanel: React.FC<AdhocQueuePanelProps> = ({ items }) => {
                     </li>
                   ))}
                 </ul>
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => openPublishModal([item])}
-                    className="flex-1 rounded-lg bg-orange-600 px-3 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
-                  >
-                    Tinjau &amp; Terbitkan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDismissTarget(item);
-                      setDismissReason('');
-                    }}
-                    className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Lewati
-                  </button>
-                </div>
               </div>
             );
           })}

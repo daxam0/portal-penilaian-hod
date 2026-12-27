@@ -49,6 +49,12 @@ import {
   useTableState,
   type TableFilterField,
 } from '../components/TableControls';
+import {
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
 
 import type { ConfigTab } from '../utils/routes';
 
@@ -410,7 +416,16 @@ export const ConfigurationPage: React.FC = () => {
       (a.description || '').toLowerCase().includes(searchLower)
     );
   }, []);
-  const areasTable = useTableState(db.areas, { filterFn: areaFilterFn });
+  const areaSort = useColumnSort<'label' | 'description'>();
+  const sortedAreas = useMemo(
+    () =>
+      sortRowsByState(db.areas, areaSort.sort, {
+        label: (a) => formatAreaLabel(a),
+        description: (a) => a.description || '',
+      }),
+    [db.areas, areaSort.sort]
+  );
+  const areasTable = useTableState(sortedAreas, { filterFn: areaFilterFn });
 
   const locationTypeFilterFn = useCallback((lt: LocationType, searchLower: string) => {
     if (!searchLower) return true;
@@ -419,7 +434,21 @@ export const ConfigurationPage: React.FC = () => {
       (lt.description || '').toLowerCase().includes(searchLower)
     );
   }, []);
-  const locationTypesTable = useTableState(locationTypes, { filterFn: locationTypeFilterFn });
+  const locationTypeSort = useColumnSort<'label' | 'relations' | 'description'>();
+  const sortedLocationTypes = useMemo(
+    () =>
+      sortRowsByState(locationTypes, locationTypeSort.sort, {
+        label: (lt) => formatLocationTypeLabel(lt),
+        relations: (lt) =>
+          divisions.filter((d) => d.location_type_id === lt.id).length +
+          db.stores.filter((s) => s.location_type_id === lt.id).length,
+        description: (lt) => lt.description || '',
+      }),
+    [locationTypes, locationTypeSort.sort, divisions, db.stores]
+  );
+  const locationTypesTable = useTableState(sortedLocationTypes, {
+    filterFn: locationTypeFilterFn,
+  });
 
   const divisionFilterFields = useMemo<TableFilterField[]>(
     () => [
@@ -459,7 +488,21 @@ export const ConfigurationPage: React.FC = () => {
     },
     [locationTypes]
   );
-  const divisionsTable = useTableState(divisions, { filterFn: divisionFilterFn });
+  const divisionSort = useColumnSort<'label' | 'location_type' | 'positions' | 'description'>();
+  const sortedDivisions = useMemo(
+    () =>
+      sortRowsByState(divisions, divisionSort.sort, {
+        label: (d) => formatDivisionLabel(d),
+        location_type: (d) => {
+          const lt = locationTypes.find((x) => x.id === d.location_type_id);
+          return lt ? formatLocationTypeLabel(lt) : '';
+        },
+        positions: (d) => db.positions.filter((p) => p.division_id === d.id).length,
+        description: (d) => d.description || '',
+      }),
+    [divisions, divisionSort.sort, locationTypes, db.positions]
+  );
+  const divisionsTable = useTableState(sortedDivisions, { filterFn: divisionFilterFn });
 
   const storeFilterFields = useMemo<TableFilterField[]>(
     () => [
@@ -515,7 +558,24 @@ export const ConfigurationPage: React.FC = () => {
     },
     [db.areas, locationTypes]
   );
-  const storesTable = useTableState(db.stores, { filterFn: storeFilterFn });
+  const storeSort = useColumnSort<'label' | 'area' | 'location_type' | 'description'>();
+  const sortedStores = useMemo(
+    () =>
+      sortRowsByState(db.stores, storeSort.sort, {
+        label: (s) => formatStoreLabel(s),
+        area: (s) => {
+          const a = db.areas.find((x) => x.id === s.area_id);
+          return a ? formatAreaLabel(a) : '';
+        },
+        location_type: (s) => {
+          const lt = locationTypes.find((x) => x.id === s.location_type_id);
+          return lt ? formatLocationTypeLabel(lt) : '';
+        },
+        description: (s) => s.description || '',
+      }),
+    [db.stores, storeSort.sort, db.areas, locationTypes]
+  );
+  const storesTable = useTableState(sortedStores, { filterFn: storeFilterFn });
 
   const positionFilterFields = useMemo<TableFilterField[]>(
     () => [
@@ -596,7 +656,20 @@ export const ConfigurationPage: React.FC = () => {
     },
     [divisions, locationTypes]
   );
-  const positionsTable = useTableState(db.positions, { filterFn: positionFilterFn });
+  const positionSort = useColumnSort<'label' | 'division' | 'description'>();
+  const sortedPositions = useMemo(
+    () =>
+      sortRowsByState(db.positions, positionSort.sort, {
+        label: (pos) => formatPositionLabel(pos),
+        division: (pos) => {
+          const div = divisions.find((d) => d.id === pos.division_id);
+          return div ? formatDivisionLabel(div) : '';
+        },
+        description: (pos) => pos.description || '',
+      }),
+    [db.positions, positionSort.sort, divisions]
+  );
+  const positionsTable = useTableState(sortedPositions, { filterFn: positionFilterFn });
 
   const empStatusFilterFn = useCallback(
     (es: EmploymentStatusConfig, searchLower: string) => {
@@ -608,7 +681,16 @@ export const ConfigurationPage: React.FC = () => {
     },
     []
   );
-  const empStatusesTable = useTableState(db.employment_statuses, {
+  const empStatusSort = useColumnSort<'name' | 'description'>();
+  const sortedEmpStatuses = useMemo(
+    () =>
+      sortRowsByState(db.employment_statuses, empStatusSort.sort, {
+        name: (es) => es.name,
+        description: (es) => es.description || '',
+      }),
+    [db.employment_statuses, empStatusSort.sort]
+  );
+  const empStatusesTable = useTableState(sortedEmpStatuses, {
     filterFn: empStatusFilterFn,
   });
 
@@ -639,7 +721,22 @@ export const ConfigurationPage: React.FC = () => {
     },
     []
   );
-  const rubricsTable = useTableState(db.presence_rubrics, { filterFn: rubricFilterFn });
+  const rubricSort = useColumnSort<
+    'name' | 'max_late' | 'max_absence' | 'month_range' | 'scale' | 'score'
+  >();
+  const sortedRubrics = useMemo(
+    () =>
+      sortRowsByState(db.presence_rubrics, rubricSort.sort, {
+        name: (r) => r.name,
+        max_late: (r) => r.max_late_count,
+        max_absence: (r) => r.max_unexcused_absence,
+        month_range: (r) => r.month_range_label || '',
+        scale: (r) => getRubricScale(r),
+        score: (r) => r.score,
+      }),
+    [db.presence_rubrics, rubricSort.sort]
+  );
+  const rubricsTable = useTableState(sortedRubrics, { filterFn: rubricFilterFn });
 
   const accessGroupFilterFn = useCallback(
     (ag: AssessmentGroup, searchLower: string) => {
@@ -651,7 +748,29 @@ export const ConfigurationPage: React.FC = () => {
     },
     []
   );
-  const accessGroupsTable = useTableState(db.assessment_groups, {
+  const accessGroupSort = useColumnSort<
+    'name' | 'su_view' | 'admin_view' | 'admin_score'
+  >();
+  const sortedAccessGroups = useMemo(
+    () =>
+      sortRowsByState(db.assessment_groups, accessGroupSort.sort, {
+        name: (ag) => ag.name,
+        su_view: (ag) =>
+          (db.assessor_visibility_configs.superuser_allowed_assessor_group_ids || []).includes(ag.id)
+            ? 1
+            : 0,
+        admin_view: (ag) =>
+          (db.assessor_visibility_configs.admin_allowed_assessor_group_ids || []).includes(ag.id)
+            ? 1
+            : 0,
+        admin_score: (ag) =>
+          (db.assessor_visibility_configs.admin_allowed_assessment_group_ids || []).includes(ag.id)
+            ? 1
+            : 0,
+      }),
+    [db.assessment_groups, db.assessor_visibility_configs, accessGroupSort.sort]
+  );
+  const accessGroupsTable = useTableState(sortedAccessGroups, {
     filterFn: accessGroupFilterFn,
   });
 
@@ -818,9 +937,21 @@ export const ConfigurationPage: React.FC = () => {
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[260px] px-4 py-3 font-semibold">Area</th>
-                  <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Area"
+                    sortKey="label"
+                    sort={areaSort.sort}
+                    onToggle={areaSort.toggleSort}
+                    className="min-w-[260px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Keterangan"
+                    sortKey="description"
+                    sort={areaSort.sort}
+                    onToggle={areaSort.toggleSort}
+                    className="min-w-[200px] w-[33%] px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -846,29 +977,32 @@ export const ConfigurationPage: React.FC = () => {
                         {a.description}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openSimpleEdit(a.id, a.name, a.description, undefined, a.code)
-                            }
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                type: 'area',
-                                id: a.id,
-                                label: formatAreaLabel(a),
-                              })
-                            }
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        <div className="inline-flex justify-end">
+                          <RowActionMenu
+                            ariaLabel={`Aksi untuk ${formatAreaLabel(a)}`}
+                            items={[
+                              {
+                                key: 'edit',
+                                label: 'Ubah',
+                                icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                onClick: () =>
+                                  openSimpleEdit(a.id, a.name, a.description, undefined, a.code),
+                              },
+                              {
+                                key: 'delete',
+                                label: 'Hapus',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerBefore: true,
+                                onClick: () =>
+                                  setDeleteTarget({
+                                    type: 'area',
+                                    id: a.id,
+                                    label: formatAreaLabel(a),
+                                  }),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -917,10 +1051,28 @@ export const ConfigurationPage: React.FC = () => {
               <table className="w-full min-w-[660px] border-collapse text-left text-xs">
                 <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                   <tr>
-                    <th className="min-w-[220px] px-4 py-3 font-semibold">Jenis Lokasi</th>
-                    <th className="min-w-[160px] w-[24%] px-4 py-3 font-semibold">Relasi Aktif</th>
-                    <th className="min-w-[180px] w-[28%] px-4 py-3 font-semibold">Keterangan</th>
-                    <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
+                    <SortableTh
+                      label="Jenis Lokasi"
+                      sortKey="label"
+                      sort={locationTypeSort.sort}
+                      onToggle={locationTypeSort.toggleSort}
+                      className="min-w-[220px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Relasi Aktif"
+                      sortKey="relations"
+                      sort={locationTypeSort.sort}
+                      onToggle={locationTypeSort.toggleSort}
+                      className="min-w-[160px] w-[24%] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Keterangan"
+                      sortKey="description"
+                      sort={locationTypeSort.sort}
+                      onToggle={locationTypeSort.toggleSort}
+                      className="min-w-[180px] w-[28%] px-4 py-3"
+                    />
+                    <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -950,29 +1102,32 @@ export const ConfigurationPage: React.FC = () => {
                             {lt.description || '-'}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openSimpleEdit(lt.id, lt.name, lt.description, undefined, lt.code)
-                                }
-                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                              >
-                                <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDeleteTarget({
-                                    type: 'location_type',
-                                    id: lt.id,
-                                    label: formatLocationTypeLabel(lt),
-                                  })
-                                }
-                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                            <div className="inline-flex justify-end">
+                              <RowActionMenu
+                                ariaLabel={`Aksi untuk ${formatLocationTypeLabel(lt)}`}
+                                items={[
+                                  {
+                                    key: 'edit',
+                                    label: 'Ubah',
+                                    icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                    onClick: () =>
+                                      openSimpleEdit(lt.id, lt.name, lt.description, undefined, lt.code),
+                                  },
+                                  {
+                                    key: 'delete',
+                                    label: 'Hapus',
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    danger: true,
+                                    dividerBefore: true,
+                                    onClick: () =>
+                                      setDeleteTarget({
+                                        type: 'location_type',
+                                        id: lt.id,
+                                        label: formatLocationTypeLabel(lt),
+                                      }),
+                                  },
+                                ]}
+                              />
                             </div>
                           </td>
                         </tr>
@@ -1026,11 +1181,35 @@ export const ConfigurationPage: React.FC = () => {
               <table className="w-full min-w-[740px] border-collapse text-left text-xs">
                 <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                   <tr>
-                    <th className="min-w-[200px] px-4 py-3 font-semibold">Divisi</th>
-                    <th className="min-w-[160px] w-[22%] px-4 py-3 font-semibold">Jenis Lokasi</th>
-                    <th className="min-w-[100px] w-[14%] px-4 py-3 font-semibold">Posisi</th>
-                    <th className="min-w-[170px] w-[24%] px-4 py-3 font-semibold">Keterangan</th>
-                    <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
+                    <SortableTh
+                      label="Divisi"
+                      sortKey="label"
+                      sort={divisionSort.sort}
+                      onToggle={divisionSort.toggleSort}
+                      className="min-w-[200px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Jenis Lokasi"
+                      sortKey="location_type"
+                      sort={divisionSort.sort}
+                      onToggle={divisionSort.toggleSort}
+                      className="min-w-[160px] w-[22%] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Posisi"
+                      sortKey="positions"
+                      sort={divisionSort.sort}
+                      onToggle={divisionSort.toggleSort}
+                      className="min-w-[100px] w-[14%] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Keterangan"
+                      sortKey="description"
+                      sort={divisionSort.sort}
+                      onToggle={divisionSort.toggleSort}
+                      className="min-w-[170px] w-[24%] px-4 py-3"
+                    />
+                    <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -1067,36 +1246,39 @@ export const ConfigurationPage: React.FC = () => {
                             {d.description || '-'}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openSimpleEdit(
-                                    d.id,
-                                    d.name,
-                                    d.description,
-                                    undefined,
-                                    d.code,
-                                    d.location_type_id
-                                  )
-                                }
-                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                              >
-                                <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDeleteTarget({
-                                    type: 'division',
-                                    id: d.id,
-                                    label: formatDivisionLabel(d),
-                                  })
-                                }
-                                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                            <div className="inline-flex justify-end">
+                              <RowActionMenu
+                                ariaLabel={`Aksi untuk ${formatDivisionLabel(d)}`}
+                                items={[
+                                  {
+                                    key: 'edit',
+                                    label: 'Ubah',
+                                    icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                    onClick: () =>
+                                      openSimpleEdit(
+                                        d.id,
+                                        d.name,
+                                        d.description,
+                                        undefined,
+                                        d.code,
+                                        d.location_type_id
+                                      ),
+                                  },
+                                  {
+                                    key: 'delete',
+                                    label: 'Hapus',
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    danger: true,
+                                    dividerBefore: true,
+                                    onClick: () =>
+                                      setDeleteTarget({
+                                        type: 'division',
+                                        id: d.id,
+                                        label: formatDivisionLabel(d),
+                                      }),
+                                  },
+                                ]}
+                              />
                             </div>
                           </td>
                         </tr>
@@ -1154,11 +1336,35 @@ export const ConfigurationPage: React.FC = () => {
             <table className="w-full min-w-[820px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[220px] px-4 py-3 font-semibold">Lokasi Penempatan</th>
-                  <th className="min-w-[140px] w-[18%] px-4 py-3 font-semibold">Area</th>
-                  <th className="min-w-[150px] w-[18%] px-4 py-3 font-semibold">Jenis Lokasi</th>
-                  <th className="min-w-[160px] w-[22%] px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Lokasi Penempatan"
+                    sortKey="label"
+                    sort={storeSort.sort}
+                    onToggle={storeSort.toggleSort}
+                    className="min-w-[220px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Area"
+                    sortKey="area"
+                    sort={storeSort.sort}
+                    onToggle={storeSort.toggleSort}
+                    className="min-w-[140px] w-[18%] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Jenis Lokasi"
+                    sortKey="location_type"
+                    sort={storeSort.sort}
+                    onToggle={storeSort.toggleSort}
+                    className="min-w-[150px] w-[18%] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Keterangan"
+                    sortKey="description"
+                    sort={storeSort.sort}
+                    onToggle={storeSort.toggleSort}
+                    className="min-w-[160px] w-[22%] px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -1201,36 +1407,39 @@ export const ConfigurationPage: React.FC = () => {
                           {s.description || '-'}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openSimpleEdit(
-                                  s.id,
-                                  s.name,
-                                  s.description,
-                                  s.area_id,
-                                  s.code,
-                                  s.location_type_id
-                                )
-                              }
-                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                            >
-                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDeleteTarget({
-                                  type: 'store',
-                                  id: s.id,
-                                  label: formatStoreLabel(s),
-                                })
-                              }
-                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                          <div className="inline-flex justify-end">
+                            <RowActionMenu
+                              ariaLabel={`Aksi untuk ${formatStoreLabel(s)}`}
+                              items={[
+                                {
+                                  key: 'edit',
+                                  label: 'Ubah',
+                                  icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                  onClick: () =>
+                                    openSimpleEdit(
+                                      s.id,
+                                      s.name,
+                                      s.description,
+                                      s.area_id,
+                                      s.code,
+                                      s.location_type_id
+                                    ),
+                                },
+                                {
+                                  key: 'delete',
+                                  label: 'Hapus',
+                                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onClick: () =>
+                                    setDeleteTarget({
+                                      type: 'store',
+                                      id: s.id,
+                                      label: formatStoreLabel(s),
+                                    }),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1283,10 +1492,28 @@ export const ConfigurationPage: React.FC = () => {
             <table className="w-full min-w-[740px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[220px] px-4 py-3 font-semibold">Posisi</th>
-                  <th className="min-w-[180px] w-[24%] px-4 py-3 font-semibold">Divisi</th>
-                  <th className="min-w-[180px] w-[26%] px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Posisi"
+                    sortKey="label"
+                    sort={positionSort.sort}
+                    onToggle={positionSort.toggleSort}
+                    className="min-w-[220px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Divisi"
+                    sortKey="division"
+                    sort={positionSort.sort}
+                    onToggle={positionSort.toggleSort}
+                    className="min-w-[180px] w-[24%] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Keterangan"
+                    sortKey="description"
+                    sort={positionSort.sort}
+                    onToggle={positionSort.toggleSort}
+                    className="min-w-[180px] w-[26%] px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -1333,37 +1560,40 @@ export const ConfigurationPage: React.FC = () => {
                           {pos.description || '-'}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openSimpleEdit(
-                                  pos.id,
-                                  pos.name,
-                                  pos.description,
-                                  undefined,
-                                  pos.code,
-                                  undefined,
-                                  pos.division_id
-                                )
-                              }
-                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                            >
-                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDeleteTarget({
-                                  type: 'position',
-                                  id: pos.id,
-                                  label: formatPositionLabel(pos),
-                                })
-                              }
-                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                          <div className="inline-flex justify-end">
+                            <RowActionMenu
+                              ariaLabel={`Aksi untuk ${formatPositionLabel(pos)}`}
+                              items={[
+                                {
+                                  key: 'edit',
+                                  label: 'Ubah',
+                                  icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                  onClick: () =>
+                                    openSimpleEdit(
+                                      pos.id,
+                                      pos.name,
+                                      pos.description,
+                                      undefined,
+                                      pos.code,
+                                      undefined,
+                                      pos.division_id
+                                    ),
+                                },
+                                {
+                                  key: 'delete',
+                                  label: 'Hapus',
+                                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onClick: () =>
+                                    setDeleteTarget({
+                                      type: 'position',
+                                      id: pos.id,
+                                      label: formatPositionLabel(pos),
+                                    }),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1412,9 +1642,21 @@ export const ConfigurationPage: React.FC = () => {
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[260px] px-4 py-3 font-semibold">Status Karyawan</th>
-                  <th className="min-w-[200px] w-[33%] px-4 py-3 font-semibold">Keterangan</th>
-                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Status Karyawan"
+                    sortKey="name"
+                    sort={empStatusSort.sort}
+                    onToggle={empStatusSort.toggleSort}
+                    className="min-w-[260px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Keterangan"
+                    sortKey="description"
+                    sort={empStatusSort.sort}
+                    onToggle={empStatusSort.toggleSort}
+                    className="min-w-[200px] w-[33%] px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -1440,27 +1682,31 @@ export const ConfigurationPage: React.FC = () => {
                         {es.description}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openSimpleEdit(es.id, es.name, es.description)}
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                type: 'employment_status',
-                                id: es.id,
-                                label: es.name,
-                              })
-                            }
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        <div className="inline-flex justify-end">
+                          <RowActionMenu
+                            ariaLabel={`Aksi untuk ${es.name}`}
+                            items={[
+                              {
+                                key: 'edit',
+                                label: 'Ubah',
+                                icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                onClick: () => openSimpleEdit(es.id, es.name, es.description),
+                              },
+                              {
+                                key: 'delete',
+                                label: 'Hapus',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerBefore: true,
+                                onClick: () =>
+                                  setDeleteTarget({
+                                    type: 'employment_status',
+                                    id: es.id,
+                                    label: es.name,
+                                  }),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1514,21 +1760,53 @@ export const ConfigurationPage: React.FC = () => {
             <table className="w-full min-w-[820px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[230px] px-4 py-3 font-semibold">Nama Rubrik</th>
-                  <th className="min-w-[115px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                    Maks. Terlambat
-                  </th>
-                  <th className="min-w-[135px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                    Maks. Tanpa Kabar
-                  </th>
-                  <th className="min-w-[130px] px-4 py-3 font-semibold">Rentang Bulan</th>
-                  <th className="min-w-[80px] px-4 py-3 font-semibold text-center whitespace-nowrap">
-                    Skala
-                  </th>
-                  <th className="min-w-[80px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                    Skor
-                  </th>
-                  <th className="min-w-[100px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Nama Rubrik"
+                    sortKey="name"
+                    sort={rubricSort.sort}
+                    onToggle={rubricSort.toggleSort}
+                    className="min-w-[230px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Maks. Terlambat"
+                    sortKey="max_late"
+                    sort={rubricSort.sort}
+                    onToggle={rubricSort.toggleSort}
+                    align="right"
+                    className="min-w-[115px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Maks. Tanpa Kabar"
+                    sortKey="max_absence"
+                    sort={rubricSort.sort}
+                    onToggle={rubricSort.toggleSort}
+                    align="right"
+                    className="min-w-[135px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Rentang Bulan"
+                    sortKey="month_range"
+                    sort={rubricSort.sort}
+                    onToggle={rubricSort.toggleSort}
+                    className="min-w-[130px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Skala"
+                    sortKey="scale"
+                    sort={rubricSort.sort}
+                    onToggle={rubricSort.toggleSort}
+                    align="center"
+                    className="min-w-[80px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Skor"
+                    sortKey="score"
+                    sort={rubricSort.sort}
+                    onToggle={rubricSort.toggleSort}
+                    align="right"
+                    className="min-w-[80px] px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -1574,34 +1852,38 @@ export const ConfigurationPage: React.FC = () => {
                         )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingRubricId(r.id);
-                              setRubricState({
-                                ...structuredClone(r),
-                                score_scale: getRubricScale(r),
-                              });
-                              setRubricOpen(true);
-                            }}
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                type: 'presence_rubric',
-                                id: r.id,
-                                label: r.name,
-                              })
-                            }
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        <div className="inline-flex justify-end">
+                          <RowActionMenu
+                            ariaLabel={`Aksi untuk ${r.name}`}
+                            items={[
+                              {
+                                key: 'edit',
+                                label: 'Ubah',
+                                icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                onClick: () => {
+                                  setEditingRubricId(r.id);
+                                  setRubricState({
+                                    ...structuredClone(r),
+                                    score_scale: getRubricScale(r),
+                                  });
+                                  setRubricOpen(true);
+                                },
+                              },
+                              {
+                                key: 'delete',
+                                label: 'Hapus',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerBefore: true,
+                                onClick: () =>
+                                  setDeleteTarget({
+                                    type: 'presence_rubric',
+                                    id: r.id,
+                                    label: r.name,
+                                  }),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -1650,18 +1932,37 @@ export const ConfigurationPage: React.FC = () => {
                   <table className="w-full min-w-[620px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
-                        <th className="min-w-[200px] px-3.5 py-2.5 font-semibold">
-                          Kelompok Penilaian
-                        </th>
-                        <th className="min-w-[140px] px-3 py-2.5 font-semibold text-center whitespace-nowrap">
-                          SuperUser Lihat Penilai
-                        </th>
-                        <th className="min-w-[130px] px-3 py-2.5 font-semibold text-center whitespace-nowrap">
-                          Admin Lihat Penilai
-                        </th>
-                        <th className="min-w-[130px] px-3 py-2.5 font-semibold text-center whitespace-nowrap">
-                          Admin Akses Skor
-                        </th>
+                        <SortableTh
+                          label="Kelompok Penilaian"
+                          sortKey="name"
+                          sort={accessGroupSort.sort}
+                          onToggle={accessGroupSort.toggleSort}
+                          className="min-w-[200px] px-3.5 py-2.5"
+                        />
+                        <SortableTh
+                          label="SuperUser Lihat Penilai"
+                          sortKey="su_view"
+                          sort={accessGroupSort.sort}
+                          onToggle={accessGroupSort.toggleSort}
+                          align="center"
+                          className="min-w-[140px] px-3 py-2.5"
+                        />
+                        <SortableTh
+                          label="Admin Lihat Penilai"
+                          sortKey="admin_view"
+                          sort={accessGroupSort.sort}
+                          onToggle={accessGroupSort.toggleSort}
+                          align="center"
+                          className="min-w-[130px] px-3 py-2.5"
+                        />
+                        <SortableTh
+                          label="Admin Akses Skor"
+                          sortKey="admin_score"
+                          sort={accessGroupSort.sort}
+                          onToggle={accessGroupSort.toggleSort}
+                          align="center"
+                          className="min-w-[130px] px-3 py-2.5"
+                        />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 bg-white dark:bg-slate-900">

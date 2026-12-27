@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Award,
   ChevronRight,
+  Copy,
   Edit2,
   Folder,
   FolderOpen,
@@ -20,6 +21,14 @@ import { getEmploymentStatusOptions, formatPositionLabel } from '../utils/format
 import { isAllYearsStandard } from '../utils/scoringEngine';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
+import {
+  ReorderButtons,
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+  type SortableValue,
+} from '../components/TableActions';
 import type {
   AssessmentStandard,
   DeletedRecordEntry,
@@ -336,7 +345,45 @@ export const AssessmentStandardsPage: React.FC = () => {
     [db.assessment_groups, db.positions]
   );
 
-  const globalTable = useTableState(db.assessment_standards, {
+  const stdSortGetters = useMemo<
+    Record<
+      'group' | 'employment_status' | 'position' | 'year' | 'mode' | 'detail',
+      (std: AssessmentStandard) => SortableValue
+    >
+  >(
+    () => ({
+      group: (std) =>
+        db.assessment_groups.find((g) => g.id === std.assessment_group_id)?.name ||
+        std.assessment_group_id,
+      employment_status: (std) =>
+        (std.employment_status || '').trim() || 'Semua Jenis Karyawan',
+      position: (std) => {
+        const pos = db.positions.find((p) => p.id === std.position_id);
+        return pos ? formatPositionLabel(pos) : std.position_id;
+      },
+      year: (std) => (isAllYearsStandard(std) ? 99999 : Number(std.year || 0)),
+      mode: (std) => std.mode,
+      detail: (std) =>
+        std.mode === 'Batas Aman'
+          ? Number(std.passing_score ?? 0)
+          : std.intervals.map((i) => `${i.min_score}-${i.max_score}:${i.label}`).join(' '),
+    }),
+    [db.assessment_groups, db.positions]
+  );
+
+  const globalSort = useColumnSort<
+    'group' | 'employment_status' | 'position' | 'year' | 'mode' | 'detail'
+  >();
+  const folderSort = useColumnSort<
+    'group' | 'employment_status' | 'position' | 'year' | 'mode' | 'detail'
+  >();
+
+  const sortedGlobalStandards = useMemo(
+    () => sortRowsByState(db.assessment_standards, globalSort.sort, stdSortGetters),
+    [db.assessment_standards, globalSort.sort, stdSortGetters]
+  );
+
+  const globalTable = useTableState(sortedGlobalStandards, {
     filterFn: matchStandard,
   });
 
@@ -349,7 +396,14 @@ export const AssessmentStandardsPage: React.FC = () => {
     );
   }, [db.assessment_standards, selectedFolder, groupIdSet]);
 
-  const folderTable = useTableState(folderStandards, { filterFn: matchStandard });
+  const sortedFolderStandards = useMemo(
+    () => sortRowsByState(folderStandards, folderSort.sort, stdSortGetters),
+    [folderStandards, folderSort.sort, stdSortGetters]
+  );
+
+  const folderTable = useTableState(sortedFolderStandards, {
+    filterFn: matchStandard,
+  });
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.menu !== 'assessment-standards') return;
@@ -491,6 +545,85 @@ export const AssessmentStandardsPage: React.FC = () => {
       ],
     });
     setFormOpen(true);
+  };
+
+  const cloneIntervalsWithNewIds = (intervals: StandardInterval[]): StandardInterval[] =>
+    intervals.map((iv) => ({ ...structuredClone(iv), id: newUuid() }));
+
+  const clonePsychometricConfigWithNewIds = (
+    cfg?: PsychometricStandardConfig
+  ): PsychometricStandardConfig => {
+    if (!cfg) return createDefaultPsychometricConfig(db.question_groups);
+    const cloned = structuredClone(cfg);
+    cloned.dimension_default_intervals = cloneIntervalsWithNewIds(
+      cloned.dimension_default_intervals || []
+    );
+    const nextOverrides: Record<string, StandardInterval[]> = {};
+    for (const [k, list] of Object.entries(cloned.dimension_standard_overrides || {})) {
+      nextOverrides[k] = cloneIntervalsWithNewIds(list || []);
+    }
+    cloned.dimension_standard_overrides = nextOverrides;
+    cloned.dominance_rules = (cloned.dominance_rules || []).map((rule) => ({
+      ...rule,
+      id: newUuid(),
+    }));
+    return cloned;
+  };
+
+  const openDuplicate = (std: AssessmentStandard) => {
+    const isAll = isAllYearsStandard(std);
+    const fallbackYear =
+      std.year && Number.isFinite(std.year) ? std.year : new Date().getFullYear() || 2026;
+    setEditingId(null);
+    setPendingSubTrash([]);
+    setYearDraft(fallbackYear);
+    setFormState({
+      assessment_group_id: std.assessment_group_id,
+      is_all_years: isAll,
+      year: isAll ? null : fallbackYear,
+      items: [
+        {
+          id: newUuid(),
+          employment_status: (std.employment_status || '').trim(),
+          position_id: std.position_id,
+          mode: std.mode,
+          passing_score: std.passing_score ?? 75,
+          intervals:
+            std.intervals && std.intervals.length > 0
+              ? cloneIntervalsWithNewIds(std.intervals)
+              : std.mode === 'Psikotest / Profiling Dimensi'
+                ? createDefaultPsychometricIntervals('normalized_100')
+                : createDefaultIntervals(),
+          psychometric_config: clonePsychometricConfigWithNewIds(
+            std.psychometric_config ?? undefined
+          ),
+        },
+      ],
+    });
+    setFormOpen(true);
+  };
+
+  const duplicateDraftItem = (itemId: string) => {
+    setFormState((prev) => {
+      if (!prev) return prev;
+      const idx = prev.items.findIndex((it) => it.id === itemId);
+      if (idx === -1) return prev;
+      const source = prev.items[idx];
+      const clonedItem: StandardDraftItem = {
+        id: newUuid(),
+        employment_status: source.employment_status,
+        position_id: source.position_id,
+        mode: source.mode,
+        passing_score: source.passing_score,
+        intervals: cloneIntervalsWithNewIds(source.intervals || []),
+        psychometric_config: clonePsychometricConfigWithNewIds(
+          source.psychometric_config
+        ),
+      };
+      const nextItems = [...prev.items];
+      nextItems.splice(idx + 1, 0, clonedItem);
+      return { ...prev, items: nextItems };
+    });
   };
 
   const handleAddDraftItem = () => {
@@ -868,36 +1001,40 @@ export const AssessmentStandardsPage: React.FC = () => {
         </td>
         {canEdit && (
           <td className="px-4 py-3 text-right whitespace-nowrap">
-            <div className="inline-flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => openEdit(std)}
-                title="Ubah standar penilaian"
-                aria-label="Ubah standar penilaian"
-                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setDeleteTarget({
-                    type: 'standard',
-                    id: std.id,
-                    label: `${ag?.name || std.assessment_group_id} · ${
-                      empTypeLabel || 'Semua Jenis'
-                    } · ${pos ? formatPositionLabel(pos) : std.position_id} (${
-                      isAllYearsStandard(std) ? 'Semua Tahun' : std.year
-                    })`,
-                  })
-                }
-                title="Hapus standar penilaian"
-                aria-label="Hapus standar penilaian"
-                className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <RowActionMenu
+              ariaLabel={`Aksi standar ${pos ? formatPositionLabel(pos) : std.position_id}`}
+              items={[
+                {
+                  key: 'duplicate',
+                  label: 'Duplikasi',
+                  icon: <Copy className="h-3.5 w-3.5" />,
+                  onClick: () => openDuplicate(std),
+                },
+                {
+                  key: 'edit',
+                  label: 'Ubah',
+                  icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                  onClick: () => openEdit(std),
+                },
+                {
+                  key: 'delete',
+                  label: 'Hapus',
+                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                  danger: true,
+                  dividerBefore: true,
+                  onClick: () =>
+                    setDeleteTarget({
+                      type: 'standard',
+                      id: std.id,
+                      label: `${ag?.name || std.assessment_group_id} · ${
+                        empTypeLabel || 'Semua Jenis'
+                      } · ${pos ? formatPositionLabel(pos) : std.position_id} (${
+                        isAllYearsStandard(std) ? 'Semua Tahun' : std.year
+                      })`,
+                    }),
+                },
+              ]}
+            />
           </td>
         )}
       </tr>
@@ -1057,19 +1194,44 @@ export const AssessmentStandardsPage: React.FC = () => {
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
-                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Jenis Karyawan
-                      </th>
-                      <th className="min-w-[155px] px-4 py-2.5 font-semibold">Posisi</th>
-                      <th className="min-w-[105px] px-4 py-2.5 font-semibold text-center whitespace-nowrap">
-                        Tahun
-                      </th>
-                      <th className="min-w-[125px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Mode Standar
-                      </th>
-                      <th className="min-w-[260px] px-4 py-2.5 font-semibold">Detail Ketentuan</th>
+                      <SortableTh
+                        label="Jenis Karyawan"
+                        sortKey="employment_status"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[130px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Posisi"
+                        sortKey="position"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[155px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Tahun"
+                        sortKey="year"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        align="center"
+                        className="min-w-[105px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Mode Standar"
+                        sortKey="mode"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[125px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Detail Ketentuan"
+                        sortKey="detail"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[260px] px-4 py-2.5"
+                      />
                       {canEdit && (
-                        <th className="min-w-[95px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                        <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                           Aksi
                         </th>
                       )}
@@ -1193,48 +1355,31 @@ export const AssessmentStandardsPage: React.FC = () => {
 
                       <div className="flex shrink-0 items-center gap-2 ml-auto">
                         {canEdit && !section.isVirtual && (
-                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
-                            <button
-                              type="button"
-                              disabled={nonVirtualIdx <= 0}
-                              onClick={() => moveAssessmentGroup(section.id, 'up')}
-                              title={`Naikkan urutan "${section.name}"`}
-                              aria-label={`Naikkan urutan ${section.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={nonVirtualIdx >= nonVirtualCount - 1}
-                              onClick={() => moveAssessmentGroup(section.id, 'down')}
-                              title={`Turunkan urutan "${section.name}"`}
-                              aria-label={`Turunkan urutan ${section.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                          <ReorderButtons
+                            canMoveUp={nonVirtualIdx > 0}
+                            canMoveDown={nonVirtualIdx < nonVirtualCount - 1}
+                            onMoveUp={() => moveAssessmentGroup(section.id, 'up')}
+                            onMoveDown={() => moveAssessmentGroup(section.id, 'down')}
+                          />
                         )}
-                        {canEdit && !section.isVirtual && (
-                          <button
-                            type="button"
-                            onClick={() => openCreate(section.id)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                          >
-                            <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            Tambah
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => enterFolder(section.id)}
-                          aria-label={`Buka kelompok ${section.name}`}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                        >
-                          <span>Buka</span>
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </button>
+                        <RowActionMenu
+                          ariaLabel={`Aksi folder ${section.name}`}
+                          items={[
+                            {
+                              key: 'open',
+                              label: 'Buka Folder',
+                              icon: <ChevronRight className="h-3.5 w-3.5" />,
+                              onClick: () => enterFolder(section.id),
+                            },
+                            {
+                              key: 'add',
+                              label: 'Tambah Standar',
+                              icon: <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                              hidden: !(canEdit && !section.isVirtual),
+                              onClick: () => openCreate(section.id),
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
                   );
@@ -1272,20 +1417,51 @@ export const AssessmentStandardsPage: React.FC = () => {
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
-                      <th className="min-w-[160px] px-4 py-2.5 font-semibold">Kelompok</th>
-                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Jenis Karyawan
-                      </th>
-                      <th className="min-w-[155px] px-4 py-2.5 font-semibold">Posisi</th>
-                      <th className="min-w-[105px] px-4 py-2.5 font-semibold text-center whitespace-nowrap">
-                        Tahun
-                      </th>
-                      <th className="min-w-[125px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Mode Standar
-                      </th>
-                      <th className="min-w-[260px] px-4 py-2.5 font-semibold">Detail Ketentuan</th>
+                      <SortableTh
+                        label="Kelompok"
+                        sortKey="group"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[160px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Jenis Karyawan"
+                        sortKey="employment_status"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[130px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Posisi"
+                        sortKey="position"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[155px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Tahun"
+                        sortKey="year"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        align="center"
+                        className="min-w-[105px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Mode Standar"
+                        sortKey="mode"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[125px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Detail Ketentuan"
+                        sortKey="detail"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[260px] px-4 py-2.5"
+                      />
                       {canEdit && (
-                        <th className="min-w-[95px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                        <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                           Aksi
                         </th>
                       )}
@@ -1539,21 +1715,32 @@ export const AssessmentStandardsPage: React.FC = () => {
                       className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3"
                     >
                       {!editingId && (
-                        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/70 pb-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/70 pb-2">
                           <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 tabular-nums">
                             Standar #{itemIdx + 1}
                           </span>
-                          {formState.items.length > 1 && (
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => removeDraftItem(item.id)}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                              title={`Hapus Standar #${itemIdx + 1}`}
+                              onClick={() => duplicateDraftItem(item.id)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                              title={`Duplikasi Standar #${itemIdx + 1}`}
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Hapus Baris
+                              <Copy className="h-3.5 w-3.5" />
+                              Duplikasi
                             </button>
-                          )}
+                            {formState.items.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeDraftItem(item.id)}
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer whitespace-nowrap"
+                                title={`Hapus Standar #${itemIdx + 1}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Hapus Baris
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
 

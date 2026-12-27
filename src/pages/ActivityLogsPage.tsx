@@ -34,6 +34,12 @@ import {
   useTableState,
   type TableFilterField,
 } from '../components/TableControls';
+import {
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
 
 const ACTION_LABELS: Record<
   string,
@@ -285,7 +291,23 @@ export const ActivityLogsPage: React.FC = () => {
     [dateFrom, dateTo]
   );
 
-  const table = useTableState(sortedLogs, { filterFn, initialPageSize: 25 });
+  const logSort = useColumnSort<
+    'occurred_at' | 'actor' | 'module' | 'action' | 'summary' | 'location'
+  >();
+  const displaySortedLogs = useMemo(
+    () =>
+      sortRowsByState(sortedLogs, logSort.sort, {
+        occurred_at: (log) => log.occurred_at,
+        actor: (log) => log.actor_name,
+        module: (log) => log.module_name,
+        action: (log) => ACTION_LABELS[log.action_type]?.label || log.action_type,
+        summary: (log) => log.summary,
+        location: (log) => log.store_label || log.area_label || '',
+      }),
+    [sortedLogs, logSort.sort]
+  );
+
+  const table = useTableState(displaySortedLogs, { filterFn, initialPageSize: 25 });
 
   // Trash table filter configuration
   const trashModuleOptions = useMemo(() => {
@@ -377,7 +399,19 @@ export const ActivityLogsPage: React.FC = () => {
     [trashDateFrom, trashDateTo]
   );
 
-  const trashTable = useTableState(sortedTrash, {
+  const trashSort = useColumnSort<'deleted_at' | 'item' | 'module' | 'actor'>();
+  const displaySortedTrash = useMemo(
+    () =>
+      sortRowsByState(sortedTrash, trashSort.sort, {
+        deleted_at: (item) => item.deleted_at,
+        item: (item) => item.item_label,
+        module: (item) => item.module_name,
+        actor: (item) => item.deleted_by_name,
+      }),
+    [sortedTrash, trashSort.sort]
+  );
+
+  const trashTable = useTableState(displaySortedTrash, {
     filterFn: trashFilterFn,
     initialPageSize: 25,
   });
@@ -553,20 +587,50 @@ export const ActivityLogsPage: React.FC = () => {
               <table className="w-full min-w-[1200px] border-collapse text-left text-xs">
                 <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                   <tr>
-                    <th className="min-w-[160px] px-4 py-3 font-semibold whitespace-nowrap">
-                      Waktu &amp; Tanggal
-                    </th>
-                    <th className="min-w-[190px] px-4 py-3 font-semibold">Pelaku Aktivitas</th>
-                    <th className="min-w-[170px] px-4 py-3 font-semibold">Menu / Modul</th>
-                    <th className="min-w-[120px] px-4 py-3 font-semibold whitespace-nowrap">
-                      Jenis Aksi
-                    </th>
-                    <th className="min-w-[320px] px-4 py-3 font-semibold">
-                      Detail / Ringkasan Perubahan
-                    </th>
-                    <th className="min-w-[160px] px-4 py-3 font-semibold">Toko / Area</th>
-                    <th className="min-w-[150px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                      Rincian
+                    <SortableTh
+                      label="Waktu & Tanggal"
+                      sortKey="occurred_at"
+                      sort={logSort.sort}
+                      onToggle={logSort.toggleSort}
+                      className="min-w-[160px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Pelaku Aktivitas"
+                      sortKey="actor"
+                      sort={logSort.sort}
+                      onToggle={logSort.toggleSort}
+                      className="min-w-[190px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Menu / Modul"
+                      sortKey="module"
+                      sort={logSort.sort}
+                      onToggle={logSort.toggleSort}
+                      className="min-w-[170px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Jenis Aksi"
+                      sortKey="action"
+                      sort={logSort.sort}
+                      onToggle={logSort.toggleSort}
+                      className="min-w-[120px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Detail / Ringkasan Perubahan"
+                      sortKey="summary"
+                      sort={logSort.sort}
+                      onToggle={logSort.toggleSort}
+                      className="min-w-[320px] px-4 py-3"
+                    />
+                    <SortableTh
+                      label="Toko / Area"
+                      sortKey="location"
+                      sort={logSort.sort}
+                      onToggle={logSort.toggleSort}
+                      className="min-w-[160px] px-4 py-3"
+                    />
+                    <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                      Aksi
                     </th>
                   </tr>
                 </thead>
@@ -656,26 +720,26 @@ export const ActivityLogsPage: React.FC = () => {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {matchingTrash && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRestoreEntry(matchingTrash)}
-                                  title="Pulihkan kembali data ini ke daftar aktif"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
-                                >
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                  Restore
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setSelectedLog(log)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                              >
-                                <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                                Detail
-                              </button>
+                            <div className="inline-flex items-center justify-end">
+                              <RowActionMenu
+                                ariaLabel={`Aksi untuk log ${log.module_name}`}
+                                items={[
+                                  {
+                                    key: 'detail',
+                                    label: 'Detail',
+                                    icon: <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                    onClick: () => setSelectedLog(log),
+                                  },
+                                  {
+                                    key: 'restore',
+                                    label: 'Restore',
+                                    icon: <RotateCcw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />,
+                                    hidden: !matchingTrash,
+                                    dividerBefore: true,
+                                    onClick: () => matchingTrash && handleRestoreEntry(matchingTrash),
+                                  },
+                                ]}
+                              />
                             </div>
                           </td>
                         </tr>
@@ -751,17 +815,35 @@ export const ActivityLogsPage: React.FC = () => {
             <table className="w-full min-w-[1060px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[160px] px-4 py-3 font-semibold whitespace-nowrap">
-                    Waktu Dihapus
-                  </th>
-                  <th className="min-w-[300px] px-4 py-3 font-semibold">
-                    Item Terhapus &amp; Detail
-                  </th>
-                  <th className="min-w-[180px] px-4 py-3 font-semibold">
-                    Modul &amp; Cakupan
-                  </th>
-                  <th className="min-w-[190px] px-4 py-3 font-semibold">Dihapus Oleh</th>
-                  <th className="min-w-[230px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Waktu Dihapus"
+                    sortKey="deleted_at"
+                    sort={trashSort.sort}
+                    onToggle={trashSort.toggleSort}
+                    className="min-w-[160px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Item Terhapus & Detail"
+                    sortKey="item"
+                    sort={trashSort.sort}
+                    onToggle={trashSort.toggleSort}
+                    className="min-w-[300px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Modul & Cakupan"
+                    sortKey="module"
+                    sort={trashSort.sort}
+                    onToggle={trashSort.toggleSort}
+                    className="min-w-[180px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Dihapus Oleh"
+                    sortKey="actor"
+                    sort={trashSort.sort}
+                    onToggle={trashSort.toggleSort}
+                    className="min-w-[190px] px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -822,31 +904,32 @@ export const ActivityLogsPage: React.FC = () => {
                         </p>
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedTrash(item)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                          >
-                            <Eye className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                            Detail
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleRestoreEntry(item)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            Restore
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPermanentDeleteTarget(item)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50/60 dark:bg-red-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer whitespace-nowrap"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Hapus
-                          </button>
+                        <div className="inline-flex items-center justify-end">
+                          <RowActionMenu
+                            ariaLabel={`Aksi untuk ${item.item_label}`}
+                            items={[
+                              {
+                                key: 'detail',
+                                label: 'Detail',
+                                icon: <Eye className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />,
+                                onClick: () => setSelectedTrash(item),
+                              },
+                              {
+                                key: 'restore',
+                                label: 'Restore',
+                                icon: <RotateCcw className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />,
+                                onClick: () => handleRestoreEntry(item),
+                              },
+                              {
+                                key: 'delete',
+                                label: 'Hapus Permanen',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerBefore: true,
+                                onClick: () => setPermanentDeleteTarget(item),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Database, Edit2, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
@@ -18,6 +18,12 @@ import {
   TableToolbar,
   useTableState,
 } from '../components/TableControls';
+import {
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
 
 export const AnswerOptionsPage: React.FC = () => {
   const {
@@ -45,7 +51,19 @@ export const AnswerOptionsPage: React.FC = () => {
     );
   }, []);
 
-  const table = useTableState(db.answer_options, { filterFn });
+  const { sort, toggleSort } = useColumnSort<'description' | 'notes' | 'score'>();
+
+  const sortedOptions = useMemo(
+    () =>
+      sortRowsByState(db.answer_options, sort, {
+        description: (opt) => opt.description,
+        notes: (opt) => opt.notes || '',
+        score: (opt) => opt.score,
+      }),
+    [db.answer_options, sort]
+  );
+
+  const table = useTableState(sortedOptions, { filterFn });
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.menu !== 'answer-options') return;
@@ -162,12 +180,29 @@ export const AnswerOptionsPage: React.FC = () => {
             <table className="w-full min-w-[680px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[240px] px-4 py-3 font-semibold">Deskripsi Opsi</th>
-                  <th className="min-w-[190px] w-[30%] px-4 py-3 font-semibold">Catatan</th>
-                  <th className="min-w-[90px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
-                    Nilai
-                  </th>
-                  <th className="min-w-[100px] w-24 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Deskripsi Opsi"
+                    sortKey="description"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[240px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Catatan"
+                    sortKey="notes"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[190px] w-[30%] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Nilai"
+                    sortKey="score"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    align="right"
+                    className="min-w-[90px] w-24 px-4 py-3"
+                  />
+                  <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -188,21 +223,26 @@ export const AnswerOptionsPage: React.FC = () => {
                         {opt.score}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEdit(opt)}
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(opt)}
-                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-1.5 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                        <div className="inline-flex items-center justify-end">
+                          <RowActionMenu
+                            ariaLabel={`Aksi untuk ${opt.description}`}
+                            items={[
+                              {
+                                key: 'edit',
+                                label: 'Ubah',
+                                icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                onClick: () => openEdit(opt),
+                              },
+                              {
+                                key: 'delete',
+                                label: 'Hapus',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerBefore: true,
+                                onClick: () => setDeleteTarget(opt),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>

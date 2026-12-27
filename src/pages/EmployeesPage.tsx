@@ -1514,23 +1514,25 @@ export const EmployeesPage: React.FC = () => {
                           type="button"
                           onClick={() =>
                             setColumnSort((prev) =>
-                              prev?.key === col.key && prev.dir === 'asc'
-                                ? { key: col.key, dir: 'desc' }
-                                : { key: col.key, dir: 'asc' }
+                              !prev || prev.key !== col.key
+                                ? { key: col.key, dir: 'asc' }
+                                : prev.dir === 'asc'
+                                  ? { key: col.key, dir: 'desc' }
+                                  : null
                             )
                           }
                           title={
                             isAsc
                               ? `${col.label}: A–Z (klik untuk Z–A)`
                               : isDesc
-                                ? `${col.label}: Z–A (klik untuk A–Z)`
+                                ? `${col.label}: Z–A (klik untuk urutan default)`
                                 : `Urutkan ${col.label} (A–Z)`
                           }
                           aria-label={
                             isAsc
                               ? `${col.label}, urut A sampai Z. Klik untuk ubah ke Z sampai A`
                               : isDesc
-                                ? `${col.label}, urut Z sampai A. Klik untuk ubah ke A sampai Z`
+                                ? `${col.label}, urut Z sampai A. Klik untuk kembali ke urutan default`
                                 : `Urutkan kolom ${col.label} dari A sampai Z`
                           }
                           className={`group inline-flex max-w-full items-center gap-1 rounded-md -mx-1.5 px-1.5 py-0.5 text-left transition-colors cursor-pointer ${

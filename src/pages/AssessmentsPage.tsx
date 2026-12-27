@@ -29,6 +29,14 @@ import { stripHtmlToPlainText } from '../utils/richText';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
 import {
+  ReorderButtons,
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+  type SortableValue,
+} from '../components/TableActions';
+import {
   getCurrentCalendarQuarter,
   getQuarterMonthsSummary,
 } from '../utils/quarterlyRoleResolver';
@@ -367,7 +375,35 @@ export const AssessmentsPage: React.FC = () => {
     [db.stores]
   );
 
-  const globalTable = useTableState(db.assessments, { filterFn: matchAssessment });
+  const asmSortGetters = useMemo<
+    Record<
+      'name' | 'group' | 'mode' | 'quota' | 'status',
+      (asm: Assessment) => SortableValue
+    >
+  >(
+    () => ({
+      name: (asm) => `${asm.initial} ${asm.name}`,
+      group: (asm) =>
+        db.assessment_groups.find((g) => g.id === asm.assessment_group_id)?.name ||
+        asm.assessment_group_id,
+      mode: (asm) => asm.scheduling_mode,
+      quota: (asm) => Number(asm.assessor_quota || 0),
+      status: (asm) => (asm.is_active ? 'Aktif' : 'Non-Aktif'),
+    }),
+    [db.assessment_groups]
+  );
+
+  const globalSort = useColumnSort<'name' | 'group' | 'mode' | 'quota' | 'status'>();
+  const folderSort = useColumnSort<'name' | 'group' | 'mode' | 'quota' | 'status'>();
+
+  const sortedGlobalAssessments = useMemo(
+    () => sortRowsByState(db.assessments, globalSort.sort, asmSortGetters),
+    [db.assessments, globalSort.sort, asmSortGetters]
+  );
+
+  const globalTable = useTableState(sortedGlobalAssessments, {
+    filterFn: matchAssessment,
+  });
 
   const folderAssessments = useMemo(() => {
     if (!selectedFolder) return [];
@@ -378,7 +414,14 @@ export const AssessmentsPage: React.FC = () => {
     );
   }, [db.assessments, selectedFolder, groupIdSet]);
 
-  const folderTable = useTableState(folderAssessments, { filterFn: matchAssessment });
+  const sortedFolderAssessments = useMemo(
+    () => sortRowsByState(folderAssessments, folderSort.sort, asmSortGetters),
+    [folderAssessments, folderSort.sort, asmSortGetters]
+  );
+
+  const folderTable = useTableState(sortedFolderAssessments, {
+    filterFn: matchAssessment,
+  });
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.menu !== 'assessments') return;
@@ -607,23 +650,32 @@ export const AssessmentsPage: React.FC = () => {
     setFormOpen(true);
   };
 
-  // Duplikasi (Clone) feature -> creates inactive draft copy
+  // Duplikasi (Clone) feature -> opens pop-up pre-filled with a cloned draft ready to edit before saving
   const handleDuplicate = (asm: Assessment) => {
-    const cloned: Assessment = {
-      ...structuredClone(asm),
-      id: newUuid(),
-      initial: `${asm.initial}-COPY`,
-      name: `${asm.name} (Salinan Draf)`,
-      is_active: false,
-    };
-    mutateDb((prev) => ({
-      ...prev,
-      assessments: [cloned, ...prev.assessments],
-    }));
-    showToast(
-      'Penilaian Diduplikasi',
-      `Salinan draf "${cloned.name}" dibuat dalam status Non-Aktif untuk disesuaikan.`
-    );
+    openEdit(asm);
+    setEditingId(null);
+    setPendingSubTrash([]);
+    setFormState((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        id: newUuid(),
+        initial: prev.initial.endsWith('-COPY')
+          ? prev.initial
+          : `${prev.initial}-COPY`,
+        name: prev.name.includes('(Salinan)')
+          ? prev.name
+          : `${prev.name} (Salinan)`,
+        question_blocks: prev.question_blocks.map((b) => ({
+          ...b,
+          id: newUuid(),
+        })),
+        assessor_rules: prev.assessor_rules.map((r) => ({
+          ...r,
+          id: newUuid(),
+        })),
+      };
+    });
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -1226,33 +1278,31 @@ export const AssessmentsPage: React.FC = () => {
           </p>
         </td>
         <td className="px-4 py-3 text-right whitespace-nowrap">
-          <div className="inline-flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleDuplicate(asm)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-              Duplikasi
-            </button>
-            <button
-              type="button"
-              onClick={() => openEdit(asm)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-              Ubah
-            </button>
-            <button
-              type="button"
-              onClick={() => setDeleteTarget({ kind: 'assessment', item: asm })}
-              title="Hapus instrumen penilaian"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:border-red-200 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Hapus
-            </button>
-          </div>
+          <RowActionMenu
+            ariaLabel={`Aksi instrumen ${asm.name}`}
+            items={[
+              {
+                key: 'duplicate',
+                label: 'Duplikasi',
+                icon: <Copy className="h-3.5 w-3.5" />,
+                onClick: () => handleDuplicate(asm),
+              },
+              {
+                key: 'edit',
+                label: 'Ubah',
+                icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                onClick: () => openEdit(asm),
+              },
+              {
+                key: 'delete',
+                label: 'Hapus',
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                danger: true,
+                dividerBefore: true,
+                onClick: () => setDeleteTarget({ kind: 'assessment', item: asm }),
+              },
+            ]}
+          />
         </td>
       </tr>
     );
@@ -1409,17 +1459,36 @@ export const AssessmentsPage: React.FC = () => {
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
-                      <th className="min-w-[240px] px-4 py-2.5 font-semibold">
-                        Inisial &amp; Nama Penilaian
-                      </th>
-                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Tipe / Mode
-                      </th>
-                      <th className="min-w-[110px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
-                        Kuota Penilai
-                      </th>
-                      <th className="min-w-[200px] px-4 py-2.5 font-semibold">Status &amp; Flags</th>
-                      <th className="min-w-[210px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                      <SortableTh
+                        label="Inisial & Nama Penilaian"
+                        sortKey="name"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[240px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Tipe / Mode"
+                        sortKey="mode"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[130px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Kuota Penilai"
+                        sortKey="quota"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        align="right"
+                        className="min-w-[110px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Status & Flags"
+                        sortKey="status"
+                        sort={folderSort.sort}
+                        onToggle={folderSort.toggleSort}
+                        className="min-w-[200px] px-4 py-2.5"
+                      />
+                      <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Aksi
                       </th>
                     </tr>
@@ -1541,48 +1610,31 @@ export const AssessmentsPage: React.FC = () => {
 
                       <div className="flex shrink-0 items-center gap-2 ml-auto">
                         {!section.isVirtual && (
-                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
-                            <button
-                              type="button"
-                              disabled={nonVirtualIdx <= 0}
-                              onClick={() => moveAssessmentGroup(section.id, 'up')}
-                              title={`Naikkan urutan "${section.name}"`}
-                              aria-label={`Naikkan urutan ${section.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              <ArrowUp className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={nonVirtualIdx >= nonVirtualCount - 1}
-                              onClick={() => moveAssessmentGroup(section.id, 'down')}
-                              title={`Turunkan urutan "${section.name}"`}
-                              aria-label={`Turunkan urutan ${section.name}`}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                            >
-                              <ArrowDown className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                          <ReorderButtons
+                            canMoveUp={nonVirtualIdx > 0}
+                            canMoveDown={nonVirtualIdx < nonVirtualCount - 1}
+                            onMoveUp={() => moveAssessmentGroup(section.id, 'up')}
+                            onMoveDown={() => moveAssessmentGroup(section.id, 'down')}
+                          />
                         )}
-                        {!section.isVirtual && (
-                          <button
-                            type="button"
-                            onClick={() => openCreate(section.id)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                          >
-                            <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            Tambah
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => enterFolder(section.id)}
-                          aria-label={`Buka kelompok ${section.name}`}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                        >
-                          <span>Buka</span>
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </button>
+                        <RowActionMenu
+                          ariaLabel={`Aksi folder ${section.name}`}
+                          items={[
+                            {
+                              key: 'open',
+                              label: 'Buka Folder',
+                              icon: <ChevronRight className="h-3.5 w-3.5" />,
+                              onClick: () => enterFolder(section.id),
+                            },
+                            {
+                              key: 'add',
+                              label: 'Tambah Penilaian',
+                              icon: <Plus className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                              hidden: section.isVirtual,
+                              onClick: () => openCreate(section.id),
+                            },
+                          ]}
+                        />
                       </div>
                     </div>
                   );
@@ -1620,18 +1672,43 @@ export const AssessmentsPage: React.FC = () => {
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
                     <tr>
                       <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">No</th>
-                      <th className="min-w-[240px] px-4 py-2.5 font-semibold">
-                        Inisial &amp; Nama Penilaian
-                      </th>
-                      <th className="min-w-[160px] px-4 py-2.5 font-semibold">Kelompok</th>
-                      <th className="min-w-[130px] px-4 py-2.5 font-semibold whitespace-nowrap">
-                        Tipe / Mode
-                      </th>
-                      <th className="min-w-[110px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
-                        Kuota Penilai
-                      </th>
-                      <th className="min-w-[200px] px-4 py-2.5 font-semibold">Status &amp; Flags</th>
-                      <th className="min-w-[210px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                      <SortableTh
+                        label="Inisial & Nama Penilaian"
+                        sortKey="name"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[240px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Kelompok"
+                        sortKey="group"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[160px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Tipe / Mode"
+                        sortKey="mode"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[130px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Kuota Penilai"
+                        sortKey="quota"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        align="right"
+                        className="min-w-[110px] px-4 py-2.5"
+                      />
+                      <SortableTh
+                        label="Status & Flags"
+                        sortKey="status"
+                        sort={globalSort.sort}
+                        onToggle={globalSort.toggleSort}
+                        className="min-w-[200px] px-4 py-2.5"
+                      />
+                      <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
                         Aksi
                       </th>
                     </tr>

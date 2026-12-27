@@ -69,6 +69,12 @@ import {
   type TableFilterField,
 } from '../components/TableControls';
 import {
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
+import {
   EMPTY_RELATIONAL_FILTER,
   RelationalFilterFields,
   applyRelationalFilterChange,
@@ -334,15 +340,43 @@ export const DashboardPage: React.FC = () => {
     },
   });
 
+  const standaloneSort = useColumnSort<
+    | 'rank'
+    | 'employee'
+    | 'store_position'
+    | 'assessment'
+    | 'period'
+    | 'questionnaire'
+    | 'presence'
+    | 'final_score'
+    | 'status'
+  >();
+
   const rankedStandalone = useMemo(
     () => assignRanks(standaloneTable.filteredItems),
     [standaloneTable.filteredItems]
   );
 
+  const sortedRankedStandalone = useMemo(
+    () =>
+      sortRowsByState(rankedStandalone, standaloneSort.sort, {
+        rank: (r) => r.rank,
+        employee: (r) => r.employee.name,
+        store_position: (r) => `${r.storeName} ${r.positionName}`,
+        assessment: (r) => r.assessmentName,
+        period: (r) => r.periodLabel,
+        questionnaire: (r) => r.questionnaireScore,
+        presence: (r) => r.presenceScore,
+        final_score: (r) => r.finalScore,
+        status: (r) => r.standardLabel,
+      }),
+    [rankedStandalone, standaloneSort.sort]
+  );
+
   const paginatedStandalone = useMemo(() => {
     const start = (standaloneTable.page - 1) * standaloneTable.pageSize;
-    return rankedStandalone.slice(start, start + standaloneTable.pageSize);
-  }, [rankedStandalone, standaloneTable.page, standaloneTable.pageSize]);
+    return sortedRankedStandalone.slice(start, start + standaloneTable.pageSize);
+  }, [sortedRankedStandalone, standaloneTable.page, standaloneTable.pageSize]);
 
   // KPI Metrics for Tab 1 (responds to top Dashboard Filter Panel)
   const kpiStats = useMemo(() => {
@@ -663,7 +697,29 @@ export const DashboardPage: React.FC = () => {
     [scopedStores]
   );
 
-  const groupMatrixTable = useTableState(groupMatrixRows, {
+  const groupMatrixSort = useColumnSort<string>();
+
+  const sortedGroupMatrixRows = useMemo(() => {
+    const sort = groupMatrixSort.sort;
+    if (!sort) return groupMatrixRows;
+    if (sort.key.startsWith('period:')) {
+      const periodKey = sort.key.slice('period:'.length);
+      return sortRowsByState(groupMatrixRows, { key: 'period', dir: sort.dir }, {
+        period: (row) => row.periodCells[periodKey]?.score ?? null,
+      });
+    }
+    return sortRowsByState(groupMatrixRows, sort, {
+      employee: (row) => row.employee.name,
+      year1: (row) => row.year1Average ?? null,
+      year2: (row) => row.year2Average ?? null,
+      cycle: (row) => row.cycleFinalScore ?? null,
+      status: (row) => row.activeSanction || row.recoveryStatus,
+      logs: (row) => row.monthlyLogsSummary,
+      recommendation: (row) => row.recommendation,
+    });
+  }, [groupMatrixRows, groupMatrixSort.sort]);
+
+  const groupMatrixTable = useTableState(sortedGroupMatrixRows, {
     filterFn: (row, searchLower, appliedFilters) => {
       if (!matchesMultiFilter(appliedFilters.store, row.employee.store_id)) {
         return false;
@@ -976,34 +1032,65 @@ export const DashboardPage: React.FC = () => {
                   <table className="w-full min-w-[960px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
-                        <th className="min-w-[210px] px-4 py-3 font-semibold">
-                          Penilaian &amp; Kelompok
-                        </th>
-                        <th className="min-w-[140px] px-4 py-3 font-semibold">
-                          Periode &amp; Tahap
-                        </th>
-                        <th className="min-w-[170px] px-4 py-3 font-semibold">
-                          Posisi Saat Penilaian
-                        </th>
-                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                          Kuesioner
-                        </th>
-                        <th className="min-w-[85px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                          Presensi
-                        </th>
-                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                          Skor Akhir
-                        </th>
-                        <th className="min-w-[155px] px-4 py-3 font-semibold">
-                          Status Kelulusan
-                        </th>
-                        <th className="min-w-[125px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                        <SortableTh
+                          label="Penilaian & Kelompok"
+                          sortKey="assessment"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[210px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Periode & Tahap"
+                          sortKey="period"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[140px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Posisi Saat Penilaian"
+                          sortKey="store_position"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[170px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Kuesioner"
+                          sortKey="questionnaire"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="right"
+                          className="min-w-[90px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Presensi"
+                          sortKey="presence"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="right"
+                          className="min-w-[85px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Skor Akhir"
+                          sortKey="final_score"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="right"
+                          className="min-w-[90px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Status Kelulusan"
+                          sortKey="status"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[155px] px-4 py-3"
+                        />
+                        <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                           Aksi
                         </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                      {rankedStandalone.map((row) => (
+                      {sortedRankedStandalone.map((row) => (
                         <tr
                           key={`${row.scheduleId}_${row.employee.nip}`}
                           className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70"
@@ -1070,14 +1157,19 @@ export const DashboardPage: React.FC = () => {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => setDetailRow(row)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                              Rincian Nilai
-                            </button>
+                            <div className="inline-flex items-center justify-end">
+                              <RowActionMenu
+                                ariaLabel={`Aksi untuk ${row.assessmentName}`}
+                                items={[
+                                  {
+                                    key: 'detail',
+                                    label: 'Rincian Nilai',
+                                    icon: <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                    onClick: () => setDetailRow(row),
+                                  },
+                                ]}
+                              />
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1397,27 +1489,67 @@ export const DashboardPage: React.FC = () => {
                   <table className="w-full min-w-[1140px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
-                        <th className="min-w-[60px] px-4 py-3 font-semibold text-center whitespace-nowrap">
-                          Rank
-                        </th>
-                        <th className="min-w-[180px] px-4 py-3 font-semibold">Karyawan</th>
-                        <th className="min-w-[170px] px-4 py-3 font-semibold">Toko / Posisi</th>
-                        <th className="min-w-[200px] px-4 py-3 font-semibold">
-                          Penilaian &amp; Periode
-                        </th>
-                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                          Kuesioner
-                        </th>
-                        <th className="min-w-[85px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                          Presensi
-                        </th>
-                        <th className="min-w-[90px] px-4 py-3 font-semibold text-right whitespace-nowrap">
-                          Skor Akhir
-                        </th>
-                        <th className="min-w-[165px] px-4 py-3 font-semibold">
-                          Status Kelulusan
-                        </th>
-                        <th className="min-w-[150px] px-4 py-3 font-semibold text-right whitespace-nowrap">
+                        <SortableTh
+                          label="Rank"
+                          sortKey="rank"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="center"
+                          className="min-w-[60px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Karyawan"
+                          sortKey="employee"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[180px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Toko / Posisi"
+                          sortKey="store_position"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[170px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Penilaian & Periode"
+                          sortKey="assessment"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[200px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Kuesioner"
+                          sortKey="questionnaire"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="right"
+                          className="min-w-[90px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Presensi"
+                          sortKey="presence"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="right"
+                          className="min-w-[85px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Skor Akhir"
+                          sortKey="final_score"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          align="right"
+                          className="min-w-[90px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Status Kelulusan"
+                          sortKey="status"
+                          sort={standaloneSort.sort}
+                          onToggle={standaloneSort.toggleSort}
+                          className="min-w-[165px] px-4 py-3"
+                        />
+                        <th className="min-w-[72px] w-20 px-4 py-3 font-semibold text-right whitespace-nowrap">
                           Aksi
                         </th>
                       </tr>
@@ -1512,23 +1644,24 @@ export const DashboardPage: React.FC = () => {
                               )}
                             </td>
                             <td className="px-4 py-3 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setDetailRow(row)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                                >
-                                  <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                                  Detail Penilai
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handlePrintRapor(row.employee.nip)}
-                                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                                  title="Cetak Rapor Karyawan"
-                                >
-                                  <Printer className="h-3.5 w-3.5" />
-                                </button>
+                              <div className="inline-flex items-center justify-end">
+                                <RowActionMenu
+                                  ariaLabel={`Aksi untuk ${row.employee.name}`}
+                                  items={[
+                                    {
+                                      key: 'detail',
+                                      label: 'Detail Penilai',
+                                      icon: <Eye className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                      onClick: () => setDetailRow(row),
+                                    },
+                                    {
+                                      key: 'print',
+                                      label: 'Cetak Rapor',
+                                      icon: <Printer className="h-3.5 w-3.5" />,
+                                      onClick: () => handlePrintRapor(row.employee.nip),
+                                    },
+                                  ]}
+                                />
                               </div>
                             </td>
                           </tr>
@@ -1654,35 +1787,69 @@ export const DashboardPage: React.FC = () => {
                   <table className="w-full min-w-[1120px] border-collapse text-left text-xs">
                     <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                       <tr>
-                        <th className="min-w-[200px] px-4 py-3 font-semibold">
-                          Karyawan &amp; Toko
-                        </th>
+                        <SortableTh
+                          label="Karyawan & Toko"
+                          sortKey="employee"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          className="min-w-[200px] px-4 py-3"
+                        />
                         {groupPeriods.map((p) => (
-                          <th
+                          <SortableTh
                             key={p}
-                            className="min-w-[85px] px-3 py-3 font-semibold text-right whitespace-nowrap"
-                          >
-                            {p}
-                          </th>
+                            label={p}
+                            sortKey={`period:${p}`}
+                            sort={groupMatrixSort.sort}
+                            onToggle={groupMatrixSort.toggleSort}
+                            align="right"
+                            className="min-w-[85px] px-3 py-3"
+                          />
                         ))}
-                        <th className="min-w-[80px] px-3 py-3 font-semibold text-right whitespace-nowrap">
-                          Thn ke-1
-                        </th>
-                        <th className="min-w-[80px] px-3 py-3 font-semibold text-right whitespace-nowrap">
-                          Thn ke-2
-                        </th>
-                        <th className="min-w-[90px] px-3 py-3 font-semibold text-right whitespace-nowrap">
-                          Skor Siklus
-                        </th>
-                        <th className="min-w-[200px] px-4 py-3 font-semibold">
-                          Status Trigger &amp; Pemulihan
-                        </th>
-                        <th className="min-w-[240px] px-4 py-3 font-semibold">
-                          Log Monitoring Bulanan
-                        </th>
-                        <th className="min-w-[180px] px-4 py-3 font-semibold">
-                          Rekomendasi Otomatis
-                        </th>
+                        <SortableTh
+                          label="Thn ke-1"
+                          sortKey="year1"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          align="right"
+                          className="min-w-[80px] px-3 py-3"
+                        />
+                        <SortableTh
+                          label="Thn ke-2"
+                          sortKey="year2"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          align="right"
+                          className="min-w-[80px] px-3 py-3"
+                        />
+                        <SortableTh
+                          label="Skor Siklus"
+                          sortKey="cycle"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          align="right"
+                          className="min-w-[90px] px-3 py-3"
+                        />
+                        <SortableTh
+                          label="Status Trigger & Pemulihan"
+                          sortKey="status"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          className="min-w-[200px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Log Monitoring Bulanan"
+                          sortKey="logs"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          className="min-w-[240px] px-4 py-3"
+                        />
+                        <SortableTh
+                          label="Rekomendasi Otomatis"
+                          sortKey="recommendation"
+                          sort={groupMatrixSort.sort}
+                          onToggle={groupMatrixSort.toggleSort}
+                          className="min-w-[180px] px-4 py-3"
+                        />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">

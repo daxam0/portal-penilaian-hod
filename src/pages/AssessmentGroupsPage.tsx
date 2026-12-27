@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Edit2, FolderKanban, Plus, Trash2 } from 'lucide-react';
+import { Edit2, FolderKanban, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
@@ -23,6 +23,13 @@ import {
   TableToolbar,
   useTableState,
 } from '../components/TableControls';
+import {
+  ReorderButtons,
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
 
 export const AssessmentGroupsPage: React.FC = () => {
   const {
@@ -48,12 +55,23 @@ export const AssessmentGroupsPage: React.FC = () => {
     );
   }, []);
 
+  const { sort, toggleSort } = useColumnSort<'name' | 'notes'>();
+
   const orderedAssessmentGroups = useMemo(
     () => sortOrderedGroups(db.assessment_groups),
     [db.assessment_groups]
   );
 
-  const table = useTableState(orderedAssessmentGroups, { filterFn });
+  const sortedAssessmentGroups = useMemo(
+    () =>
+      sortRowsByState(orderedAssessmentGroups, sort, {
+        name: (ag) => ag.name,
+        notes: (ag) => ag.notes || '',
+      }),
+    [orderedAssessmentGroups, sort]
+  );
+
+  const table = useTableState(sortedAssessmentGroups, { filterFn });
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.menu !== 'assessment-groups') return;
@@ -174,9 +192,21 @@ export const AssessmentGroupsPage: React.FC = () => {
             <table className="w-full min-w-[640px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[280px] px-4 py-3 font-semibold">Nama Kelompok</th>
-                  <th className="min-w-[200px] w-[32%] px-4 py-3 font-semibold">Catatan</th>
-                  <th className="min-w-[165px] w-40 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Nama Kelompok"
+                    sortKey="name"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[280px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Catatan"
+                    sortKey="notes"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[200px] w-[32%] px-4 py-3"
+                  />
+                  <th className="min-w-[120px] w-32 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -197,53 +227,40 @@ export const AssessmentGroupsPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
-                              <button
-                                type="button"
-                                disabled={isOrderingBlocked || globalIdx <= 0}
-                                onClick={() => moveAssessmentGroup(ag.id, 'up')}
-                                title={
-                                  isOrderingBlocked
-                                    ? 'Hapus pencarian/filter untuk mengubah urutan'
-                                    : `Naikkan urutan "${ag.name}"`
-                                }
-                                aria-label={`Naikkan urutan ${ag.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={
-                                  isOrderingBlocked ||
-                                  globalIdx >= orderedAssessmentGroups.length - 1
-                                }
-                                onClick={() => moveAssessmentGroup(ag.id, 'down')}
-                                title={
-                                  isOrderingBlocked
-                                    ? 'Hapus pencarian/filter untuk mengubah urutan'
-                                    : `Turunkan urutan "${ag.name}"`
-                                }
-                                aria-label={`Turunkan urutan ${ag.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => openEdit(ag)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(ag)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <ReorderButtons
+                              canMoveUp={!isOrderingBlocked && globalIdx > 0}
+                              canMoveDown={
+                                !isOrderingBlocked &&
+                                globalIdx < orderedAssessmentGroups.length - 1
+                              }
+                              sortActive={Boolean(sort)}
+                              disabledReason={
+                                isOrderingBlocked
+                                  ? 'Hapus pencarian/filter untuk mengubah urutan'
+                                  : undefined
+                              }
+                              onMoveUp={() => moveAssessmentGroup(ag.id, 'up')}
+                              onMoveDown={() => moveAssessmentGroup(ag.id, 'down')}
+                            />
+                            <RowActionMenu
+                              ariaLabel={`Aksi untuk ${ag.name}`}
+                              items={[
+                                {
+                                  key: 'edit',
+                                  label: 'Ubah',
+                                  icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                  onClick: () => openEdit(ag),
+                                },
+                                {
+                                  key: 'delete',
+                                  label: 'Hapus',
+                                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onClick: () => setDeleteTarget(ag),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>

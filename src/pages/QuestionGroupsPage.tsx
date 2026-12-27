@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, Edit2, ListChecks, Plus, Trash2 } from 'lucide-react';
+import { Edit2, ListChecks, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
@@ -25,6 +25,13 @@ import {
   useTableState,
   type TableFilterField,
 } from '../components/TableControls';
+import {
+  ReorderButtons,
+  RowActionMenu,
+  SortableTh,
+  sortRowsByState,
+  useColumnSort,
+} from '../components/TableActions';
 
 export const QuestionGroupsPage: React.FC = () => {
   const {
@@ -72,12 +79,25 @@ export const QuestionGroupsPage: React.FC = () => {
     []
   );
 
+  const { sort, toggleSort } = useColumnSort<'name' | 'notes' | 'leveling'>();
+
   const orderedQuestionGroups = useMemo(
     () => sortOrderedGroups(db.question_groups),
     [db.question_groups]
   );
 
-  const table = useTableState(orderedQuestionGroups, { filterFn });
+  const sortedQuestionGroups = useMemo(
+    () =>
+      sortRowsByState(orderedQuestionGroups, sort, {
+        name: (qg) => qg.name,
+        notes: (qg) => qg.notes || '',
+        leveling: (qg) =>
+          qg.is_leveled ? 'Berlevel (Menengah/Menengah-Sulit/Sulit)' : 'Tanpa Level',
+      }),
+    [orderedQuestionGroups, sort]
+  );
+
+  const table = useTableState(sortedQuestionGroups, { filterFn });
 
   useEffect(() => {
     if (!pendingNavTarget || pendingNavTarget.menu !== 'question-groups') return;
@@ -274,10 +294,28 @@ export const QuestionGroupsPage: React.FC = () => {
             <table className="w-full min-w-[720px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
-                  <th className="min-w-[240px] px-4 py-3 font-semibold">Nama Grup Soal</th>
-                  <th className="min-w-[190px] w-[28%] px-4 py-3 font-semibold">Catatan</th>
-                  <th className="min-w-[180px] w-48 px-4 py-3 font-semibold">Mode Leveling</th>
-                  <th className="min-w-[165px] w-40 px-4 py-3 font-semibold text-right whitespace-nowrap">
+                  <SortableTh
+                    label="Nama Grup Soal"
+                    sortKey="name"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[240px] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Catatan"
+                    sortKey="notes"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[190px] w-[28%] px-4 py-3"
+                  />
+                  <SortableTh
+                    label="Mode Leveling"
+                    sortKey="leveling"
+                    sort={sort}
+                    onToggle={toggleSort}
+                    className="min-w-[180px] w-48 px-4 py-3"
+                  />
+                  <th className="min-w-[120px] w-32 px-4 py-3 font-semibold text-right whitespace-nowrap">
                     Aksi
                   </th>
                 </tr>
@@ -314,53 +352,40 @@ export const QuestionGroupsPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-800">
-                              <button
-                                type="button"
-                                disabled={isOrderingBlocked || globalIdx <= 0}
-                                onClick={() => moveQuestionGroup(qg.id, 'up')}
-                                title={
-                                  isOrderingBlocked
-                                    ? 'Hapus pencarian/filter untuk mengubah urutan'
-                                    : `Naikkan urutan "${qg.name}"`
-                                }
-                                aria-label={`Naikkan urutan ${qg.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-l-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={
-                                  isOrderingBlocked ||
-                                  globalIdx >= orderedQuestionGroups.length - 1
-                                }
-                                onClick={() => moveQuestionGroup(qg.id, 'down')}
-                                title={
-                                  isOrderingBlocked
-                                    ? 'Hapus pencarian/filter untuk mengubah urutan'
-                                    : `Turunkan urutan "${qg.name}"`
-                                }
-                                aria-label={`Turunkan urutan ${qg.name}`}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-r-lg text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 disabled:opacity-35 disabled:hover:bg-white dark:disabled:hover:bg-slate-900 disabled:hover:text-slate-600 dark:disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed transition-colors"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => openEdit(qg)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(qg)}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <ReorderButtons
+                              canMoveUp={!isOrderingBlocked && globalIdx > 0}
+                              canMoveDown={
+                                !isOrderingBlocked &&
+                                globalIdx < orderedQuestionGroups.length - 1
+                              }
+                              sortActive={Boolean(sort)}
+                              disabledReason={
+                                isOrderingBlocked
+                                  ? 'Hapus pencarian/filter untuk mengubah urutan'
+                                  : undefined
+                              }
+                              onMoveUp={() => moveQuestionGroup(qg.id, 'up')}
+                              onMoveDown={() => moveQuestionGroup(qg.id, 'down')}
+                            />
+                            <RowActionMenu
+                              ariaLabel={`Aksi untuk ${qg.name}`}
+                              items={[
+                                {
+                                  key: 'edit',
+                                  label: 'Ubah',
+                                  icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                  onClick: () => openEdit(qg),
+                                },
+                                {
+                                  key: 'delete',
+                                  label: 'Hapus',
+                                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onClick: () => setDeleteTarget(qg),
+                                },
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>
