@@ -2794,6 +2794,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                     );
                   }}
                   searchable={false}
+                  minPopoverWidth={0}
                   ariaLabel="Jenis Periode"
                   options={SCHEDULE_PERIOD_TYPE_OPTIONS}
                 />
@@ -2818,6 +2819,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                       );
                     }}
                     searchable={false}
+                    minPopoverWidth={0}
                     ariaLabel="Bulan"
                     options={MONTH_OPTIONS_ID}
                   />
@@ -2850,6 +2852,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                       );
                     }}
                     searchable={false}
+                    minPopoverWidth={0}
                     ariaLabel="Triwulan"
                     options={QUARTER_OPTIONS_ID}
                   />
@@ -2875,6 +2878,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                       );
                     }}
                     searchable={false}
+                    minPopoverWidth={0}
                     ariaLabel="Semester"
                     options={SEMESTER_OPTIONS_ID}
                   />
