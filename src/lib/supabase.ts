@@ -231,8 +231,25 @@ const MONTH_NAMES_ID = [
   'Des',
 ];
 
-function buildPeriodLabel(year: number, quarter?: number | null, month?: number | null): string {
+function buildPeriodLabel(
+  year: number,
+  quarter?: number | null,
+  month?: number | null,
+  semester?: number | null,
+  periodType?: string | null
+): string {
+  if (periodType === 'year') return String(year || new Date().getFullYear());
+  if (periodType === 'semester' && (semester === 1 || semester === 2)) {
+    return `Semester ${semester} ${year}`;
+  }
+  if (periodType === 'month' && month && month >= 1 && month <= 12) {
+    return `${MONTH_NAMES_ID[month - 1]} ${year}`;
+  }
+  if (periodType === 'quarter' && quarter && quarter >= 1 && quarter <= 4) {
+    return `TW${quarter} ${year}`;
+  }
   if (quarter && quarter >= 1 && quarter <= 4) return `TW${quarter} ${year}`;
+  if (semester === 1 || semester === 2) return `Semester ${semester} ${year}`;
   if (month && month >= 1 && month <= 12) return `${MONTH_NAMES_ID[month - 1]} ${year}`;
   return String(year || new Date().getFullYear());
 }
@@ -1134,14 +1151,34 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       s.period_quarter != null
         ? (Number(s.period_quarter) as 1 | 2 | 3 | 4)
         : undefined;
+    const semester =
+      s.period_semester === 1 || s.period_semester === 2
+        ? (Number(s.period_semester) as 1 | 2)
+        : undefined;
     const month = s.period_month != null ? Number(s.period_month) : undefined;
+    const rawPeriodType = String(s.period_type ?? '').trim();
+    const period_type: ScheduledAssessment['period_type'] =
+      rawPeriodType === 'month' ||
+      rawPeriodType === 'quarter' ||
+      rawPeriodType === 'semester' ||
+      rawPeriodType === 'year'
+        ? rawPeriodType
+        : month && month >= 1 && month <= 12
+          ? 'month'
+          : semester === 1 || semester === 2
+            ? 'semester'
+            : quarter && quarter >= 1 && quarter <= 4
+              ? 'quarter'
+              : 'year';
 
     return {
       id: sId,
       assessment_id: String(s.assessment_id ?? ''),
-      period_label: buildPeriodLabel(year, quarter, month),
+      period_label: buildPeriodLabel(year, quarter, month, semester, period_type),
+      period_type,
       year,
       quarter,
+      semester,
       month,
       scheduling_mode: String(
         s.scheduling_mode ?? 'Penilai Spesifik'
@@ -2366,7 +2403,9 @@ export async function syncDatabaseDiffToSupabase(
         scheduling_mode: s.scheduling_mode,
         assessment_id: asUuidOrNull(s.assessment_id),
         period_year: s.year,
+        period_type: s.period_type ?? null,
         period_quarter: s.quarter ?? null,
+        period_semester: s.semester ?? null,
         period_month: s.month ?? null,
         target_emp_type: s.target_employment_status?.trim()
           ? s.target_employment_status.trim()
@@ -2414,6 +2453,8 @@ export async function syncDatabaseDiffToSupabase(
       })),
       'id',
       [
+        'period_type',
+        'period_semester',
         'mass_assessor_store_id',
         'mass_assessor_location_type_ids',
         'mass_assessor_store_ids',

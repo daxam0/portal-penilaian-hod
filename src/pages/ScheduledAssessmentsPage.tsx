@@ -31,6 +31,14 @@ import {
   formatCaseStudySummaryText,
   isCaseStudyEssay,
 } from '../utils/essayHelpers';
+import {
+  MONTH_OPTIONS_ID,
+  QUARTER_OPTIONS_ID,
+  SCHEDULE_PERIOD_TYPE_OPTIONS,
+  SEMESTER_OPTIONS_ID,
+  formatSchedulePeriodLabel,
+  normalizeSchedulePeriodFields,
+} from '../utils/periodHelpers';
 import type {
   AssessmentAssignment,
   AssessmentQuestionAnswer,
@@ -38,6 +46,7 @@ import type {
   EmploymentStatus,
   EssaySubAnswer,
   MonthlyMonitoringResult,
+  SchedulePeriodType,
   ScheduledAssessment,
 } from '../types';
 import {
@@ -150,9 +159,14 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
 
   // Schedule Form State
   const [selectedAssessmentId, setSelectedAssessmentId] = useState('');
+  const [periodType, setPeriodType] = useState<SchedulePeriodType>('quarter');
   const [periodLabel, setPeriodLabel] = useState('TW3 2026');
   const [yearNum, setYearNum] = useState(2026);
   const [quarterNum, setQuarterNum] = useState<1 | 2 | 3 | 4>(3);
+  const [monthNum, setMonthNum] = useState<number>(() => new Date().getMonth() + 1);
+  const [semesterNum, setSemesterNum] = useState<1 | 2>(() =>
+    new Date().getMonth() < 6 ? 1 : 2
+  );
   const [targetEmployeeNip, setTargetEmployeeNip] = useState('');
   const [selectedAssessorNips, setSelectedAssessorNips] = useState<string[]>([]);
   const [targetStatus, setTargetStatus] = useState<EmploymentStatus>(
@@ -496,9 +510,35 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
   const applyTrackRecordPeriod = (nextQ: 1 | 2 | 3 | 4, nextY: number) => {
     setTrackRecordQuarter(nextQ);
     setTrackRecordYear(nextY);
-    setQuarterNum(nextQ);
-    setYearNum(nextY);
-    setPeriodLabel(`TW${nextQ} ${nextY}`);
+    if (periodType === 'quarter') {
+      setQuarterNum(nextQ);
+      setYearNum(nextY);
+      setPeriodLabel(
+        formatSchedulePeriodLabel({
+          periodType: 'quarter',
+          year: nextY,
+          quarter: nextQ,
+        })
+      );
+    }
+  };
+
+  const syncPeriodLabel = (
+    nextType: SchedulePeriodType,
+    nextYear: number,
+    nextMonth: number,
+    nextQuarter: 1 | 2 | 3 | 4,
+    nextSemester: 1 | 2
+  ) => {
+    setPeriodLabel(
+      formatSchedulePeriodLabel({
+        periodType: nextType,
+        year: nextYear,
+        month: nextMonth,
+        quarter: nextQuarter,
+        semester: nextSemester,
+      })
+    );
   };
 
   const quarterlyResolutionPreview = useMemo(() => {
@@ -677,12 +717,24 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       const defQ = (firstAsm.quarterly_resolution_quarter ||
         getCurrentCalendarQuarter()) as 1 | 2 | 3 | 4;
       const defY = firstAsm.quarterly_resolution_year || new Date().getFullYear();
-      applyTrackRecordPeriod(defQ, defY);
+      setPeriodType('quarter');
+      setQuarterNum(defQ);
+      setYearNum(defY);
+      setTrackRecordQuarter(defQ);
+      setTrackRecordYear(defY);
+      setPeriodLabel(
+        formatSchedulePeriodLabel({
+          periodType: 'quarter',
+          year: defY,
+          quarter: defQ,
+        })
+      );
     } else {
       setTrackRecordQuarter(
         (firstAsm.quarterly_resolution_quarter || quarterNum) as 1 | 2 | 3 | 4
       );
       setTrackRecordYear(firstAsm.quarterly_resolution_year || yearNum);
+      syncPeriodLabel(periodType, yearNum, monthNum, quarterNum, semesterNum);
     }
     const defaultStore = visibleStoreIds ? visibleStoreIds[0] : db.stores[0]?.id || '';
     setTargetStoreId(defaultStore);
@@ -753,6 +805,31 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     const resolvedTrackingMonthNumber = hasTrackMonth
       ? parsedTrackMonth
       : undefined;
+
+    if (!Number.isFinite(yearNum) || yearNum < 2000 || yearNum > 2100) {
+      showToast(
+        'Tahun Tidak Valid',
+        'Masukkan Tahun Penilaian antara 2000 hingga 2100.',
+        'error'
+      );
+      return;
+    }
+    const safeYearNum = Math.trunc(yearNum);
+    const normalizedPeriod = normalizeSchedulePeriodFields({
+      periodType,
+      year: safeYearNum,
+      month: monthNum,
+      quarter: quarterNum,
+      semester: semesterNum,
+    });
+    const fallbackPeriodLabel = formatSchedulePeriodLabel({
+      periodType,
+      year: safeYearNum,
+      month: monthNum,
+      quarter: quarterNum,
+      semester: semesterNum,
+    });
+    const resolvedPeriodLabel = periodLabel.trim() || fallbackPeriodLabel;
 
     let resolvedSelfSingleNip: string | undefined;
     let resolvedSingleTargetStatus: EmploymentStatus | undefined;
@@ -1127,10 +1204,12 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
           batchSchedules.push({
             id: schId,
             assessment_id: activeAssessmentObj.id,
-            period_label: periodLabel.trim(),
-            year: yearNum,
-            quarter: quarterNum,
-            month: undefined,
+            period_label: resolvedPeriodLabel,
+            period_type: normalizedPeriod.period_type,
+            year: normalizedPeriod.year,
+            quarter: normalizedPeriod.quarter,
+            semester: normalizedPeriod.semester,
+            month: normalizedPeriod.month,
             scheduling_mode: mode,
             target_employee_nip: targetEmp.nip,
             target_employment_status: ctx.status,
@@ -1226,20 +1305,33 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
 
     const isQuarterlyMode =
       mode === 'Penilai Random sesuai Komposisi' && useQuarterlyResolution;
-    const effectiveYear = isQuarterlyMode ? trackRecordYear : yearNum;
-    const effectiveQuarter = isQuarterlyMode ? trackRecordQuarter : quarterNum;
+    const effectivePeriod =
+      isQuarterlyMode && periodType === 'quarter'
+        ? normalizeSchedulePeriodFields({
+            periodType: 'quarter',
+            year: trackRecordYear,
+            quarter: trackRecordQuarter,
+          })
+        : normalizedPeriod;
     const effectivePeriodLabel =
-      isQuarterlyMode && !periodLabel.trim()
-        ? `TW${trackRecordQuarter} ${trackRecordYear}`
-        : periodLabel.trim();
+      periodLabel.trim() ||
+      formatSchedulePeriodLabel({
+        periodType: effectivePeriod.period_type,
+        year: effectivePeriod.year,
+        month: effectivePeriod.month,
+        quarter: effectivePeriod.quarter,
+        semester: effectivePeriod.semester,
+      });
 
     const newSchedule: ScheduledAssessment = {
       id: newScheduleId,
       assessment_id: activeAssessmentObj.id,
       period_label: effectivePeriodLabel,
-      year: effectiveYear,
-      quarter: effectiveQuarter,
-      month: undefined,
+      period_type: effectivePeriod.period_type,
+      year: effectivePeriod.year,
+      quarter: effectivePeriod.quarter,
+      semester: effectivePeriod.semester,
+      month: effectivePeriod.month,
       scheduling_mode: mode,
       target_employee_nip:
         mode === 'Penilai Spesifik' || mode === 'Penilai Massal per Penempatan'
@@ -2622,27 +2714,43 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Label Periode
-              </label>
-              <input
-                type="text"
-                value={periodLabel}
-                onChange={(e) => setPeriodLabel(e.target.value)}
-                placeholder="Contoh: TW3 2026"
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
-                required
-              />
-            </div>
+            <div
+              className={`sm:col-span-2 grid grid-cols-2 gap-2.5 ${
+                periodType === 'year'
+                  ? 'md:grid-cols-[1.5fr_0.75fr_1fr]'
+                  : 'md:grid-cols-[1.25fr_0.7fr_0.95fr_1.1fr]'
+              }`}
+            >
+              <div className={periodType === 'year' ? 'col-span-2 md:col-span-1' : 'min-w-0'}>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Label Periode
+                </label>
+                <input
+                  type="text"
+                  value={periodLabel}
+                  onChange={(e) => setPeriodLabel(e.target.value)}
+                  placeholder={
+                    periodType === 'month'
+                      ? `Contoh: ${formatSchedulePeriodLabel({ periodType: 'month', year: yearNum, month: monthNum })}`
+                      : periodType === 'semester'
+                        ? `Contoh: Semester ${semesterNum} ${yearNum}`
+                        : periodType === 'year'
+                          ? `Contoh: ${yearNum}`
+                          : `Contoh: TW${quarterNum} ${yearNum}`
+                  }
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm"
+                  required
+                />
+              </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Tahun
                 </label>
                 <input
                   type="number"
+                  min={2000}
+                  max={2100}
                   value={yearNum}
                   onChange={(e) => {
                     const nextY = Number(e.target.value);
@@ -2650,44 +2758,128 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                     if (
                       activeAssessmentObj?.scheduling_mode ===
                         'Penilai Random sesuai Komposisi' &&
-                      useQuarterlyResolution
+                      useQuarterlyResolution &&
+                      periodType === 'quarter'
                     ) {
                       setTrackRecordYear(nextY);
-                      setPeriodLabel(`TW${quarterNum} ${nextY}`);
                     }
+                    syncPeriodLabel(
+                      periodType,
+                      nextY,
+                      monthNum,
+                      quarterNum,
+                      semesterNum
+                    );
                   }}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono tabular-nums"
                   required
                 />
               </div>
-              <div>
+
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Triwulan
+                  Jenis Periode
                 </label>
                 <SearchableSelect
-                  value={String(quarterNum)}
+                  value={periodType}
                   onChange={(val) => {
-                    const nextQ = Number(val) as 1 | 2 | 3 | 4;
-                    setQuarterNum(nextQ);
-                    if (
-                      activeAssessmentObj?.scheduling_mode ===
-                        'Penilai Random sesuai Komposisi' &&
-                      useQuarterlyResolution
-                    ) {
-                      setTrackRecordQuarter(nextQ);
-                      setPeriodLabel(`TW${nextQ} ${yearNum}`);
-                    }
+                    const nextType = val as SchedulePeriodType;
+                    setPeriodType(nextType);
+                    syncPeriodLabel(
+                      nextType,
+                      yearNum,
+                      monthNum,
+                      quarterNum,
+                      semesterNum
+                    );
                   }}
                   searchable={false}
-                  ariaLabel="Triwulan"
-                  options={[
-                    { value: '1', label: 'TW 1' },
-                    { value: '2', label: 'TW 2' },
-                    { value: '3', label: 'TW 3' },
-                    { value: '4', label: 'TW 4' },
-                  ]}
+                  ariaLabel="Jenis Periode"
+                  options={SCHEDULE_PERIOD_TYPE_OPTIONS}
                 />
               </div>
+
+              {periodType === 'month' && (
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Bulan
+                  </label>
+                  <SearchableSelect
+                    value={String(monthNum)}
+                    onChange={(val) => {
+                      const nextM = Number(val);
+                      setMonthNum(nextM);
+                      syncPeriodLabel(
+                        'month',
+                        yearNum,
+                        nextM,
+                        quarterNum,
+                        semesterNum
+                      );
+                    }}
+                    searchable={false}
+                    ariaLabel="Bulan"
+                    options={MONTH_OPTIONS_ID}
+                  />
+                </div>
+              )}
+
+              {periodType === 'quarter' && (
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Triwulan
+                  </label>
+                  <SearchableSelect
+                    value={String(quarterNum)}
+                    onChange={(val) => {
+                      const nextQ = Number(val) as 1 | 2 | 3 | 4;
+                      setQuarterNum(nextQ);
+                      if (
+                        activeAssessmentObj?.scheduling_mode ===
+                          'Penilai Random sesuai Komposisi' &&
+                        useQuarterlyResolution
+                      ) {
+                        setTrackRecordQuarter(nextQ);
+                      }
+                      syncPeriodLabel(
+                        'quarter',
+                        yearNum,
+                        monthNum,
+                        nextQ,
+                        semesterNum
+                      );
+                    }}
+                    searchable={false}
+                    ariaLabel="Triwulan"
+                    options={QUARTER_OPTIONS_ID}
+                  />
+                </div>
+              )}
+
+              {periodType === 'semester' && (
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Semester
+                  </label>
+                  <SearchableSelect
+                    value={String(semesterNum)}
+                    onChange={(val) => {
+                      const nextS = Number(val) as 1 | 2;
+                      setSemesterNum(nextS);
+                      syncPeriodLabel(
+                        'semester',
+                        yearNum,
+                        monthNum,
+                        quarterNum,
+                        nextS
+                      );
+                    }}
+                    searchable={false}
+                    ariaLabel="Semester"
+                    options={SEMESTER_OPTIONS_ID}
+                  />
+                </div>
+              )}
             </div>
           </div>
 

@@ -6,9 +6,11 @@ import type {
   GroupAdhocTriggerRule,
   GroupAssessment,
   GroupAssessmentComponent,
+  SchedulePeriodType,
   ScheduledAssessment,
 } from '../types';
 import { formatPositionLabel, formatStoreLabel, hasActiveParallelRole } from './formatters';
+import { doesScheduleMatchQuarter } from './periodHelpers';
 import {
   computeStandaloneRecap,
   createAssessorBalanceState,
@@ -88,14 +90,23 @@ function matchesQuarter(
   rowMonth: number | undefined,
   targetPeriodLabel: string,
   targetYear: number,
-  targetQuarter: 1 | 2 | 3 | 4
+  targetQuarter: 1 | 2 | 3 | 4,
+  rowSemester?: number,
+  rowPeriodType?: SchedulePeriodType
 ): boolean {
-  if (rowPeriodLabel === targetPeriodLabel) return true;
-  if (rowYear === targetYear && rowQuarter === targetQuarter) return true;
-  if (rowYear === targetYear && rowMonth) {
-    return Math.ceil(rowMonth / 3) === targetQuarter;
-  }
-  return false;
+  return doesScheduleMatchQuarter(
+    {
+      periodLabel: rowPeriodLabel,
+      periodType: rowPeriodType,
+      year: rowYear,
+      quarter: rowQuarter,
+      month: rowMonth,
+      semester: rowSemester,
+    },
+    targetPeriodLabel,
+    targetYear,
+    targetQuarter
+  );
 }
 
 function pickDefaultInstrumentForGroup(
@@ -358,7 +369,9 @@ export function computeAdhocTriggerQueue(
                 r.month,
                 q.label,
                 q.year,
-                q.quarter
+                q.quarter,
+                r.semester,
+                r.periodType
               )
           );
           if (matchingRows.length > 0) {
@@ -414,7 +427,9 @@ export function computeAdhocTriggerQueue(
                 r.month,
                 q.label,
                 q.year,
-                q.quarter
+                q.quarter,
+                r.semester,
+                r.periodType
               )
           );
           if (hasScore) {
@@ -436,7 +451,9 @@ export function computeAdhocTriggerQueue(
               sch.month,
               q.label,
               q.year,
-              q.quarter
+              q.quarter,
+              sch.semester,
+              sch.period_type
             );
           });
           if (hasSchedule) {

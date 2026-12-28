@@ -24,6 +24,8 @@ export type AssessmentSchedulingMode =
 
 export type GroupFrequency = 'Bulan' | 'Triwulan' | 'Tahun';
 
+export type SchedulePeriodType = 'month' | 'quarter' | 'semester' | 'year';
+
 export type CycleYearOutput = 'Evaluasi' | 'Keputusan Rotasi' | 'Keputusan Akhir / Rotasi';
 
 export type SanctionType = 'Refresh' | 'Demosi' | 'Terminate';
@@ -493,9 +495,11 @@ export interface GroupAssessment {
 export interface ScheduledAssessment {
   id: string;
   assessment_id: string;
-  period_label: string; // e.g., "TW1 2026", "Jan 2026"
+  period_label: string; // e.g., "TW1 2026", "Jan 2026", "Semester 1 2026", "2026"
+  period_type?: SchedulePeriodType;
   year: number;
   quarter?: 1 | 2 | 3 | 4;
+  semester?: 1 | 2;
   month?: number; // 1-12
   scheduling_mode: AssessmentSchedulingMode;
   target_employee_nip?: string;

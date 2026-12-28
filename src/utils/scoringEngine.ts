@@ -15,6 +15,7 @@ import type {
   QuestionLevel,
   QuestionSubCategory,
   SanctionType,
+  SchedulePeriodType,
   ScheduledAssessment,
   StandardInterval,
 } from '../types';
@@ -25,6 +26,7 @@ import {
   hasActiveParallelRole,
   normalizeQuestionLevel,
 } from './formatters';
+import { doesScheduleMatchQuarter } from './periodHelpers';
 
 export interface EmployeeRolePair {
   status: string;
@@ -153,8 +155,10 @@ export interface StandaloneScoreRow {
   effectivePositionId: string;
   effectiveEmploymentStatus: string;
   periodLabel: string;
+  periodType?: SchedulePeriodType;
   year: number;
   quarter?: number;
+  semester?: number;
   month?: number;
   questionnaireScore: number; // 0-100 normalized
   presenceScore: number | null; // 0-100 if included
@@ -1057,8 +1061,10 @@ export function computeStandaloneRecap(
       effectivePositionId: frozenPositionId,
       effectiveEmploymentStatus: frozenEmploymentStatus,
       periodLabel: schedule.period_label,
+      periodType: schedule.period_type,
       year: schedule.year,
       quarter: schedule.quarter,
+      semester: schedule.semester,
       month: schedule.month,
       questionnaireScore: effectiveQuestionnaireScore,
       presenceScore,
@@ -1186,13 +1192,19 @@ export function computeGroupAssessmentMatrix(
       for (const comp of ga.components) {
         const matchingRows = empScores.filter((row) => {
           if (row.assessmentGroupId !== comp.assessment_group_id) return false;
-          if (row.periodLabel === pLabel) return true;
-          if (row.year === yrNum && row.quarter === quarterNum) return true;
-          if (row.year === yrNum && row.month) {
-            const qFromMonth = Math.ceil(row.month / 3);
-            return qFromMonth === quarterNum;
-          }
-          return false;
+          return doesScheduleMatchQuarter(
+            {
+              periodLabel: row.periodLabel,
+              periodType: row.periodType,
+              year: row.year,
+              quarter: row.quarter,
+              month: row.month,
+              semester: row.semester,
+            },
+            pLabel,
+            yrNum,
+            quarterNum as 1 | 2 | 3 | 4
+          );
         });
 
         if (matchingRows.length > 0) {

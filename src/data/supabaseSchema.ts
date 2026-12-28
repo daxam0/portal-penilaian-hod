@@ -628,6 +628,16 @@ BEGIN
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_store_id UUID DEFAULT NULL;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_location_type_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_store_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS period_type TEXT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS period_semester SMALLINT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_period_type_check;
+    ALTER TABLE public.scheduled_assessments
+      ADD CONSTRAINT scheduled_assessments_period_type_check
+      CHECK (period_type IS NULL OR period_type IN ('month', 'quarter', 'semester', 'year'));
+    ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_period_semester_check;
+    ALTER TABLE public.scheduled_assessments
+      ADD CONSTRAINT scheduled_assessments_period_semester_check
+      CHECK (period_semester IS NULL OR period_semester IN (1, 2));
     ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_track_record_quarter_check;
     ALTER TABLE public.scheduled_assessments
       ADD CONSTRAINT scheduled_assessments_track_record_quarter_check
