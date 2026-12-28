@@ -181,10 +181,10 @@ export const MultiSelectDropdown: React.FC<MultiSelectDropdownProps> = ({
   }, [selectedOptions, placeholder]);
 
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 w-full space-y-1.5">
       <div
         ref={containerRef}
-        className={`flex items-stretch overflow-hidden rounded-lg border bg-white dark:bg-slate-900 transition-colors ${
+        className={`flex min-w-0 w-full items-stretch overflow-hidden rounded-lg border bg-white dark:bg-slate-900 transition-colors ${
           open
             ? 'border-orange-500 ring-2 ring-orange-500/20'
             : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'

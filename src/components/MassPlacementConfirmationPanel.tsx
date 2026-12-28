@@ -106,9 +106,22 @@ export const MassPlacementConfirmationPanel: React.FC<
   // Stage A filter state (changing filters never removes already-selected targets)
   const [filterLocTypeIds, setFilterLocTypeIds] = useState<string[]>([]);
   const [filterStoreIds, setFilterStoreIds] = useState<string[]>([]);
+  const [filterEmpStatuses, setFilterEmpStatuses] = useState<string[]>([]);
   const [filterPositionIds, setFilterPositionIds] = useState<string[]>([]);
   const [candidateSearch, setCandidateSearch] = useState('');
-  const [submittedSearch, setSubmittedSearch] = useState('');
+  const [submittedFilters, setSubmittedFilters] = useState<{
+    locTypeIds: string[];
+    storeIds: string[];
+    empStatuses: string[];
+    positionIds: string[];
+    search: string;
+  }>({
+    locTypeIds: [],
+    storeIds: [],
+    empStatuses: [],
+    positionIds: [],
+    search: '',
+  });
   const [hasSearched, setHasSearched] = useState(false);
 
   // Stage B UI state per target card
@@ -130,6 +143,27 @@ export const MassPlacementConfirmationPanel: React.FC<
     () => allowedStores.some((st) => !getStoreLocationTypeId(st)),
     [allowedStores]
   );
+
+  const empStatusOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    const pushLabel = (raw?: string) => {
+      const clean = (raw || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) seen.set(key, clean);
+    };
+    for (const s of db.employment_statuses || []) pushLabel(s.name);
+    for (const em of db.employees) {
+      pushLabel(em.employment_status);
+      if (hasActiveParallelRole(em)) {
+        pushLabel(em.parallel_role_type);
+      }
+    }
+    return Array.from(seen.entries()).map(([value, label]) => ({
+      value,
+      label,
+    }));
+  }, [db.employment_statuses, db.employees]);
 
   const locTypeOptions = useMemo(() => {
     const items = (db.location_types || []).map((lt) => ({
@@ -158,33 +192,58 @@ export const MassPlacementConfirmationPanel: React.FC<
     [configs]
   );
 
-  const hasActiveFilter =
-    filterLocTypeIds.length > 0 ||
-    filterStoreIds.length > 0 ||
-    filterPositionIds.length > 0;
-  const shouldShowCandidates = hasSearched || hasActiveFilter;
+  const isSameStringList = (a: string[], b: string[]) => {
+    if (a.length !== b.length) return false;
+    const setB = new Set(b);
+    return a.every((v) => setB.has(v));
+  };
+
+  const hasPendingFilterChanges =
+    hasSearched &&
+    (!isSameStringList(filterLocTypeIds, submittedFilters.locTypeIds) ||
+      !isSameStringList(filterStoreIds, submittedFilters.storeIds) ||
+      !isSameStringList(filterEmpStatuses, submittedFilters.empStatuses) ||
+      !isSameStringList(filterPositionIds, submittedFilters.positionIds) ||
+      candidateSearch !== submittedFilters.search);
+
+  const shouldShowCandidates = hasSearched;
 
   const handleExecuteSearch = () => {
-    setSubmittedSearch(candidateSearch);
+    setSubmittedFilters({
+      locTypeIds: [...filterLocTypeIds],
+      storeIds: [...filterStoreIds],
+      empStatuses: [...filterEmpStatuses],
+      positionIds: [...filterPositionIds],
+      search: candidateSearch,
+    });
     setHasSearched(true);
   };
 
   const handleResetFilters = () => {
     setFilterLocTypeIds([]);
     setFilterStoreIds([]);
+    setFilterEmpStatuses([]);
     setFilterPositionIds([]);
     setCandidateSearch('');
-    setSubmittedSearch('');
+    setSubmittedFilters({
+      locTypeIds: [],
+      storeIds: [],
+      empStatuses: [],
+      positionIds: [],
+      search: '',
+    });
     setHasSearched(false);
   };
 
-  // Filter Stage A candidates (matches primary OR active parallel position!)
+  // Filter Stage A candidates only after Cari is clicked
+  // Matches primary (status, position) OR active parallel (role_type, position) pairs!
   const filteredCandidates = useMemo(() => {
     if (!shouldShowCandidates) return [];
-    const q = submittedSearch.trim().toLowerCase();
-    const locTypeSet = new Set(filterLocTypeIds);
-    const storeSet = new Set(filterStoreIds);
-    const positionSet = new Set(filterPositionIds);
+    const q = submittedFilters.search.trim().toLowerCase();
+    const locTypeSet = new Set(submittedFilters.locTypeIds);
+    const storeSet = new Set(submittedFilters.storeIds);
+    const empStatusSet = new Set(submittedFilters.empStatuses);
+    const positionSet = new Set(submittedFilters.positionIds);
     return db.employees.filter((emp) => {
       if (!isEmployeeAssessable(emp)) return false;
       const effStoreId = getEmployeeEffectiveAssessmentStoreId(emp);
@@ -198,13 +257,25 @@ export const MassPlacementConfirmationPanel: React.FC<
       if (storeSet.size > 0 && !storeSet.has(effStoreId)) {
         return false;
       }
+      if (empStatusSet.size > 0) {
+        const primaryStatus = (emp.employment_status || '').trim().toLowerCase();
+        const parallelStatus = hasActiveParallelRole(emp)
+          ? (emp.parallel_role_type || '').trim().toLowerCase()
+          : '';
+        if (
+          !empStatusSet.has(primaryStatus) &&
+          !(parallelStatus && empStatusSet.has(parallelStatus))
+        ) {
+          return false;
+        }
+      }
       if (positionSet.size > 0) {
-        const matchesPrimary = positionSet.has(emp.position_id);
-        const matchesParallel =
+        const matchesPrimaryPos = positionSet.has(emp.position_id);
+        const matchesParallelPos =
           hasActiveParallelRole(emp) &&
           !!emp.parallel_position_id &&
           positionSet.has(emp.parallel_position_id);
-        if (!matchesPrimary && !matchesParallel) return false;
+        if (!matchesPrimaryPos && !matchesParallelPos) return false;
       }
       if (q) {
         const pos = db.positions.find((p) => p.id === emp.position_id);
@@ -222,10 +293,7 @@ export const MassPlacementConfirmationPanel: React.FC<
     db.positions,
     db.stores,
     visibleStoreIds,
-    filterLocTypeIds,
-    filterStoreIds,
-    filterPositionIds,
-    submittedSearch,
+    submittedFilters,
   ]);
 
   const filterStoresForStageA = useMemo(() => {
@@ -418,9 +486,9 @@ export const MassPlacementConfirmationPanel: React.FC<
           </div>
         </div>
 
-        {/* Filters: 2 rows (50% / 50% and 40% / 60%) so dropdowns stay roomy inside the modal */}
+        {/* Filters: 3 fixed-track rows (50%/50%, 40%/60%, 70%/30%) so long selections truncate cleanly */}
         <div className="space-y-2">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <MultiSelectDropdown
               compact
               showSelectedSummary={false}
@@ -464,7 +532,18 @@ export const MassPlacementConfirmationPanel: React.FC<
               }))}
             />
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[2fr_3fr]">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+            <MultiSelectDropdown
+              compact
+              showSelectedSummary={false}
+              selectedValues={filterEmpStatuses}
+              onChange={setFilterEmpStatuses}
+              placeholder="Semua Jenis Karyawan"
+              searchPlaceholder="Cari jenis karyawan..."
+              emptyText="Tidak ada jenis karyawan."
+              ariaLabel="Filter Jenis Karyawan Target"
+              options={empStatusOptions}
+            />
             <MultiSelectDropdown
               compact
               showSelectedSummary={false}
@@ -479,33 +558,38 @@ export const MassPlacementConfirmationPanel: React.FC<
                 label: p.code?.trim() ? `${p.code.trim()} - ${p.name}` : p.name,
               }))}
             />
-            <div className="flex items-center gap-1.5">
-              <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-                <input
-                  type="text"
-                  value={candidateSearch}
-                  onChange={(e) => setCandidateSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleExecuteSearch();
-                    }
-                  }}
-                  placeholder="Cari nama, panggilan, NIP..."
-                  className="h-9 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-2.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={handleExecuteSearch}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-3 text-xs font-semibold text-white hover:bg-orange-700 transition-colors cursor-pointer"
-              >
-                <Search className="h-3.5 w-3.5" />
-                Cari
-              </button>
-            </div>
           </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]">
+            <div className="relative min-w-0">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={candidateSearch}
+                onChange={(e) => setCandidateSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleExecuteSearch();
+                  }
+                }}
+                placeholder="Cari nama, panggilan, NIP..."
+                className="h-9 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-2.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleExecuteSearch}
+              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-3 text-xs font-semibold text-white hover:bg-orange-700 transition-colors cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5" />
+              Cari
+            </button>
+          </div>
+          {hasPendingFilterChanges && (
+            <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+              Filter berubah — klik <strong>Cari</strong> untuk memperbarui daftar kandidat.
+            </p>
+          )}
         </div>
 
         {/* Candidate List */}
@@ -513,7 +597,7 @@ export const MassPlacementConfirmationPanel: React.FC<
           {!shouldShowCandidates ? (
             <div className="p-5 text-center">
               <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                Pilih minimal satu filter di atas atau klik{' '}
+                Atur filter atau kata kunci di atas, lalu klik{' '}
                 <strong className="text-slate-900 dark:text-slate-100">Cari</strong>{' '}
                 untuk menampilkan daftar kandidat.
               </p>
