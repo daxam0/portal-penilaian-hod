@@ -33,6 +33,12 @@ import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
 import { RichTextContent } from '../components/RichText';
 import {
+  computeCaseStudyAverageScore,
+  formatCaseStudySummaryText,
+  isCaseStudyEssay,
+} from '../utils/essayHelpers';
+import type { EssaySubAnswer } from '../types';
+import {
   formatAreaLabel,
   formatEmployeeParallelSummary,
   formatEmployeeStatusWithPosition,
@@ -813,6 +819,125 @@ export const DashboardPage: React.FC = () => {
     }));
 
     showToast('Nilai Essay Disimpan', `Skor manual ${rawVal} berhasil diperbarui.`);
+  };
+
+  const handleSaveCaseStudyEssayGrade = (
+    scheduleId: string,
+    targetNip: string,
+    assessorNip: string,
+    questionId: string
+  ) => {
+    const q = db.questions.find((item) => item.id === questionId);
+    const subQuestions = q?.essay_sub_questions || [];
+    if (!q || subQuestions.length === 0) return;
+
+    const existingAsg = db.assessment_assignments.find(
+      (a) =>
+        a.scheduled_assessment_id === scheduleId &&
+        a.target_employee_nip === targetNip &&
+        a.assessor_nip === assessorNip
+    );
+    const existingAns = existingAsg?.answers.find(
+      (a) => a.question_id === questionId
+    );
+    const existingSubMap = new Map(
+      (existingAns?.essay_sub_answers || []).map((sa) => [sa.sub_question_id, sa])
+    );
+
+    const nextSubAnswers: EssaySubAnswer[] = [];
+    for (let sIdx = 0; sIdx < subQuestions.length; sIdx++) {
+      const sq = subQuestions[sIdx];
+      const existingSub = existingSubMap.get(sq.id);
+      const inputKey = `${assessorNip}_${questionId}_${sq.id}`;
+      const noteKey = `${assessorNip}_${questionId}_${sq.id}__note`;
+      const rawStr =
+        essayGradeInputs[inputKey] !== undefined
+          ? essayGradeInputs[inputKey].trim()
+          : existingSub?.is_graded && typeof existingSub.numeric_score === 'number'
+            ? String(existingSub.numeric_score)
+            : '';
+
+      if (rawStr !== '') {
+        const numVal = Number(rawStr);
+        if (Number.isNaN(numVal) || numVal < 0 || numVal > 100) {
+          showToast(
+            'Nilai Tidak Valid',
+            `Masukkan skor antara 0 sampai 100 untuk sub-pertanyaan #${sIdx + 1}.`,
+            'error'
+          );
+          return;
+        }
+        nextSubAnswers.push({
+          sub_question_id: sq.id,
+          text: existingSub?.text || '',
+          numeric_score: numVal,
+          is_graded: true,
+          grader_note:
+            essayGradeInputs[noteKey] !== undefined
+              ? essayGradeInputs[noteKey].trim() || undefined
+              : existingSub?.grader_note,
+        });
+      } else {
+        nextSubAnswers.push({
+          sub_question_id: sq.id,
+          text: existingSub?.text || '',
+          numeric_score: undefined,
+          is_graded: false,
+          grader_note:
+            essayGradeInputs[noteKey] !== undefined
+              ? essayGradeInputs[noteKey].trim() || undefined
+              : existingSub?.grader_note,
+        });
+      }
+    }
+
+    const avgResult = computeCaseStudyAverageScore(subQuestions, nextSubAnswers);
+    if (avgResult.gradedCount === 0) {
+      showToast(
+        'Skor Belum Diisi',
+        'Masukkan minimal 1 skor sub-pertanyaan (0–100) sebelum menyimpan.',
+        'error'
+      );
+      return;
+    }
+
+    const summaryText = formatCaseStudySummaryText(subQuestions, nextSubAnswers);
+
+    mutateDb((prev) => ({
+      ...prev,
+      assessment_assignments: prev.assessment_assignments.map((asg) => {
+        if (
+          asg.scheduled_assessment_id === scheduleId &&
+          asg.target_employee_nip === targetNip &&
+          asg.assessor_nip === assessorNip
+        ) {
+          return {
+            ...asg,
+            answers: asg.answers.map((ans) =>
+              ans.question_id === questionId
+                ? {
+                    ...ans,
+                    essay_text: summaryText,
+                    essay_sub_answers: nextSubAnswers,
+                    numeric_score: avgResult.allGraded
+                      ? avgResult.average
+                      : undefined,
+                    is_essay_graded: avgResult.allGraded,
+                  }
+                : ans
+            ),
+          };
+        }
+        return asg;
+      }),
+    }));
+
+    showToast(
+      'Nilai Studi Kasus Disimpan',
+      avgResult.allGraded
+        ? `Seluruh ${avgResult.totalCount} sub-pertanyaan dinilai. Rata-rata akhir: ${avgResult.average}.`
+        : `${avgResult.gradedCount} dari ${avgResult.totalCount} sub-pertanyaan dinilai. Lengkapi sisanya agar rata-rata akhir aktif.`
+    );
   };
 
   const handlePrintRapor = (nip?: string) => {
@@ -2236,6 +2361,170 @@ export const DashboardPage: React.FC = () => {
                       currentUser.role === 'SuperAdmin' ||
                       currentUser.role === 'Admin' ||
                       currentUser.role === 'SuperUser';
+                    const isCS = isCaseStudyEssay(item.question);
+                    if (isCS) {
+                      const subQuestions = item.question.essay_sub_questions || [];
+                      const subAnsList = item.answer.essay_sub_answers || [];
+                      const liveSubAnswers: EssaySubAnswer[] = subQuestions.map(
+                        (sq) => {
+                          const existingSub = subAnsList.find(
+                            (sa) => sa.sub_question_id === sq.id
+                          );
+                          const subKey = `${inputKey}_${sq.id}`;
+                          const rawStr =
+                            essayGradeInputs[subKey] !== undefined
+                              ? essayGradeInputs[subKey].trim()
+                              : existingSub?.is_graded &&
+                                  typeof existingSub.numeric_score === 'number'
+                                ? String(existingSub.numeric_score)
+                                : '';
+                          const numVal = rawStr !== '' ? Number(rawStr) : NaN;
+                          const validNum =
+                            rawStr !== '' &&
+                            !Number.isNaN(numVal) &&
+                            numVal >= 0 &&
+                            numVal <= 100;
+                          return {
+                            sub_question_id: sq.id,
+                            text: existingSub?.text || '',
+                            numeric_score: validNum ? numVal : undefined,
+                            is_graded: validNum,
+                          };
+                        }
+                      );
+                      const liveAvg = computeCaseStudyAverageScore(
+                        subQuestions,
+                        liveSubAnswers
+                      );
+
+                      return (
+                        <div
+                          key={inputKey}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs space-y-3"
+                        >
+                          <div className="space-y-1">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-orange-600 dark:text-orange-400">
+                              Essay Custom · Studi Kasus ({subQuestions.length} Sub-Pertanyaan)
+                            </p>
+                            <RichTextContent
+                              html={item.question.title}
+                              className="font-semibold text-slate-900 dark:text-slate-100"
+                            />
+                            {item.question.description && (
+                              <RichTextContent
+                                html={item.question.description}
+                                className="text-[11px] text-slate-600 dark:text-slate-400"
+                              />
+                            )}
+                          </div>
+
+                          <div className="space-y-2">
+                            {subQuestions.map((sq, sIdx) => {
+                              const existingSub = subAnsList.find(
+                                (sa) => sa.sub_question_id === sq.id
+                              );
+                              const subKey = `${inputKey}_${sq.id}`;
+                              const noteKey = `${inputKey}_${sq.id}__note`;
+                              return (
+                                <div
+                                  key={sq.id}
+                                  className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-1.5"
+                                >
+                                  <p className="font-semibold text-slate-800 dark:text-slate-200">
+                                    {sIdx + 1}. {sq.prompt}
+                                  </p>
+                                  <p className="whitespace-pre-line text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 rounded px-2 py-1.5">
+                                    {existingSub?.text || '(Kosong)'}
+                                  </p>
+                                  {canGrade ? (
+                                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                      <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        Skor #{sIdx + 1}:
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={100}
+                                        placeholder="0-100"
+                                        value={
+                                          essayGradeInputs[subKey] ??
+                                          (existingSub?.is_graded &&
+                                          typeof existingSub.numeric_score === 'number'
+                                            ? existingSub.numeric_score
+                                            : '')
+                                        }
+                                        onChange={(e) =>
+                                          setEssayGradeInputs((prev) => ({
+                                            ...prev,
+                                            [subKey]: e.target.value,
+                                          }))
+                                        }
+                                        className="w-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs font-mono tabular-nums"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="Catatan penilai (opsional)"
+                                        value={
+                                          essayGradeInputs[noteKey] ??
+                                          existingSub?.grader_note ??
+                                          ''
+                                        }
+                                        onChange={(e) =>
+                                          setEssayGradeInputs((prev) => ({
+                                            ...prev,
+                                            [noteKey]: e.target.value,
+                                          }))
+                                        }
+                                        className="flex-1 min-w-[160px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px]"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                      {existingSub?.is_graded &&
+                                      typeof existingSub.numeric_score === 'number'
+                                        ? `Skor: ${existingSub.numeric_score}`
+                                        : 'Belum dinilai'}
+                                      {existingSub?.grader_note
+                                        ? ` · ${existingSub.grader_note}`
+                                        : ''}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-700">
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Rata-rata ({liveAvg.gradedCount}/{liveAvg.totalCount} dinilai):{' '}
+                              <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                                {liveAvg.average !== undefined ? liveAvg.average : '—'}
+                              </strong>
+                              {liveAvg.allGraded
+                                ? ' · Lengkap'
+                                : ' · Belum lengkap'}
+                            </span>
+                            {canGrade && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSaveCaseStudyEssayGrade(
+                                    matchingSchedule.id,
+                                    detailRow.employee.nip,
+                                    item.assessorNip,
+                                    item.question.id
+                                  )
+                                }
+                                className="rounded-lg bg-orange-600 px-3 py-1 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                              >
+                                Simpan Nilai Studi Kasus
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
                         key={inputKey}
@@ -2245,7 +2534,7 @@ export const DashboardPage: React.FC = () => {
                           html={item.question.title}
                           className="font-semibold text-slate-900 dark:text-slate-100"
                         />
-                        <p className="text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800 p-2.5">
+                        <p className="whitespace-pre-line text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800 p-2.5">
                           {item.answer.essay_text || '(Tidak ada teks jawaban)'}
                         </p>
                         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -387,7 +387,10 @@ export const AssessmentsPage: React.FC = () => {
         db.assessment_groups.find((g) => g.id === asm.assessment_group_id)?.name ||
         asm.assessment_group_id,
       mode: (asm) => asm.scheduling_mode,
-      quota: (asm) => Number(asm.assessor_quota || 0),
+      quota: (asm) =>
+        asm.scheduling_mode === 'Penilai Massal per Penempatan'
+          ? Number.MAX_SAFE_INTEGER
+          : Number(asm.assessor_quota || 0),
       status: (asm) => (asm.is_active ? 'Aktif' : 'Non-Aktif'),
     }),
     [db.assessment_groups]
@@ -544,6 +547,7 @@ export const AssessmentsPage: React.FC = () => {
       quarterly_resolution_year: new Date().getFullYear(),
       track_month_sequence: false,
       max_tracking_months: 3,
+      require_mass_confirmation: true,
     });
     setStageDraft('');
     setActiveAltSlot(null);
@@ -582,6 +586,7 @@ export const AssessmentsPage: React.FC = () => {
       cloned.max_tracking_months >= 1
         ? cloned.max_tracking_months
         : 3;
+    cloned.require_mass_confirmation = cloned.require_mass_confirmation !== false;
     cloned.question_blocks = cloned.question_blocks.map((b) => {
       const posIds =
         b.position_ids && b.position_ids.length > 0
@@ -1074,6 +1079,10 @@ export const AssessmentsPage: React.FC = () => {
           }
         : {
             ...formState,
+            assessor_quota:
+              formState.scheduling_mode === 'Penilai Massal per Penempatan'
+                ? 1
+                : Math.max(1, formState.assessor_quota || 1),
             question_blocks: syncedQuestionBlocks,
             assessor_rules: syncedAssessorRules,
             use_quarterly_role_resolution: isQuarterlyEnabled,
@@ -1087,6 +1096,10 @@ export const AssessmentsPage: React.FC = () => {
             max_tracking_months: isTrackMonthEnabled
               ? resolvedMaxTrackingMonths
               : undefined,
+            require_mass_confirmation:
+              formState.scheduling_mode === 'Penilai Massal per Penempatan'
+                ? formState.require_mass_confirmation !== false
+                : undefined,
           };
 
     mutateDb((prev) => {
@@ -1260,7 +1273,9 @@ export const AssessmentsPage: React.FC = () => {
         )}
         <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{asm.scheduling_mode}</td>
         <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100">
-          {asm.assessor_quota}
+          {asm.scheduling_mode === 'Penilai Massal per Penempatan'
+            ? 'Semua'
+            : asm.assessor_quota}
         </td>
         <td className="px-4 py-3">
           <SemanticStatusText
@@ -1871,7 +1886,10 @@ export const AssessmentsPage: React.FC = () => {
                         ...formState,
                         scheduling_mode: nextMode,
                         assessor_quota:
-                          nextMode === 'Self Asesment' ? 1 : formState.assessor_quota,
+                          nextMode === 'Self Asesment' ||
+                          nextMode === 'Penilai Massal per Penempatan'
+                            ? 1
+                            : Math.max(1, formState.assessor_quota || 1),
                         allow_cross_placement_assessor:
                           nextMode === 'Self Asesment'
                             ? false
@@ -1892,6 +1910,10 @@ export const AssessmentsPage: React.FC = () => {
                             ? formState.quarterly_resolution_year ||
                               new Date().getFullYear()
                             : undefined,
+                        require_mass_confirmation:
+                          nextMode === 'Penilai Massal per Penempatan'
+                            ? formState.require_mass_confirmation !== false
+                            : formState.require_mass_confirmation,
                       });
                     }}
                     options={[
@@ -1920,7 +1942,25 @@ export const AssessmentsPage: React.FC = () => {
                         (Otomatis 1 untuk Self Asesment)
                       </span>
                     )}
+                    {formState.scheduling_mode === 'Penilai Massal per Penempatan' && (
+                      <span className="ml-1.5 text-[11px] font-normal text-orange-700 dark:text-orange-400">
+                        (Otomatis Semua Karyawan sesuai cakupan)
+                      </span>
+                    )}
                   </label>
+                  {formState.scheduling_mode === 'Penilai Massal per Penempatan' ? (
+                    <div className="space-y-1">
+                      <div className="flex h-10 w-full items-center justify-between rounded-lg border border-orange-200 dark:border-orange-900/70 bg-orange-50/70 dark:bg-orange-950/30 px-3 text-sm font-semibold text-orange-900 dark:text-orange-200">
+                        <span>Semua Penilai</span>
+                        <span className="text-[11px] font-normal text-orange-700 dark:text-orange-400">
+                          Tanpa batas kuota
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                        Leader dinilai semua karyawan di toko efektifnya; AM/SR di toko tanggungan/pilihan; HC pada Jenis Lokasi &amp; Lokasi terpilih — kecuali diri sendiri dan yang dinonaktifkan sebagai penilai di Master Karyawan.
+                      </p>
+                    </div>
+                  ) : (
                   <input
                     type="number"
                     min={1}
@@ -2027,6 +2067,7 @@ export const AssessmentsPage: React.FC = () => {
                     }`}
                     required
                   />
+                  )}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -2100,6 +2141,32 @@ export const AssessmentsPage: React.FC = () => {
                   Acak Nomor / Urutan Soal (Berbeda tiap penilai/peserta)
                 </label>
               </div>
+
+              {formState.scheduling_mode === 'Penilai Massal per Penempatan' && (
+                <div className="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50/40 dark:bg-orange-950/25 p-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formState.require_mass_confirmation !== false}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          require_mass_confirmation: e.target.checked,
+                        })
+                      }
+                      className="accent-orange-600 h-4 w-4 mt-0.5 shrink-0"
+                    />
+                    <span className="space-y-0.5">
+                      <span className="block text-xs font-bold text-slate-900 dark:text-slate-100">
+                        Wajibkan Konfirmasi Target &amp; Cakupan Penilai saat Penjadwalan
+                      </span>
+                      <span className="block text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                        Saat aktif, Admin dapat mengonfirmasi daftar orang yang dinilai per orang (termasuk pengecualian status <strong>Refresh</strong> dan penyertaan peran paralel <strong>Magang/PLT</strong>) serta memilih multi Jenis Lokasi &amp; multi Lokasi Penempatan Penilai (misalnya hanya 10 dari 21 toko untuk HC tertentu). Jika dimatikan, penjadwalan kembali ke mode cepat 1 target &amp; 1 toko penilai.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
 
               {/* Urutan / Tahap Penilaian (Opsional, misal Magang ke-1, ke-2) */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2.5">
@@ -3394,6 +3461,12 @@ export const AssessmentsPage: React.FC = () => {
                                 );
                               })}
                             </div>
+
+                            {groupQuestions.some((q) => q.type === 'Essay') && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Termasuk soal Essay: bila memakai Mode Studi Kasus (Custom), 1 soal dihitung dan diacak sebagai 1 paket narasi utuh beserta seluruh sub-pertanyaannya.
+                              </p>
+                            )}
 
                             {capNotice?.scope === 'subcat' && (
                               <div className="rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">

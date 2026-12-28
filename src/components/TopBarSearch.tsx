@@ -18,6 +18,7 @@ import {
   getVisibleStoreIdsForUser,
   hasActiveAssessmentStoreOverride,
 } from '../utils/scoringEngine';
+import { getScheduleMassStoreIds } from '../utils/massPlacement';
 import {
   formatAreaLabel,
   formatDivisionLabel,
@@ -298,7 +299,9 @@ export const TopBarSearch: React.FC = () => {
           visibleStoreIds === null ||
           Boolean(s.target_store_id && visibleStoreIds.includes(s.target_store_id)) ||
           Boolean(
-            s.mass_assessor_store_id && visibleStoreIds.includes(s.mass_assessor_store_id)
+            getScheduleMassStoreIds(s).some((sid) =>
+              visibleStoreIds.includes(sid)
+            )
           ) ||
           Boolean(
             s.target_employee_nip &&

@@ -206,6 +206,22 @@ export interface QuestionCustomOption {
   score: number;
 }
 
+export type EssayMode = 'default' | 'case_study';
+
+export interface EssaySubQuestion {
+  id: string;
+  prompt: string;
+  placeholder?: string;
+}
+
+export interface EssaySubAnswer {
+  sub_question_id: string;
+  text: string;
+  numeric_score?: number;
+  is_graded?: boolean;
+  grader_note?: string;
+}
+
 export interface Question {
   id: string;
   question_group_id: string;
@@ -222,6 +238,8 @@ export interface Question {
   custom_scoring_mode?: CustomOptionScoringMode;
   custom_correct_score?: number;
   custom_options?: QuestionCustomOption[];
+  essay_mode?: EssayMode;
+  essay_sub_questions?: EssaySubQuestion[];
 }
 
 export interface AssessmentGroup {
@@ -391,6 +409,7 @@ export interface Assessment {
   quarterly_resolution_year?: number;
   track_month_sequence?: boolean;
   max_tracking_months?: number;
+  require_mass_confirmation?: boolean;
 }
 
 export interface GroupAssessmentComponent {
@@ -486,6 +505,8 @@ export interface ScheduledAssessment {
   target_position_id?: string;
   include_presence: boolean;
   mass_assessor_store_id?: string;
+  mass_assessor_location_type_ids?: string[];
+  mass_assessor_store_ids?: string[];
   start_date: string;
   end_date: string;
   detail: string;
@@ -507,6 +528,7 @@ export interface AssessmentQuestionAnswer {
   numeric_score?: number; // auto for objective, manual for essay
   is_essay_graded?: boolean;
   grader_note?: string;
+  essay_sub_answers?: EssaySubAnswer[];
 }
 
 export interface AssessmentAssignment {

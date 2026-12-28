@@ -42,6 +42,8 @@ import {
 import type {
   CustomOptionScoringMode,
   DeletedRecordEntry,
+  EssayMode,
+  EssaySubQuestion,
   Question,
   QuestionAnswerSource,
   QuestionLevel,
@@ -560,6 +562,8 @@ export const QuestionsPage: React.FC = () => {
       custom_scoring_mode: 'score',
       custom_correct_score: 100,
       custom_options: [],
+      essay_mode: 'default',
+      essay_sub_questions: [],
       answer_option_ids: [],
       position_ids: db.positions[0]?.id ? [db.positions[0].id] : [],
     });
@@ -578,6 +582,10 @@ export const QuestionsPage: React.FC = () => {
     cloned.custom_scoring_mode = cloned.custom_scoring_mode || 'score';
     cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
     cloned.custom_options = cloned.custom_options ? [...cloned.custom_options] : [];
+    cloned.essay_mode = cloned.essay_mode === 'case_study' ? 'case_study' : 'default';
+    cloned.essay_sub_questions = cloned.essay_sub_questions
+      ? cloned.essay_sub_questions.map((sq) => ({ ...sq }))
+      : [];
     setFormState(cloned);
     setFormOpen(true);
   };
@@ -596,6 +604,11 @@ export const QuestionsPage: React.FC = () => {
     cloned.custom_correct_score = cloned.custom_correct_score ?? 100;
     cloned.custom_options = (cloned.custom_options || []).map((opt) => ({
       ...opt,
+      id: newUuid(),
+    }));
+    cloned.essay_mode = cloned.essay_mode === 'case_study' ? 'case_study' : 'default';
+    cloned.essay_sub_questions = (cloned.essay_sub_questions || []).map((sq) => ({
+      ...sq,
       id: newUuid(),
     }));
     cloned.answer_option_ids = [...(cloned.answer_option_ids || [])];
@@ -662,6 +675,29 @@ export const QuestionsPage: React.FC = () => {
       }
     }
 
+    const resolvedEssayMode: EssayMode =
+      formState.type === 'Essay' && formState.essay_mode === 'case_study'
+        ? 'case_study'
+        : 'default';
+    let sanitizedSubQuestions: EssaySubQuestion[] = [];
+    if (formState.type === 'Essay' && resolvedEssayMode === 'case_study') {
+      sanitizedSubQuestions = (formState.essay_sub_questions || [])
+        .map((sq) => ({
+          id: sq.id || newUuid(),
+          prompt: (sq.prompt || '').trim(),
+          placeholder: sq.placeholder?.trim() || undefined,
+        }))
+        .filter((sq) => sq.prompt.length > 0);
+      if (sanitizedSubQuestions.length < 2) {
+        showToast(
+          'Sub-Pertanyaan Belum Lengkap',
+          'Mode Essay Custom (Studi Kasus) membutuhkan minimal 2 sub-pertanyaan yang terisi teksnya.',
+          'error'
+        );
+        return;
+      }
+    }
+
     const targetGroupObj = db.question_groups.find(
       (g) => g.id === formState.question_group_id
     );
@@ -700,6 +736,11 @@ export const QuestionsPage: React.FC = () => {
             ? correctScoreVal
             : undefined,
         custom_options: answerSource === 'custom' ? sanitizedCustomOptions : [],
+        essay_mode: formState.type === 'Essay' ? resolvedEssayMode : undefined,
+        essay_sub_questions:
+          formState.type === 'Essay' && resolvedEssayMode === 'case_study'
+            ? sanitizedSubQuestions
+            : [],
         answer_option_ids:
           formState.type === 'Essay' || answerSource === 'custom'
             ? []
@@ -853,12 +894,15 @@ export const QuestionsPage: React.FC = () => {
             {q.is_leveled && normalizeQuestionLevel(q.level)
               ? `Level ${normalizeQuestionLevel(q.level)}`
               : 'Tanpa Level'}
-            {q.type !== 'Essay' &&
-              ` · ${
-                q.answer_source === 'custom'
-                  ? `Manual (${q.custom_options?.length || 0} opsi)`
-                  : `Master (${q.answer_option_ids.length} opsi)`
-              }`}
+            {q.type !== 'Essay'
+              ? ` · ${
+                  q.answer_source === 'custom'
+                    ? `Manual (${q.custom_options?.length || 0} opsi)`
+                    : `Master (${q.answer_option_ids.length} opsi)`
+                }`
+              : q.essay_mode === 'case_study' && (q.essay_sub_questions?.length || 0) > 0
+                ? ` · Studi Kasus (${q.essay_sub_questions?.length || 0} sub)`
+                : ' · Essay Default'}
           </p>
         </td>
         <td
@@ -1621,6 +1665,206 @@ export const QuestionsPage: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {formState.type === 'Essay' && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Mode Essay
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormState({
+                          ...formState,
+                          essay_mode: 'default',
+                        })
+                      }
+                      className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                        (formState.essay_mode || 'default') === 'default'
+                          ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-900 dark:text-orange-200'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <p className="font-semibold">Essay Default</p>
+                      <p className="mt-0.5 text-[11px] opacity-80">
+                        1 soal / instruksi dengan 1 kolom jawaban panjang.
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = formState.essay_sub_questions || [];
+                        setFormState({
+                          ...formState,
+                          essay_mode: 'case_study',
+                          essay_sub_questions:
+                            existing.length > 0
+                              ? existing
+                              : [
+                                  { id: newUuid(), prompt: '' },
+                                  { id: newUuid(), prompt: '' },
+                                ],
+                        });
+                      }}
+                      className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                        formState.essay_mode === 'case_study'
+                          ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/40 text-orange-900 dark:text-orange-200'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <p className="font-semibold">Essay Custom (Studi Kasus)</p>
+                      <p className="mt-0.5 text-[11px] opacity-80">
+                        1 narasi utama dengan beberapa sub-pertanyaan di bawahnya.
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {formState.essay_mode === 'case_study' && (
+                  <div className="space-y-2.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          Daftar Sub-Pertanyaan Studi Kasus
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Judul &amp; Deskripsi di atas menjadi narasi utama. Tiap sub-pertanyaan dinilai terpisah (0–100) lalu dirata-rata otomatis.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormState({
+                            ...formState,
+                            essay_sub_questions: [
+                              ...(formState.essay_sub_questions || []),
+                              { id: newUuid(), prompt: '' },
+                            ],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-orange-300 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-1.5 text-[11px] font-semibold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Tambah Sub-Pertanyaan
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      {(formState.essay_sub_questions || []).map((sq, sIdx) => {
+                        const list = formState.essay_sub_questions || [];
+                        return (
+                          <div
+                            key={sq.id}
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-2"
+                          >
+                            <div className="flex items-start gap-2">
+                              <span className="mt-2 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-slate-200 dark:bg-slate-700 text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200">
+                                {sIdx + 1}
+                              </span>
+                              <div className="flex-1 min-w-0 space-y-1.5">
+                                <textarea
+                                  rows={2}
+                                  value={sq.prompt}
+                                  onChange={(e) => {
+                                    const next = list.map((item) =>
+                                      item.id === sq.id
+                                        ? { ...item, prompt: e.target.value }
+                                        : item
+                                    );
+                                    setFormState({
+                                      ...formState,
+                                      essay_sub_questions: next,
+                                    });
+                                  }}
+                                  placeholder={`Tulis sub-pertanyaan #${sIdx + 1}...`}
+                                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  value={sq.placeholder || ''}
+                                  onChange={(e) => {
+                                    const next = list.map((item) =>
+                                      item.id === sq.id
+                                        ? { ...item, placeholder: e.target.value }
+                                        : item
+                                    );
+                                    setFormState({
+                                      ...formState,
+                                      essay_sub_questions: next,
+                                    });
+                                  }}
+                                  placeholder="Petunjuk / placeholder jawaban (opsional)..."
+                                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] text-slate-600 dark:text-slate-300"
+                                />
+                              </div>
+                              <div className="flex flex-col gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={sIdx === 0}
+                                  onClick={() => {
+                                    if (sIdx === 0) return;
+                                    const next = [...list];
+                                    const tmp = next[sIdx - 1];
+                                    next[sIdx - 1] = next[sIdx];
+                                    next[sIdx] = tmp;
+                                    setFormState({
+                                      ...formState,
+                                      essay_sub_questions: next,
+                                    });
+                                  }}
+                                  title="Geser ke atas"
+                                  className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sIdx === list.length - 1}
+                                  onClick={() => {
+                                    if (sIdx === list.length - 1) return;
+                                    const next = [...list];
+                                    const tmp = next[sIdx + 1];
+                                    next[sIdx + 1] = next[sIdx];
+                                    next[sIdx] = tmp;
+                                    setFormState({
+                                      ...formState,
+                                      essay_sub_questions: next,
+                                    });
+                                  }}
+                                  title="Geser ke bawah"
+                                  className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={list.length <= 2}
+                                  onClick={() => {
+                                    if (list.length <= 2) return;
+                                    setFormState({
+                                      ...formState,
+                                      essay_sub_questions: list.filter(
+                                        (item) => item.id !== sq.id
+                                      ),
+                                    });
+                                  }}
+                                  title="Hapus sub-pertanyaan"
+                                  className="rounded border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-900 p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {formState.type !== 'Essay' && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3">

@@ -223,7 +223,7 @@ export const QuestionImportModal: React.FC<QuestionImportModalProps> = ({
                   1. Unduh Template Excel (.xlsx)
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Template mencakup 3 sheet: <strong>Template Soal</strong> (dilengkapi kolom <strong>Leveling (Ya / Tidak)</strong> &amp; <strong>Level Soal</strong>, serta dukungan Master, Manual Skor Bertingkat, Manual Kunci Jawaban hingga 5 opsi, &amp; Essay), <strong>Panduan Pengisian</strong>, dan <strong>Referensi Master</strong>.
+                  Template mencakup 3 sheet: <strong>Template Soal</strong> (dilengkapi kolom <strong>Leveling (Ya / Tidak)</strong>, <strong>Level Soal</strong>, <strong>Mode Essay</strong> &amp; <strong>Sub-Pertanyaan Essay</strong>, serta dukungan Master, Manual Skor Bertingkat, Manual Kunci Jawaban hingga 5 opsi, Essay Default &amp; Essay Custom Studi Kasus), <strong>Panduan Pengisian</strong>, dan <strong>Referensi Master</strong>.
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Status kelompok saat ini:{' '}

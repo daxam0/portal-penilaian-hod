@@ -906,6 +906,7 @@ export function buildAutoAuditLogs(
             quarterly_resolution_year: a.quarterly_resolution_year ?? null,
             track_month_sequence: Boolean(a.track_month_sequence),
             max_tracking_months: a.max_tracking_months ?? null,
+            require_mass_confirmation: a.require_mass_confirmation !== false,
           },
           target_ref: a.id,
         }),

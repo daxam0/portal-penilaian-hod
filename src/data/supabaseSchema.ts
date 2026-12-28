@@ -407,6 +407,12 @@ BEGIN
     ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS custom_correct_score NUMERIC(6,2) DEFAULT 100;
     ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS custom_options JSONB DEFAULT '[]'::jsonb;
     ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS sub_category_id TEXT DEFAULT NULL;
+    ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS essay_mode TEXT NOT NULL DEFAULT 'default';
+    ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS essay_sub_questions JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE public.questions DROP CONSTRAINT IF EXISTS questions_essay_mode_check;
+    ALTER TABLE public.questions
+      ADD CONSTRAINT questions_essay_mode_check
+      CHECK (essay_mode IN ('default', 'case_study'));
     CREATE INDEX IF NOT EXISTS idx_questions_group_sub_category
       ON public.questions (question_group_id, sub_category_id)
       WHERE deleted_at IS NULL;
@@ -453,6 +459,7 @@ BEGIN
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS quarterly_resolution_year INTEGER DEFAULT NULL;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS track_month_sequence BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS max_tracking_months INTEGER DEFAULT NULL;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS require_mass_confirmation BOOLEAN NOT NULL DEFAULT true;
     ALTER TABLE public.assessments DROP CONSTRAINT IF EXISTS assessments_quarterly_resolution_quarter_check;
     ALTER TABLE public.assessments
       ADD CONSTRAINT assessments_quarterly_resolution_quarter_check
@@ -618,6 +625,9 @@ BEGIN
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS use_quarterly_role_resolution BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS track_record_quarter SMALLINT DEFAULT NULL;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS track_record_year INTEGER DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_store_id UUID DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_location_type_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_store_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_track_record_quarter_check;
     ALTER TABLE public.scheduled_assessments
       ADD CONSTRAINT scheduled_assessments_track_record_quarter_check
@@ -681,6 +691,7 @@ BEGIN
     ALTER TABLE public.assessment_answers ALTER COLUMN answer_option_id DROP NOT NULL;
     ALTER TABLE public.assessment_answers ADD COLUMN IF NOT EXISTS custom_option_id TEXT;
     ALTER TABLE public.assessment_answers ADD COLUMN IF NOT EXISTS selected_option_label TEXT;
+    ALTER TABLE public.assessment_answers ADD COLUMN IF NOT EXISTS essay_sub_answers JSONB NOT NULL DEFAULT '[]'::jsonb;
   END IF;
 
   -- Tabel log Master non-karyawan (hapus constraint FK NIP bila ada)

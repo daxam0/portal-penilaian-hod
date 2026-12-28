@@ -26,11 +26,17 @@ import {
   getEmploymentStatusOptions,
   hasActiveParallelRole,
 } from '../utils/formatters';
+import {
+  computeCaseStudyAverageScore,
+  formatCaseStudySummaryText,
+  isCaseStudyEssay,
+} from '../utils/essayHelpers';
 import type {
   AssessmentAssignment,
   AssessmentQuestionAnswer,
   Employee,
   EmploymentStatus,
+  EssaySubAnswer,
   MonthlyMonitoringResult,
   ScheduledAssessment,
 } from '../types';
@@ -58,6 +64,12 @@ import {
   getQuarterMonthWindows,
   resolveEmployeeQuarterlyRoles,
 } from '../utils/quarterlyRoleResolver';
+import {
+  MassPlacementConfirmationPanel,
+  MassTargetConfig,
+  getAssessorsForTarget,
+} from '../components/MassPlacementConfirmationPanel';
+import { getScheduleMassStoreIds } from '../utils/massPlacement';
 import { exportSchedulesToExcel } from '../utils/excelExport';
 import { softDeleteMainEntity } from '../utils/trashVault';
 import { stripHtmlToPlainText } from '../utils/richText';
@@ -152,6 +164,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
   );
   const [includePresence, setIncludePresence] = useState(true);
   const [massAssessorStoreId, setMassAssessorStoreId] = useState('');
+  const [massTargetConfigs, setMassTargetConfigs] = useState<MassTargetConfig[]>([]);
   const [startDate, setStartDate] = useState('2026-12-01');
   const [endDate, setEndDate] = useState('2026-12-31');
   const [detail, setDetail] = useState('');
@@ -206,6 +219,10 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         selectedOptionLabel?: string;
         essayText?: string;
         manualScore?: number;
+        essaySubAnswers?: Record<
+          string,
+          { text: string; manualScore?: number; graderNote?: string }
+        >;
       }
     >
   >({});
@@ -240,8 +257,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       if (s.target_store_id && visibleStoreIds.includes(s.target_store_id))
         return true;
       if (
-        s.mass_assessor_store_id &&
-        visibleStoreIds.includes(s.mass_assessor_store_id)
+        getScheduleMassStoreIds(s).some((sid) => visibleStoreIds.includes(sid))
       )
         return true;
       if (s.target_employee_nip) {
@@ -376,9 +392,17 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       }
       if (!searchLower) return true;
 
+      const massIds = getScheduleMassStoreIds(sch);
       const store = db.stores.find(
-        (s) => s.id === (sch.target_store_id || sch.mass_assessor_store_id)
+        (s) => s.id === (sch.target_store_id || massIds[0])
       );
+      const massStoreLabels = massIds
+        .map((sid) => {
+          const ms = db.stores.find((st) => st.id === sid);
+          return ms ? formatStoreLabel(ms) : '';
+        })
+        .filter(Boolean)
+        .join(' ');
       const targetEmp = sch.target_employee_nip
         ? db.employees.find((e) => e.nip === sch.target_employee_nip)
         : null;
@@ -388,11 +412,13 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       const empStore = targetEmp
         ? db.stores.find((s) => s.id === targetEmp.store_id)
         : null;
-      const storeLabel = store
-        ? formatStoreLabel(store)
-        : empStore
-          ? formatStoreLabel(empStore)
-          : '';
+      const storeLabel = `${
+        store
+          ? formatStoreLabel(store)
+          : empStore
+            ? formatStoreLabel(empStore)
+            : ''
+      } ${massStoreLabels}`.trim();
 
       return [
         asm?.name || sch.assessment_id,
@@ -661,6 +687,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     const defaultStore = visibleStoreIds ? visibleStoreIds[0] : db.stores[0]?.id || '';
     setTargetStoreId(defaultStore);
     setMassAssessorStoreId(defaultStore);
+    setMassTargetConfigs([]);
     const targetFilterFn =
       firstAsm.scheduling_mode === 'Self Asesment'
         ? isEmployeeSelfAssessable
@@ -1025,6 +1052,135 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         }
       }
     } else if (mode === 'Penilai Massal per Penempatan') {
+      const useMassConfirm =
+        activeAssessmentObj.require_mass_confirmation !== false;
+
+      if (useMassConfirm) {
+        if (massTargetConfigs.length === 0) {
+          showToast(
+            'Pilih Target Dinilai',
+            'Centang minimal 1 orang yang akan dinilai pada Tahap 1.',
+            'error'
+          );
+          return;
+        }
+        const batchSchedules: ScheduledAssessment[] = [];
+        const batchAssignments: AssessmentAssignment[] = [];
+
+        for (const cfg of massTargetConfigs) {
+          const targetEmp = db.employees.find(
+            (em) => em.nip === cfg.nip && isEmployeeAssessable(em)
+          );
+          if (!targetEmp) continue;
+          const assessors = getAssessorsForTarget(db, cfg.nip, cfg.storeIds);
+          if (cfg.storeIds.length === 0 || assessors.length === 0) {
+            showToast(
+              'Cakupan Penilai Belum Lengkap',
+              `${targetEmp.name} belum memiliki lokasi penilai dengan penilai aktif.`,
+              'error'
+            );
+            return;
+          }
+
+          const hasPar = hasActiveParallelRole(targetEmp);
+          const ctx =
+            cfg.roleContext === 'parallel' && hasPar
+              ? {
+                  positionId: targetEmp.parallel_position_id!,
+                  status: targetEmp.parallel_role_type as EmploymentStatus,
+                }
+              : {
+                  positionId: targetEmp.position_id,
+                  status: targetEmp.employment_status,
+                };
+          const effTargetStoreId =
+            getEmployeeEffectiveAssessmentStoreId(targetEmp);
+          const schId = newUuid();
+
+          for (const assessor of assessors) {
+            const assessorHasPar = hasActiveParallelRole(assessor);
+            batchAssignments.push({
+              id: newUuid(),
+              scheduled_assessment_id: schId,
+              assessment_id: activeAssessmentObj.id,
+              target_employee_nip: targetEmp.nip,
+              assessor_nip: assessor.nip,
+              assigned_question_ids: resolveAssignedQuestions(
+                activeAssessmentObj,
+                ctx.positionId,
+                db.questions
+              ),
+              status: 'pending',
+              answers: [],
+              target_position_id_snapshot: ctx.positionId,
+              target_store_id_snapshot: effTargetStoreId,
+              target_employment_status_snapshot: ctx.status,
+              assessor_position_id_snapshot: assessor.position_id,
+              assessor_employment_status_snapshot: assessor.employment_status,
+              assessor_source_category: assessorHasPar
+                ? (assessor.parallel_role_type as 'Magang' | 'Refresh' | 'PLT') ||
+                  'Utama'
+                : 'Utama',
+            });
+          }
+
+          batchSchedules.push({
+            id: schId,
+            assessment_id: activeAssessmentObj.id,
+            period_label: periodLabel.trim(),
+            year: yearNum,
+            quarter: quarterNum,
+            month: undefined,
+            scheduling_mode: mode,
+            target_employee_nip: targetEmp.nip,
+            target_employment_status: ctx.status,
+            target_store_id: effTargetStoreId,
+            target_position_id: ctx.positionId,
+            include_presence: false,
+            mass_assessor_store_id: cfg.storeIds[0],
+            mass_assessor_location_type_ids: cfg.locationTypeIds,
+            mass_assessor_store_ids: cfg.storeIds,
+            start_date: startDate,
+            end_date: endDate,
+            detail,
+            stage_label: resolvedStageLabel,
+            tracking_month_number: resolvedTrackingMonthNumber,
+            created_by_nip: currentUser.nip,
+            created_at: new Date().toISOString(),
+          });
+        }
+
+        if (batchSchedules.length === 0) {
+          showToast(
+            'Target Tidak Valid',
+            'Tidak ada kandidat valid yang dapat dijadwalkan.',
+            'error'
+          );
+          return;
+        }
+
+        mutateDb((prev) => ({
+          ...prev,
+          scheduled_assessments: [
+            ...batchSchedules,
+            ...prev.scheduled_assessments,
+          ],
+          assessment_assignments: [
+            ...batchAssignments,
+            ...prev.assessment_assignments,
+          ],
+        }));
+
+        setCreateOpen(false);
+        setMassTargetConfigs([]);
+        showToast(
+          'Jadwal Penilaian Dibuat',
+          `${batchSchedules.length} jadwal (${batchAssignments.length} tugas penilai) berhasil dikirim ke antrean.`
+        );
+        return;
+      }
+
+      // Legacy quick mode (when require_mass_confirmation is explicitly turned off)
       const targetEmp = db.employees.find(
         (em) => em.nip === targetEmployeeNip && isEmployeeAssessable(em)
       );
@@ -1041,12 +1197,9 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       resolvedSingleTargetStatus = ctx.status;
       resolvedSingleTargetPosId = ctx.positionId;
       resolvedSingleTargetStoreId = effectiveTargetStoreId;
-      const massAssessors = db.employees.filter(
-        (em) =>
-          isEmployeeCanAssess(em) &&
-          getEmployeeEffectiveAssessmentStoreId(em) === massAssessorStoreId &&
-          em.nip !== targetEmployeeNip
-      );
+      const massAssessors = getAssessorsForTarget(db, targetEmployeeNip, [
+        massAssessorStoreId,
+      ]);
       for (const assessor of massAssessors) {
         generatedAssignments.push({
           id: newUuid(),
@@ -1064,6 +1217,9 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
           target_position_id_snapshot: ctx.positionId,
           target_store_id_snapshot: effectiveTargetStoreId,
           target_employment_status_snapshot: ctx.status,
+          assessor_position_id_snapshot: assessor.position_id,
+          assessor_employment_status_snapshot: assessor.employment_status,
+          assessor_source_category: 'Utama',
         });
       }
     }
@@ -1139,6 +1295,17 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       track_record_year: isQuarterlyMode ? trackRecordYear : undefined,
       mass_assessor_store_id:
         mode === 'Penilai Massal per Penempatan' ? massAssessorStoreId : undefined,
+      mass_assessor_store_ids:
+        mode === 'Penilai Massal per Penempatan' && massAssessorStoreId
+          ? [massAssessorStoreId]
+          : undefined,
+      mass_assessor_location_type_ids:
+        mode === 'Penilai Massal per Penempatan' && massAssessorStoreId
+          ? (() => {
+              const lt = db.stores.find((st) => st.id === massAssessorStoreId)?.location_type_id;
+              return lt ? [lt] : [];
+            })()
+          : undefined,
       start_date: startDate,
       end_date: endDate,
       detail,
@@ -1253,15 +1420,36 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         selectedOptionLabel?: string;
         essayText?: string;
         manualScore?: number;
+        essaySubAnswers?: Record<
+          string,
+          { text: string; manualScore?: number; graderNote?: string }
+        >;
       }
     > = {};
     for (const ans of asg.answers) {
+      const subMap: Record<
+        string,
+        { text: string; manualScore?: number; graderNote?: string }
+      > = {};
+      if (Array.isArray(ans.essay_sub_answers)) {
+        for (const sa of ans.essay_sub_answers) {
+          subMap[sa.sub_question_id] = {
+            text: sa.text || '',
+            manualScore:
+              typeof sa.numeric_score === 'number' && !Number.isNaN(sa.numeric_score)
+                ? sa.numeric_score
+                : undefined,
+            graderNote: sa.grader_note,
+          };
+        }
+      }
       initialMap[ans.question_id] = {
         optionId: ans.selected_option_id,
         customOptionId: ans.custom_option_id,
         selectedOptionLabel: ans.selected_option_label,
         essayText: ans.essay_text,
         manualScore: ans.numeric_score,
+        essaySubAnswers: subMap,
       };
     }
     setAnswersMap(initialMap);
@@ -1322,21 +1510,63 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       if (!q) continue;
 
       if (q.type === 'Essay') {
-        if (!entry?.essayText?.trim()) {
-          showToast(
-            'Jawaban Belum Lengkap',
-            `Harap isi jawaban Essay untuk "${stripHtmlToPlainText(q.title)}".`,
-            'error'
+        if (isCaseStudyEssay(q)) {
+          const subQuestions = q.essay_sub_questions || [];
+          const subMap = entry?.essaySubAnswers || {};
+          const builtSubAnswers: EssaySubAnswer[] = [];
+          for (let sIdx = 0; sIdx < subQuestions.length; sIdx++) {
+            const sq = subQuestions[sIdx];
+            const rawSub = subMap[sq.id];
+            const text = (rawSub?.text || '').trim();
+            if (!text) {
+              showToast(
+                'Jawaban Belum Lengkap',
+                `Harap isi jawaban sub-pertanyaan #${sIdx + 1} pada "${stripHtmlToPlainText(q.title)}".`,
+                'error'
+              );
+              return;
+            }
+            const hasSubScore =
+              typeof rawSub?.manualScore === 'number' &&
+              !Number.isNaN(rawSub.manualScore);
+            builtSubAnswers.push({
+              sub_question_id: sq.id,
+              text,
+              numeric_score: hasSubScore ? rawSub!.manualScore : undefined,
+              is_graded: hasSubScore,
+              grader_note: rawSub?.graderNote?.trim() || undefined,
+            });
+          }
+          const avgResult = computeCaseStudyAverageScore(
+            subQuestions,
+            builtSubAnswers
           );
-          return;
+          finalAnswers.push({
+            question_id: q.id,
+            essay_text: formatCaseStudySummaryText(subQuestions, builtSubAnswers),
+            essay_sub_answers: builtSubAnswers,
+            numeric_score: avgResult.allGraded ? avgResult.average : undefined,
+            is_essay_graded: avgResult.allGraded,
+          });
+        } else {
+          if (!entry?.essayText?.trim()) {
+            showToast(
+              'Jawaban Belum Lengkap',
+              `Harap isi jawaban Essay untuk "${stripHtmlToPlainText(q.title)}".`,
+              'error'
+            );
+            return;
+          }
+          const hasManual =
+            typeof entry.manualScore === 'number' &&
+            !Number.isNaN(entry.manualScore);
+          finalAnswers.push({
+            question_id: q.id,
+            essay_text: entry.essayText.trim(),
+            numeric_score: hasManual ? entry.manualScore : undefined,
+            is_essay_graded: hasManual,
+          });
         }
-        const hasManual = typeof entry.manualScore === 'number' && !Number.isNaN(entry.manualScore);
-        finalAnswers.push({
-          question_id: q.id,
-          essay_text: entry.essayText.trim(),
-          numeric_score: hasManual ? entry.manualScore : undefined,
-          is_essay_graded: hasManual,
-        });
       } else if (q.answer_source === 'custom') {
         if (!entry?.customOptionId) {
           showToast(
@@ -1913,16 +2143,52 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                                       })()}`}
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {store
-                                  ? formatStoreLabel(store)
-                                  : targetEmp
-                                    ? formatStoreLabel(
-                                        db.stores.find((s) => s.id === targetEmp.store_id),
-                                        '-'
-                                      )
-                                    : sch.scheduling_mode === 'Self Asesment'
-                                      ? 'Multi-Toko / Sesuai Filter'
-                                      : '-'}
+                                {(() => {
+                                  const massIds = getScheduleMassStoreIds(sch);
+                                  if (
+                                    sch.scheduling_mode ===
+                                      'Penilai Massal per Penempatan' &&
+                                    massIds.length > 1
+                                  ) {
+                                    const names = massIds
+                                      .map((sid) => {
+                                        const st = db.stores.find(
+                                          (x) => x.id === sid
+                                        );
+                                        return st ? formatStoreLabel(st) : sid;
+                                      })
+                                      .join(', ');
+                                    const targetLoc = targetEmp
+                                      ? formatStoreLabel(
+                                          db.stores.find(
+                                            (s) =>
+                                              s.id ===
+                                              (sch.target_store_id ||
+                                                targetEmp.store_id)
+                                          ),
+                                          ''
+                                        )
+                                      : '';
+                                    return (
+                                      <span title={`Penilai: ${names}`}>
+                                        {targetLoc ? `${targetLoc} · ` : ''}
+                                        Penilai: {massIds.length} Lokasi
+                                      </span>
+                                    );
+                                  }
+                                  return store
+                                    ? formatStoreLabel(store)
+                                    : targetEmp
+                                      ? formatStoreLabel(
+                                          db.stores.find(
+                                            (s) => s.id === targetEmp.store_id
+                                          ),
+                                          '-'
+                                        )
+                                      : sch.scheduling_mode === 'Self Asesment'
+                                        ? 'Multi-Toko / Sesuai Filter'
+                                        : '-';
+                                })()}
                               </p>
                             </td>
                             <td className="px-4 py-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
@@ -2231,6 +2497,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                 onChange={(nextId) => {
                   const nextAsm = availableAssessments.find((a) => a.id === nextId);
                   setSelectedAssessmentId(nextId);
+                  setMassTargetConfigs([]);
                   setStageLabel(nextAsm?.stage_options?.[0] || '');
                   setTrackingMonthNumber(nextAsm?.track_month_sequence ? '1' : '');
                   const nextQuarterly =
@@ -2843,101 +3110,111 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
 
           {/* MODE 3: PENILAI MASSAL PER PENEMPATAN */}
           {activeAssessmentObj?.scheduling_mode ===
-            'Penilai Massal per Penempatan' && (
-            <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4">
-              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                Mode: Penilai Massal per Penempatan
-              </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Karyawan yang Dinilai
-                  </label>
+            'Penilai Massal per Penempatan' &&
+            (activeAssessmentObj.require_mass_confirmation !== false ? (
+              <MassPlacementConfirmationPanel
+                db={db}
+                assessment={activeAssessmentObj}
+                visibleStoreIds={visibleStoreIds}
+                configs={massTargetConfigs}
+                onChangeConfigs={setMassTargetConfigs}
+                detectDefaultTargetContext={detectDefaultTargetContext}
+                formatStoreLabel={formatStoreLabel}
+              />
+            ) : (
+              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-4">
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Mode: Penilai Massal per Penempatan (Cepat · 1 Target)
+                </p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Karyawan yang Dinilai
+                    </label>
+                    {(() => {
+                      const activeTargets = db.employees.filter(
+                        (e) =>
+                          isEmployeeAssessable(e) &&
+                          (!visibleStoreIds ||
+                            visibleStoreIds.includes(
+                              getEmployeeEffectiveAssessmentStoreId(e)
+                            ))
+                      );
+                      return (
+                        <SearchableSelect
+                          value={targetEmployeeNip}
+                          onChange={(nip) => {
+                            setTargetEmployeeNip(nip);
+                            const nextEmp = db.employees.find((em) => em.nip === nip);
+                            setTargetRoleContext(
+                              detectDefaultTargetContext(nextEmp, activeAssessmentObj)
+                            );
+                          }}
+                          searchable
+                          placeholder={
+                            activeTargets.length === 0
+                              ? '-- Tidak ada karyawan yang dapat dinilai --'
+                              : '-- Pilih Karyawan --'
+                          }
+                          searchPlaceholder="Cari nama, panggilan, NIP..."
+                          ariaLabel="Karyawan yang Dinilai"
+                          disabled={activeTargets.length === 0}
+                          options={activeTargets.map((e) => {
+                            const ovStore = hasActiveAssessmentStoreOverride(e)
+                              ? db.stores.find(
+                                  (s) => s.id === getEmployeeEffectiveAssessmentStoreId(e)
+                                )
+                              : undefined;
+                            return {
+                              value: e.nip,
+                              label: e.name,
+                              secondaryLabel: e.nickname?.trim()
+                                ? `(${e.nickname.trim()})`
+                                : undefined,
+                              sublabel: ovStore
+                                ? `${e.nip} · Penilaian: ${ovStore.code?.trim() || ovStore.name}`
+                                : e.nip,
+                            };
+                          })}
+                        />
+                      );
+                    })()}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Lokasi Penilai Massal (Toko)
+                    </label>
+                    <SearchableSelect
+                      value={massAssessorStoreId}
+                      onChange={(val) => setMassAssessorStoreId(val)}
+                      searchable
+                      placeholder="-- Pilih Lokasi Penilai --"
+                      searchPlaceholder="Cari lokasi / toko..."
+                      ariaLabel="Lokasi Penilai Massal (Toko)"
+                      options={db.stores
+                        .filter(
+                          (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
+                        )
+                        .map((st) => ({
+                          value: st.id,
+                          label: formatStoreLabel(st),
+                        }))}
+                    />
+                  </div>
+                </div>
+                {renderTargetContextSelector()}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   {(() => {
-                    const activeTargets = db.employees.filter(
-                      (e) =>
-                        isEmployeeAssessable(e) &&
-                        (!visibleStoreIds ||
-                          visibleStoreIds.includes(
-                            getEmployeeEffectiveAssessmentStoreId(e)
-                          ))
-                    );
-                    return (
-                      <SearchableSelect
-                        value={targetEmployeeNip}
-                        onChange={(nip) => {
-                          setTargetEmployeeNip(nip);
-                          const nextEmp = db.employees.find((em) => em.nip === nip);
-                          setTargetRoleContext(
-                            detectDefaultTargetContext(nextEmp, activeAssessmentObj)
-                          );
-                        }}
-                        searchable
-                        placeholder={
-                          activeTargets.length === 0
-                            ? '-- Tidak ada karyawan yang dapat dinilai --'
-                            : '-- Pilih Karyawan --'
-                        }
-                        searchPlaceholder="Cari nama, panggilan, NIP..."
-                        ariaLabel="Karyawan yang Dinilai"
-                        disabled={activeTargets.length === 0}
-                        options={activeTargets.map((e) => {
-                          const ovStore = hasActiveAssessmentStoreOverride(e)
-                            ? db.stores.find(
-                                (s) => s.id === getEmployeeEffectiveAssessmentStoreId(e)
-                              )
-                            : undefined;
-                          return {
-                            value: e.nip,
-                            label: e.name,
-                            secondaryLabel: e.nickname?.trim()
-                              ? `(${e.nickname.trim()})`
-                              : undefined,
-                            sublabel: ovStore
-                              ? `${e.nip} · Penilaian: ${ovStore.code?.trim() || ovStore.name}`
-                              : e.nip,
-                          };
-                        })}
-                      />
-                    );
+                    const massCount = getAssessorsForTarget(
+                      db,
+                      targetEmployeeNip,
+                      massAssessorStoreId ? [massAssessorStoreId] : []
+                    ).length;
+                    return `${massCount} karyawan aktif berizin Bisa Menilai di toko acuan terpilih (selain karyawan target) akan otomatis ditugaskan sebagai penilai.`;
                   })()}
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Lokasi Penilai Massal (Toko)
-                  </label>
-                  <SearchableSelect
-                    value={massAssessorStoreId}
-                    onChange={(val) => setMassAssessorStoreId(val)}
-                    searchable
-                    placeholder="-- Pilih Lokasi Penilai --"
-                    searchPlaceholder="Cari lokasi / toko..."
-                    ariaLabel="Lokasi Penilai Massal (Toko)"
-                    options={db.stores
-                      .filter(
-                        (st) => !visibleStoreIds || visibleStoreIds.includes(st.id)
-                      )
-                      .map((st) => ({
-                        value: st.id,
-                        label: formatStoreLabel(st),
-                      }))}
-                  />
-                </div>
+                </p>
               </div>
-              {renderTargetContextSelector()}
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                {(() => {
-                  const massCount = db.employees.filter(
-                    (em) =>
-                      isEmployeeCanAssess(em) &&
-                      getEmployeeEffectiveAssessmentStoreId(em) === massAssessorStoreId &&
-                      em.nip !== targetEmployeeNip
-                  ).length;
-                  return `${massCount} karyawan aktif berizin Bisa Menilai di toko acuan terpilih (selain karyawan target) akan otomatis ditugaskan sebagai penilai.`;
-                })()}
-              </p>
-            </div>
-          )}
+            ))}
 
           {/* MODE 4: SELF ASESMENT */}
           {activeAssessmentObj?.scheduling_mode === 'Self Asesment' && (
@@ -3189,7 +3466,22 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
               type="submit"
               className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
             >
-              Luncurkan Jadwal
+              {activeAssessmentObj?.scheduling_mode ===
+                'Penilai Massal per Penempatan' &&
+              activeAssessmentObj.require_mass_confirmation !== false
+                ? (() => {
+                    const totalSch = massTargetConfigs.length;
+                    const totalAsg = massTargetConfigs.reduce(
+                      (sum, cfg) =>
+                        sum +
+                        getAssessorsForTarget(db, cfg.nip, cfg.storeIds).length,
+                      0
+                    );
+                    return totalSch > 0
+                      ? `Buat ${totalSch} Jadwal · ${totalAsg} Tugas Penilai`
+                      : 'Luncurkan Jadwal';
+                  })()
+                : 'Luncurkan Jadwal'}
             </button>
           </div>
         </form>
@@ -3374,6 +3666,94 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                   </div>
 
                   {q.type === 'Essay' ? (
+                    isCaseStudyEssay(q) ? (
+                      <div className="space-y-3 pt-1">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Pertanyaan Studi Kasus ({q.essay_sub_questions?.length || 0} Sub-Pertanyaan)
+                        </p>
+                        {(q.essay_sub_questions || []).map((sq, sIdx) => {
+                          const subEntry = val.essaySubAnswers?.[sq.id] || {
+                            text: '',
+                          };
+                          return (
+                            <div
+                              key={sq.id}
+                              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 space-y-2"
+                            >
+                              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                <span className="font-mono text-orange-600 dark:text-orange-400 mr-1.5">
+                                  {sIdx + 1}.
+                                </span>
+                                {sq.prompt}
+                              </p>
+                              <textarea
+                                rows={3}
+                                value={subEntry.text}
+                                onChange={(e) =>
+                                  setAnswersMap((prev) => ({
+                                    ...prev,
+                                    [q.id]: {
+                                      ...prev[q.id],
+                                      essaySubAnswers: {
+                                        ...(prev[q.id]?.essaySubAnswers || {}),
+                                        [sq.id]: {
+                                          ...(prev[q.id]?.essaySubAnswers?.[sq.id] || {
+                                            text: '',
+                                          }),
+                                          text: e.target.value,
+                                        },
+                                      },
+                                    },
+                                  }))
+                                }
+                                placeholder={
+                                  sq.placeholder ||
+                                  'Tuliskan jawaban untuk sub-pertanyaan ini...'
+                                }
+                                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40 px-3 py-2 text-xs"
+                                required
+                              />
+                              {(currentUser.role === 'SuperAdmin' ||
+                                currentUser.role === 'Admin' ||
+                                currentUser.role === 'SuperUser') && (
+                                <div className="flex items-center gap-2">
+                                  <label className="text-[11px] text-slate-600 dark:text-slate-400">
+                                    Skor Sub #{sIdx + 1} (opsional, 0–100):
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    value={subEntry.manualScore ?? ''}
+                                    onChange={(e) =>
+                                      setAnswersMap((prev) => ({
+                                        ...prev,
+                                        [q.id]: {
+                                          ...prev[q.id],
+                                          essaySubAnswers: {
+                                            ...(prev[q.id]?.essaySubAnswers || {}),
+                                            [sq.id]: {
+                                              ...(prev[q.id]?.essaySubAnswers?.[
+                                                sq.id
+                                              ] || { text: '' }),
+                                              manualScore:
+                                                e.target.value === ''
+                                                  ? undefined
+                                                  : Number(e.target.value),
+                                            },
+                                          },
+                                        },
+                                      }))
+                                    }
+                                    className="w-24 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-mono tabular-nums"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
                     <div className="space-y-2">
                       <textarea
                         rows={3}
@@ -3417,6 +3797,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                         </div>
                       )}
                     </div>
+                    )
                   ) : q.answer_source === 'custom' ? (
                     <div className="space-y-2">
                       {(q.custom_options || []).map((customOpt) => (
@@ -4206,16 +4587,52 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                           {!ans ? (
                             <p className="text-slate-400 dark:text-slate-500 italic">Belum diisi oleh penilai.</p>
                           ) : q?.type === 'Essay' ? (
-                            <div className="space-y-1">
-                              <p className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-2 text-slate-700 dark:text-slate-300">
-                                {ans.essay_text || '(Kosong)'}
-                              </p>
-                              <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-                                {ans.is_essay_graded
-                                  ? `Skor manual: ${ans.numeric_score}`
-                                  : 'Belum diberi skor numerik'}
-                              </p>
-                            </div>
+                            isCaseStudyEssay(q) &&
+                            Array.isArray(ans.essay_sub_answers) &&
+                            ans.essay_sub_answers.length > 0 ? (
+                              <div className="space-y-2">
+                                {(q.essay_sub_questions || []).map((sq, sIdx) => {
+                                  const sa = ans.essay_sub_answers?.find(
+                                    (x) => x.sub_question_id === sq.id
+                                  );
+                                  return (
+                                    <div
+                                      key={sq.id}
+                                      className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-2 space-y-1"
+                                    >
+                                      <p className="font-semibold text-slate-800 dark:text-slate-200">
+                                        {sIdx + 1}. {sq.prompt}
+                                      </p>
+                                      <p className="whitespace-pre-line text-slate-700 dark:text-slate-300">
+                                        {sa?.text || '(Kosong)'}
+                                      </p>
+                                      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                        {sa?.is_graded && typeof sa.numeric_score === 'number'
+                                          ? `Skor sub #${sIdx + 1}: ${sa.numeric_score}`
+                                          : 'Belum diberi skor'}
+                                        {sa?.grader_note ? ` · Catatan: ${sa.grader_note}` : ''}
+                                      </p>
+                                    </div>
+                                  );
+                                })}
+                                <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                  {ans.is_essay_graded
+                                    ? `Rata-rata skor Studi Kasus: ${ans.numeric_score}`
+                                    : 'Sebagian / seluruh sub-pertanyaan belum diberi skor numerik'}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                <p className="whitespace-pre-line rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-2 text-slate-700 dark:text-slate-300">
+                                  {ans.essay_text || '(Kosong)'}
+                                </p>
+                                <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                                  {ans.is_essay_graded
+                                    ? `Skor manual: ${ans.numeric_score}`
+                                    : 'Belum diberi skor numerik'}
+                                </p>
+                              </div>
+                            )
                           ) : (
                             <div className="flex items-center justify-between gap-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-2.5 py-1.5">
                               <span className="text-slate-800 dark:text-slate-200">

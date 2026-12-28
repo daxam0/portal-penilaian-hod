@@ -2,6 +2,8 @@ import * as XLSX from 'xlsx';
 import type {
   AnswerOption,
   CustomOptionScoringMode,
+  EssayMode,
+  EssaySubQuestion,
   Position,
   Question,
   QuestionAnswerSource,
@@ -21,6 +23,7 @@ import {
   convertExcelRichTextToSafeHtml,
   extractRawRichContentFromCell,
 } from './excelRichText';
+import { parseEssaySubQuestionsText } from './essayHelpers';
 import { newUuid } from './uuid';
 
 export interface RawImportRow {
@@ -116,6 +119,25 @@ function normalizeQuestionType(raw: string): QuestionType | null {
     clean === 'skala 5'
   ) {
     return 'Kuesioner (5)';
+  }
+  return null;
+}
+
+function parseEssayMode(raw: string): EssayMode | null {
+  const clean = (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!clean) return null;
+  if (clean === 'default' || clean === 'essay default' || clean === 'standar' || clean === 'biasa') {
+    return 'default';
+  }
+  if (
+    clean === 'custom' ||
+    clean === 'essay custom' ||
+    clean === 'case_study' ||
+    clean === 'case study' ||
+    clean.includes('studi kasus') ||
+    clean.includes('kasus')
+  ) {
+    return 'case_study';
   }
   return null;
 }
@@ -287,6 +309,8 @@ export function downloadQuestionImportTemplate(params: {
     'Deskripsi / Instruksi',
     'Tipe Pertanyaan *',
     ...(hasSubCategories ? ['Sub-Kategori / Dimensi'] : []),
+    'Mode Essay',
+    'Sub-Pertanyaan Essay',
     'Leveling (Ya / Tidak)',
     'Level Soal',
     'Jabatan Target (Kode)',
@@ -313,6 +337,8 @@ export function downloadQuestionImportTemplate(params: {
     description: string;
     type: QuestionType;
     subCategoryCode?: string;
+    essayMode?: string;
+    essaySubQuestions?: string;
     level: QuestionLevel;
     positions: string;
     notes: string;
@@ -328,6 +354,8 @@ export function downloadQuestionImportTemplate(params: {
       data.description,
       data.type,
       ...(hasSubCategories ? [data.subCategoryCode || ''] : []),
+      data.essayMode || '',
+      data.essaySubQuestions || '',
       defaultIsLeveled ? 'Ya' : 'Tidak',
       defaultIsLeveled ? data.level : '',
       data.positions,
@@ -415,9 +443,30 @@ export function downloadQuestionImportTemplate(params: {
         'Tuliskan minimal **2 langkah konkret** yang dapat meningkatkan kenyamanan pelanggan:\n- Fokus pada kecepatan layanan\n- Fokus pada kerapihan dan keramahan tim',
       type: 'Essay',
       subCategoryCode: '',
+      essayMode: 'Default',
+      essaySubQuestions: '',
       level: 'Menengah',
       positions: 'SEMUA',
-      notes: 'Contoh soal Essay (kolom sumber, sub-kategori & opsi jawaban boleh dikosongkan bila dinilai terpisah)',
+      notes: 'Contoh Essay Default (1 narasi + 1 kolom jawaban)',
+      answerSource: '',
+      masterOptions: '',
+      manualMode: '',
+      correctScore: '',
+      correctKeys: '',
+      options: [],
+    }),
+    buildRow({
+      title: '[CONTOH] **Case Study** – Operational Crisis & Leadership Under Pressure',
+      description:
+        '**Situasi:**\nPada hari Sabtu toko sedang ramai karena program promosi. Di waktu bersamaan kasir mengalami kendala sistem POS, gudang menemukan selisih barang, dan pelanggan mengeluh di media sosial.',
+      type: 'Essay',
+      subCategoryCode: sampleSub1,
+      essayMode: 'Custom',
+      essaySubQuestions:
+        'Bagaimana Anda mengidentifikasi tingkat kepentingan setiap masalah? || Masalah mana yang harus ditangani langsung dan mana yang didelegasikan? || Bagaimana Anda menjaga operasional tetap berjalan?',
+      level: 'Sulit',
+      positions: 'SEMUA',
+      notes: 'Contoh Essay Custom (Studi Kasus): 1 narasi + sub-pertanyaan dipisah tanda || atau baris baru (Alt+Enter)',
       answerSource: '',
       masterOptions: '',
       manualMode: '',
@@ -436,7 +485,7 @@ export function downloadQuestionImportTemplate(params: {
         ? 'Berlevel (Ya) — contoh terisi "Ya" & Level Soal'
         : 'Tanpa Level (Tidak) — contoh terisi "Tidak" & Level Soal kosong (ubah ke "Ya" jika ingin mengaktifkan leveling grup ini)',
     ],
-    ['Catatan Penting', 'Hapus atau timpa 4 baris [CONTOH] pada sheet "Template Soal" sebelum mengunggah file.'],
+    ['Catatan Penting', 'Hapus atau timpa 5 baris [CONTOH] pada sheet "Template Soal" sebelum mengunggah file.'],
     [],
     ['A. ATURAN KOLOM TEMPLATE SOAL'],
     ['Nama Kolom', 'Wajib / Opsional', 'Nilai Valid & Aturan Pengisian'],
@@ -464,6 +513,16 @@ export function downloadQuestionImportTemplate(params: {
           ],
         ]
       : []),
+    [
+      'Mode Essay',
+      'Opsional (khusus Tipe = Essay)',
+      'Isi "Default" (1 soal + 1 kolom jawaban) atau "Custom" / "Studi Kasus" (1 narasi + beberapa sub-pertanyaan). Kosongkan bila bukan Essay atau memakai template lama.',
+    ],
+    [
+      'Sub-Pertanyaan Essay',
+      'Wajib jika Mode Essay = Custom',
+      'Tulis seluruh sub-pertanyaan dalam 1 sel baris yang sama, dipisahkan tanda "||" atau baris baru (Alt+Enter). Contoh: Pertanyaan 1? || Pertanyaan 2? || Pertanyaan 3?. Minimal 2 sub-pertanyaan.',
+    ],
     [
       'Leveling (Ya / Tidak)',
       'Opsional (default ikut grup)',
@@ -908,6 +967,17 @@ export function validateImportedQuestionRows(params: {
       'dimensi',
       'kategori dimensi',
     ]);
+    const rawEssayMode = getCellValue(cells, [
+      'mode essay',
+      'tipe essay',
+      'jenis essay',
+    ]);
+    const rawEssaySubQuestions = getCellValue(cells, [
+      'sub-pertanyaan essay',
+      'sub pertanyaan essay',
+      'sub-pertanyaan studi kasus',
+      'sub pertanyaan',
+    ]);
     const rawLevel = getCellValue(cells, [
       'level soal',
       'level pertanyaan',
@@ -1089,9 +1159,35 @@ export function validateImportedQuestionRows(params: {
     let resolvedCustomOptions: QuestionCustomOption[] = [];
     let answerSummary = '-';
 
+    let resolvedEssayMode: EssayMode = 'default';
+    let resolvedEssaySubQuestions: EssaySubQuestion[] = [];
+
     if (resolvedType === 'Essay') {
       resolvedAnswerSource = 'master';
-      answerSummary = 'Essay (Isian Teks)';
+      const parsedEssayMode = parseEssayMode(rawEssayMode);
+      if (rawEssayMode && !parsedEssayMode) {
+        errors.push(
+          `Mode Essay "${rawEssayMode}" tidak valid (gunakan: Default atau Custom / Studi Kasus).`
+        );
+      }
+      const parsedPrompts = parseEssaySubQuestionsText(rawEssaySubQuestions);
+      if (parsedEssayMode === 'case_study' || (!rawEssayMode && parsedPrompts.length > 0)) {
+        resolvedEssayMode = 'case_study';
+        if (parsedPrompts.length < 2) {
+          errors.push(
+            'Essay Custom (Studi Kasus) membutuhkan minimal 2 sub-pertanyaan (pisahkan dengan tanda || atau baris baru).'
+          );
+        } else {
+          resolvedEssaySubQuestions = parsedPrompts.map((prompt) => ({
+            id: newUuid(),
+            prompt,
+          }));
+          answerSummary = `Essay Custom · ${resolvedEssaySubQuestions.length} Sub`;
+        }
+      } else {
+        resolvedEssayMode = 'default';
+        answerSummary = 'Essay Default (Isian Teks)';
+      }
     } else if (resolvedType) {
       let parsedSource = parseAnswerSource(rawAnswerSource);
       if (!parsedSource && !rawAnswerSource) {
@@ -1322,6 +1418,11 @@ export function validateImportedQuestionRows(params: {
             resolvedType !== 'Essay' && resolvedAnswerSource === 'custom'
               ? resolvedCustomOptions
               : [],
+          essay_mode: resolvedType === 'Essay' ? resolvedEssayMode : undefined,
+          essay_sub_questions:
+            resolvedType === 'Essay' && resolvedEssayMode === 'case_study'
+              ? resolvedEssaySubQuestions
+              : [],
           answer_option_ids:
             resolvedType !== 'Essay' && resolvedAnswerSource === 'master'
               ? resolvedMasterIds
@@ -1341,7 +1442,9 @@ export function validateImportedQuestionRows(params: {
       rawLevel: rowIsLeveled ? resolvedLevel || rawLevel || '-' : 'Tanpa Level',
       rawAnswerSource:
         resolvedType === 'Essay'
-          ? 'Essay'
+          ? resolvedEssayMode === 'case_study'
+            ? 'Essay Custom'
+            : 'Essay Default'
           : resolvedAnswerSource === 'custom'
             ? 'Manual'
             : 'Master',

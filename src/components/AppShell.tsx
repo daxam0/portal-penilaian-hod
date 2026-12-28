@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getScheduleMassStoreIds } from '../utils/massPlacement';
 import {
   AlertTriangle,
   Bell,
@@ -191,8 +192,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             return true;
           }
           if (
-            s.mass_assessor_store_id &&
-            visibleStoreIds.includes(s.mass_assessor_store_id)
+            getScheduleMassStoreIds(s).some((sid) =>
+              visibleStoreIds.includes(sid)
+            )
           ) {
             return true;
           }

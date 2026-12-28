@@ -679,6 +679,17 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         custom_scoring_mode,
         custom_correct_score: Number(r.custom_correct_score ?? 100),
         custom_options,
+        essay_mode:
+          String(r.essay_mode ?? 'default') === 'case_study'
+            ? 'case_study'
+            : 'default',
+        essay_sub_questions: Array.isArray(r.essay_sub_questions)
+          ? (r.essay_sub_questions as Record<string, unknown>[]).map((sq, idx) => ({
+              id: String(sq.id ?? `sub_${idx}`),
+              prompt: String(sq.prompt ?? ''),
+              placeholder: sq.placeholder ? String(sq.placeholder) : undefined,
+            }))
+          : [],
       };
     });
 
@@ -899,6 +910,11 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         Number(r.max_tracking_months) >= 1
           ? Number(r.max_tracking_months)
           : undefined,
+      require_mass_confirmation:
+        r.require_mass_confirmation === undefined ||
+        r.require_mass_confirmation === null
+          ? true
+          : Boolean(r.require_mass_confirmation),
     };
   });
 
@@ -1018,6 +1034,18 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       essay_text: ans.essay_text != null ? String(ans.essay_text) : undefined,
       numeric_score: ans.score != null ? Number(ans.score) : undefined,
       is_essay_graded: ans.essay_text != null ? ans.score != null : undefined,
+      essay_sub_answers: Array.isArray(ans.essay_sub_answers)
+        ? (ans.essay_sub_answers as Record<string, unknown>[]).map((sa, idx) => ({
+            sub_question_id: String(sa.sub_question_id ?? `sub_${idx}`),
+            text: String(sa.text ?? ''),
+            numeric_score:
+              sa.numeric_score != null && Number.isFinite(Number(sa.numeric_score))
+                ? Number(sa.numeric_score)
+                : undefined,
+            is_graded: Boolean(sa.is_graded),
+            grader_note: sa.grader_note ? String(sa.grader_note) : undefined,
+          }))
+        : undefined,
     });
   }
 
@@ -1136,6 +1164,20 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
           ? String(s.target_position_ids[0])
           : undefined,
       include_presence: Boolean(s.include_attendance_score),
+      mass_assessor_store_id:
+        s.mass_assessor_store_id && String(s.mass_assessor_store_id).trim()
+          ? String(s.mass_assessor_store_id)
+          : Array.isArray(s.mass_assessor_store_ids) && s.mass_assessor_store_ids[0]
+            ? String(s.mass_assessor_store_ids[0])
+            : undefined,
+      mass_assessor_location_type_ids: Array.isArray(s.mass_assessor_location_type_ids)
+        ? (s.mass_assessor_location_type_ids as string[]).filter(Boolean)
+        : undefined,
+      mass_assessor_store_ids: Array.isArray(s.mass_assessor_store_ids)
+        ? (s.mass_assessor_store_ids as string[]).filter(Boolean)
+        : s.mass_assessor_store_id && String(s.mass_assessor_store_id).trim()
+          ? [String(s.mass_assessor_store_id)]
+          : undefined,
       start_date: String(s.start_date ?? '').slice(0, 10),
       end_date: String(s.end_date ?? '').slice(0, 10),
       detail: String(s.detail_notes ?? ''),
@@ -1934,6 +1976,14 @@ export async function syncDatabaseDiffToSupabase(
         custom_scoring_mode: q.custom_scoring_mode || 'score',
         custom_correct_score: q.custom_correct_score ?? 100,
         custom_options: Array.isArray(q.custom_options) ? q.custom_options : [],
+        essay_mode:
+          q.type === 'Essay' && q.essay_mode === 'case_study'
+            ? 'case_study'
+            : 'default',
+        essay_sub_questions:
+          q.type === 'Essay' && Array.isArray(q.essay_sub_questions)
+            ? q.essay_sub_questions
+            : [],
         deleted_at: null,
       })),
       'id',
@@ -1943,6 +1993,8 @@ export async function syncDatabaseDiffToSupabase(
         'custom_scoring_mode',
         'custom_correct_score',
         'custom_options',
+        'essay_mode',
+        'essay_sub_questions',
         'deleted_at',
       ]
     );
@@ -2061,6 +2113,7 @@ export async function syncDatabaseDiffToSupabase(
           max_tracking_months: a.track_month_sequence
             ? (a.max_tracking_months ?? 3)
             : null,
+          require_mass_confirmation: a.require_mass_confirmation !== false,
           deleted_at: null,
         })),
         'id',
@@ -2072,6 +2125,7 @@ export async function syncDatabaseDiffToSupabase(
           'quarterly_resolution_year',
           'track_month_sequence',
           'max_tracking_months',
+          'require_mass_confirmation',
           'deleted_at',
         ]
       );
@@ -2322,6 +2376,24 @@ export async function syncDatabaseDiffToSupabase(
         target_position_ids:
           s.target_position_id && isUuid(s.target_position_id) ? [s.target_position_id] : [],
         include_attendance_score: s.include_presence,
+        mass_assessor_store_id:
+          s.mass_assessor_store_id && isUuid(s.mass_assessor_store_id)
+            ? s.mass_assessor_store_id
+            : Array.isArray(s.mass_assessor_store_ids) &&
+                s.mass_assessor_store_ids[0] &&
+                isUuid(s.mass_assessor_store_ids[0])
+              ? s.mass_assessor_store_ids[0]
+              : null,
+        mass_assessor_location_type_ids: Array.isArray(
+          s.mass_assessor_location_type_ids
+        )
+          ? s.mass_assessor_location_type_ids.filter(Boolean)
+          : [],
+        mass_assessor_store_ids: Array.isArray(s.mass_assessor_store_ids)
+          ? s.mass_assessor_store_ids.filter(Boolean)
+          : s.mass_assessor_store_id
+            ? [s.mass_assessor_store_id]
+            : [],
         start_date: s.start_date,
         end_date: s.end_date,
         detail_notes: s.detail || '',
@@ -2342,6 +2414,9 @@ export async function syncDatabaseDiffToSupabase(
       })),
       'id',
       [
+        'mass_assessor_store_id',
+        'mass_assessor_location_type_ids',
+        'mass_assessor_store_ids',
         'stage_label',
         'tracking_month_number',
         'use_quarterly_role_resolution',
@@ -2515,9 +2590,12 @@ export async function syncDatabaseDiffToSupabase(
               selected_option_label: ans.selected_option_label || null,
               essay_text: ans.essay_text ?? null,
               score: ans.numeric_score ?? null,
+              essay_sub_answers: Array.isArray(ans.essay_sub_answers)
+                ? ans.essay_sub_answers
+                : [],
             })),
           'id',
-          ['custom_option_id', 'selected_option_label']
+          ['custom_option_id', 'selected_option_label', 'essay_sub_answers']
         );
       }
     }

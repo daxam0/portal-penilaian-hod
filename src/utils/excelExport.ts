@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import type { GroupAssessmentMatrixRow, StandaloneScoreRow } from './scoringEngine';
 import type { AppDatabaseState, ScheduledAssessment, UserRole } from '../types';
 import { formatStoreLabel } from './formatters';
+import { getScheduleMassStoreIds } from './massPlacement';
 
 function canIncludePsychometricInExport(
   row: StandaloneScoreRow,
@@ -145,7 +146,19 @@ export function exportSchedulesToExcel(
 ) {
   const sheetData = schedules.map((s) => {
     const asm = db.assessments.find((a) => a.id === s.assessment_id);
-    const store = db.stores.find((st) => st.id === (s.target_store_id || s.mass_assessor_store_id));
+    const massIds = getScheduleMassStoreIds(s);
+    const store = db.stores.find(
+      (st) => st.id === (s.target_store_id || massIds[0])
+    );
+    const massStoreLabel =
+      s.scheduling_mode === 'Penilai Massal per Penempatan' && massIds.length > 0
+        ? massIds
+            .map((sid) => {
+              const ms = db.stores.find((st) => st.id === sid);
+              return ms ? formatStoreLabel(ms) : sid;
+            })
+            .join(', ')
+        : '';
     const targetEmp = s.target_employee_nip
       ? db.employees.find((e) => e.nip === s.target_employee_nip)?.name
       : 'Komposisi Massal/Random';
@@ -165,6 +178,7 @@ export function exportSchedulesToExcel(
       'Mode Penjadwalan': s.scheduling_mode,
       Target: targetEmp || '-',
       Toko: store ? formatStoreLabel(store) : '-',
+      'Lokasi Penilai Massal': massStoreLabel || '-',
       'Sertakan Presensi': s.include_presence ? 'Ya' : 'Tidak',
       'Mulai': s.start_date,
       'Berakhir': s.end_date,
