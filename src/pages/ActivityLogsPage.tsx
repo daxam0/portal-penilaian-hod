@@ -4,7 +4,9 @@ import {
   Eye,
   FileSpreadsheet,
   History,
+  Loader2,
   Lock,
+  RefreshCw,
   RotateCcw,
   Trash2,
   X,
@@ -94,7 +96,19 @@ type HistoryTab = 'logs' | 'trash';
 const ACTIVITY_LOGS_TAB_KEY = 'portal_penilaian_tab_activity_logs';
 
 export const ActivityLogsPage: React.FC = () => {
-  const { db, currentUser, mutateDb } = useApp();
+  const {
+    db,
+    currentUser,
+    mutateDb,
+    activityLogsLoaded,
+    activityLogsLoading,
+    activityLogsTotalCount,
+    hasMoreActivityLogs,
+    loadActivityLogs,
+    trashVaultLoaded,
+    trashVaultLoading,
+    loadTrashVault,
+  } = useApp();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<HistoryTab>(() => {
@@ -116,6 +130,38 @@ export const ActivityLogsPage: React.FC = () => {
       // ignore storage errors
     }
   }, [activeTab]);
+
+  const attemptedLogsRef = React.useRef(false);
+  const attemptedTrashRef = React.useRef(false);
+
+  // Lazy-load logs (first 200) or full Trash Vault snapshots only when tab is opened
+  useEffect(() => {
+    if (
+      activeTab === 'logs' &&
+      !activityLogsLoaded &&
+      !activityLogsLoading &&
+      !attemptedLogsRef.current
+    ) {
+      attemptedLogsRef.current = true;
+      void loadActivityLogs({ reset: true, pageSize: 200 });
+    } else if (
+      activeTab === 'trash' &&
+      !trashVaultLoaded &&
+      !trashVaultLoading &&
+      !attemptedTrashRef.current
+    ) {
+      attemptedTrashRef.current = true;
+      void loadTrashVault();
+    }
+  }, [
+    activeTab,
+    activityLogsLoaded,
+    activityLogsLoading,
+    loadActivityLogs,
+    trashVaultLoaded,
+    trashVaultLoading,
+    loadTrashVault,
+  ]);
 
   // Activity logs state
   const [dateFrom, setDateFrom] = useState('');
@@ -487,18 +533,41 @@ export const ActivityLogsPage: React.FC = () => {
         title="Riwayat Perubahan"
         subtitle="Audit log global seluruh aktivitas sistem serta penampung Data Terhapus untuk Restore atau penghapusan permanen oleh SuperAdmin / Akun Master."
         actions={
-          activeTab === 'logs' ? (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleExportLogs}
-              aria-label="Export Excel"
-              title="Export Excel"
-              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              disabled={activeTab === 'logs' ? activityLogsLoading : trashVaultLoading}
+              onClick={() =>
+                activeTab === 'logs'
+                  ? void loadActivityLogs({ reset: true, pageSize: 200 })
+                  : void loadTrashVault({ force: true })
+              }
+              aria-label="Muat Ulang"
+              title="Muat Ulang Data dari Supabase"
+              className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
-              <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span className="hidden sm:inline">Export Excel</span>
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  (activeTab === 'logs' ? activityLogsLoading : trashVaultLoading)
+                    ? 'animate-spin'
+                    : ''
+                }`}
+              />
+              <span className="hidden sm:inline">Muat Ulang</span>
             </button>
-          ) : null
+            {activeTab === 'logs' && (
+              <button
+                type="button"
+                onClick={handleExportLogs}
+                aria-label="Export Excel"
+                title="Export Excel"
+                className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden sm:inline">Export Excel</span>
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -532,7 +601,14 @@ export const ActivityLogsPage: React.FC = () => {
       </div>
 
       {activeTab === 'logs' ? (
-        sortedLogs.length === 0 ? (
+        !activityLogsLoaded && activityLogsLoading ? (
+          <Card className="p-10 text-center">
+            <Loader2 className="mx-auto h-6 w-6 animate-spin text-orange-600 dark:text-orange-400" />
+            <p className="mt-2.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+              Memuat log aktivitas terbaru...
+            </p>
+          </Card>
+        ) : sortedLogs.length === 0 ? (
           <EmptyState
             icon={<History className="h-6 w-6" />}
             title="Belum Ada Catatan Aktivitas"
@@ -758,8 +834,41 @@ export const ActivityLogsPage: React.FC = () => {
               onPageSizeChange={table.setPageSize}
               pageSizeOptions={[10, 25, 50, 100]}
             />
+            {(hasMoreActivityLogs || activityLogsTotalCount !== null) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-4 py-2.5 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                <span>
+                  Dimuat dari server:{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {sortedLogs.length}
+                  </strong>
+                  {activityLogsTotalCount !== null && (
+                    <> dari {activityLogsTotalCount} log</>
+                  )}
+                </span>
+                {hasMoreActivityLogs && (
+                  <button
+                    type="button"
+                    disabled={activityLogsLoading}
+                    onClick={() => void loadActivityLogs({ pageSize: 200 })}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-orange-200 dark:border-orange-800/70 bg-white dark:bg-slate-900 px-3 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 disabled:opacity-50 cursor-pointer"
+                  >
+                    {activityLogsLoading && (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    )}
+                    Muat 200 Log Berikutnya
+                  </button>
+                )}
+              </div>
+            )}
           </Card>
         )
+      ) : !trashVaultLoaded && trashVaultLoading ? (
+        <Card className="p-10 text-center">
+          <Loader2 className="mx-auto h-6 w-6 animate-spin text-orange-600 dark:text-orange-400" />
+          <p className="mt-2.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+            Memuat data terhapus...
+          </p>
+        </Card>
       ) : sortedTrash.length === 0 ? (
         <EmptyState
           icon={<Trash2 className="h-6 w-6" />}

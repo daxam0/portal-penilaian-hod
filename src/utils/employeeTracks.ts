@@ -223,7 +223,8 @@ export function backfillMissingEmployeeTracks(
   state: Pick<
     AppDatabaseState,
     'employees' | 'employee_role_tracks' | 'deleted_records'
-  >
+  >,
+  extraDeletedTrackIds?: Iterable<string>
 ): { tracks: EmployeeRoleTrack[]; addedCount: number } {
   const existingTracks = state.employee_role_tracks || [];
   const existingIds = new Set(existingTracks.map((t) => t.id));
@@ -234,7 +235,7 @@ export function backfillMissingEmployeeTracks(
     tracksByNip.set(t.employee_nip, list);
   }
 
-  const deletedTrackIds = new Set<string>();
+  const deletedTrackIds = new Set<string>(extraDeletedTrackIds || []);
   for (const dr of state.deleted_records || []) {
     if (dr.entity_type === 'employee_role_track' && dr.entity_key) {
       deletedTrackIds.add(dr.entity_key);

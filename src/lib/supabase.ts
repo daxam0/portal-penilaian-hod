@@ -364,8 +364,16 @@ export function mapEmployeeRow(row: Record<string, unknown>): Employee {
   };
 }
 
+export interface DeletedRecordMeta {
+  id: string;
+  entity_type: TrashEntityType;
+  record_scope: 'main' | 'sub_item';
+  entity_key: string;
+}
+
 export interface SupabaseFetchResult {
   data: AppDatabaseState;
+  deletedRecordMeta: DeletedRecordMeta[];
   missingTables: string[];
   tableErrors: string[];
 }
@@ -404,25 +412,142 @@ const SUPABASE_TABLES = [
   'activity_logs',
 ] as const;
 
+function mapDeletedRecordRow(d: Record<string, unknown>): DeletedRecordEntry {
+  return {
+    id: String(d.id ?? ''),
+    entity_type: String(d.entity_type ?? 'area') as TrashEntityType,
+    record_scope: (d.record_scope === 'sub_item' ? 'sub_item' : 'main') as
+      | 'main'
+      | 'sub_item',
+    entity_key: String(d.entity_key ?? ''),
+    module_name: String(d.module_name ?? ''),
+    item_label: String(d.item_label ?? ''),
+    parent_ref: d.parent_ref ? String(d.parent_ref) : '',
+    parent_label: d.parent_label ? String(d.parent_label) : '',
+    related_summary: d.related_summary ? String(d.related_summary) : '',
+    payload:
+      d.payload && typeof d.payload === 'object'
+        ? (d.payload as Record<string, unknown>)
+        : {},
+    deleted_at: String(d.deleted_at ?? new Date().toISOString()),
+    deleted_by_nip: String(d.deleted_by_nip ?? ''),
+    deleted_by_name: String(d.deleted_by_name ?? ''),
+    deleted_by_role: String(d.deleted_by_role ?? ''),
+    store_id: d.store_id ? String(d.store_id) : '',
+    area_id: d.area_id ? String(d.area_id) : '',
+  };
+}
+
+function mapActivityLogRow(l: Record<string, unknown>): ActivityLogEntry {
+  return {
+    id: String(l.id ?? ''),
+    occurred_at: String(l.occurred_at ?? new Date().toISOString()),
+    actor_nip: String(l.actor_nip ?? ''),
+    actor_name: String(l.actor_name ?? ''),
+    actor_role: String(l.actor_role ?? ''),
+    module_name: String(l.module_name ?? ''),
+    action_type: String(l.action_type ?? ''),
+    summary: String(l.summary ?? ''),
+    before_data:
+      l.before_data && typeof l.before_data === 'object'
+        ? (l.before_data as Record<string, unknown>)
+        : null,
+    after_data:
+      l.after_data && typeof l.after_data === 'object'
+        ? (l.after_data as Record<string, unknown>)
+        : null,
+    target_ref: l.target_ref ? String(l.target_ref) : '',
+    store_id: l.store_id ? String(l.store_id) : '',
+    store_label: l.store_label ? String(l.store_label) : '',
+    area_id: l.area_id ? String(l.area_id) : '',
+    area_label: l.area_label ? String(l.area_label) : '',
+  };
+}
+
 /**
- * Fetch all 25 normalized Supabase tables and assemble AppDatabaseState.
+ * On-demand paginated fetch for Activity Logs (avoids loading unbounded history on boot).
+ */
+export async function fetchActivityLogsPageFromSupabase(options?: {
+  limit?: number;
+  offset?: number;
+}): Promise<{ logs: ActivityLogEntry[]; totalCount: number | null; error?: string }> {
+  if (!supabase) {
+    return { logs: [], totalCount: 0, error: 'Konfigurasi Supabase belum tersedia.' };
+  }
+  const limit = Math.max(1, Math.min(options?.limit ?? 200, 500));
+  const offset = Math.max(0, options?.offset ?? 0);
+
+  const { data, count, error } = await supabase
+    .from('activity_logs')
+    .select('*', { count: 'exact' })
+    .order('occurred_at', { ascending: false })
+    .range(offset, offset + limit - 1);
+
+  if (error) {
+    return { logs: [], totalCount: null, error: error.message };
+  }
+  return {
+    logs: ((data || []) as Record<string, unknown>[]).map(mapActivityLogRow),
+    totalCount: typeof count === 'number' ? count : null,
+  };
+}
+
+/**
+ * On-demand fetch for full Trash Vault (deleted_records including JSONB payload snapshots).
+ */
+export async function fetchDeletedRecordsFromSupabase(): Promise<{
+  records: DeletedRecordEntry[];
+  error?: string;
+}> {
+  if (!supabase) {
+    return { records: [], error: 'Konfigurasi Supabase belum tersedia.' };
+  }
+  const { data, error } = await supabase
+    .from('deleted_records')
+    .select('*')
+    .order('deleted_at', { ascending: false });
+
+  if (error) {
+    return { records: [], error: error.message };
+  }
+  return {
+    records: ((data || []) as Record<string, unknown>[]).map(mapDeletedRecordRow),
+  };
+}
+
+/**
+ * Fetch normalized Supabase tables and assemble AppDatabaseState.
+ * Lazy-loads `activity_logs` and full `deleted_records.payload` snapshots on demand
+ * to significantly reduce initial Supabase Egress.
  * Zero local dummy fallback.
  */
 export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> {
   if (!supabase) {
     return {
       data: structuredClone(EMPTY_DATABASE_STATE),
+      deletedRecordMeta: [],
       missingTables: [],
       tableErrors: ['Konfigurasi Supabase belum tersedia.'],
     };
   }
 
   const results = await Promise.all(
-    SUPABASE_TABLES.map((tbl) =>
-      tbl === 'assessor_visibility_configs'
-        ? supabase!.from(tbl).select('*').limit(1)
-        : supabase!.from(tbl).select('*')
-    )
+    SUPABASE_TABLES.map((tbl) => {
+      if (tbl === 'activity_logs') {
+        // Lazy-loaded on ActivityLogsPage instead of on every login/refresh
+        return Promise.resolve({ data: [], error: null });
+      }
+      if (tbl === 'deleted_records') {
+        // Fetch only tiny index columns on boot; full JSONB payloads load on Trash tab
+        return supabase!
+          .from(tbl)
+          .select('id, entity_type, record_scope, entity_key');
+      }
+      if (tbl === 'assessor_visibility_configs') {
+        return supabase!.from(tbl).select('*').limit(1);
+      }
+      return supabase!.from(tbl).select('*');
+    })
   );
 
   const missingTables: string[] = [];
@@ -448,34 +573,17 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
     return ((res.data || []) as Record<string, unknown>[]);
   };
 
-  const deleted_records: DeletedRecordEntry[] = getRows('deleted_records')
-    .map((d) => ({
-      id: String(d.id ?? ''),
-      entity_type: String(d.entity_type ?? 'area') as TrashEntityType,
-      record_scope: (d.record_scope === 'sub_item' ? 'sub_item' : 'main') as
-        | 'main'
-        | 'sub_item',
-      entity_key: String(d.entity_key ?? ''),
-      module_name: String(d.module_name ?? ''),
-      item_label: String(d.item_label ?? ''),
-      parent_ref: d.parent_ref ? String(d.parent_ref) : '',
-      parent_label: d.parent_label ? String(d.parent_label) : '',
-      related_summary: d.related_summary ? String(d.related_summary) : '',
-      payload:
-        d.payload && typeof d.payload === 'object'
-          ? (d.payload as Record<string, unknown>)
-          : {},
-      deleted_at: String(d.deleted_at ?? new Date().toISOString()),
-      deleted_by_nip: String(d.deleted_by_nip ?? ''),
-      deleted_by_name: String(d.deleted_by_name ?? ''),
-      deleted_by_role: String(d.deleted_by_role ?? ''),
-      store_id: d.store_id ? String(d.store_id) : '',
-      area_id: d.area_id ? String(d.area_id) : '',
-    }))
-    .sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
+  const deletedRecordMeta: DeletedRecordMeta[] = getRows('deleted_records').map((d) => ({
+    id: String(d.id ?? ''),
+    entity_type: String(d.entity_type ?? 'area') as TrashEntityType,
+    record_scope: (d.record_scope === 'sub_item' ? 'sub_item' : 'main') as
+      | 'main'
+      | 'sub_item',
+    entity_key: String(d.entity_key ?? ''),
+  }));
 
   const trashedMainKeys = new Map<string, Set<string>>();
-  for (const dr of deleted_records) {
+  for (const dr of deletedRecordMeta) {
     if (dr.record_scope !== 'main' || !dr.entity_key) continue;
     if (!trashedMainKeys.has(dr.entity_type)) {
       trashedMainKeys.set(dr.entity_type, new Set());
@@ -518,7 +626,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
 
   const activeEmployeeNips = new Set(employees.map((e) => e.nip));
   const trashedTrackKeys = new Set(
-    deleted_records
+    deletedRecordMeta
       .filter((dr) => dr.entity_type === 'employee_role_track' && dr.entity_key)
       .map((dr) => dr.entity_key)
   );
@@ -1325,32 +1433,6 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
     };
   });
 
-  const activity_logs: ActivityLogEntry[] = getRows('activity_logs')
-    .map((l) => ({
-      id: String(l.id ?? ''),
-      occurred_at: String(l.occurred_at ?? new Date().toISOString()),
-      actor_nip: String(l.actor_nip ?? ''),
-      actor_name: String(l.actor_name ?? ''),
-      actor_role: String(l.actor_role ?? ''),
-      module_name: String(l.module_name ?? ''),
-      action_type: String(l.action_type ?? ''),
-      summary: String(l.summary ?? ''),
-      before_data:
-        l.before_data && typeof l.before_data === 'object'
-          ? (l.before_data as Record<string, unknown>)
-          : null,
-      after_data:
-        l.after_data && typeof l.after_data === 'object'
-          ? (l.after_data as Record<string, unknown>)
-          : null,
-      target_ref: l.target_ref ? String(l.target_ref) : '',
-      store_id: l.store_id ? String(l.store_id) : '',
-      store_label: l.store_label ? String(l.store_label) : '',
-      area_id: l.area_id ? String(l.area_id) : '',
-      area_label: l.area_label ? String(l.area_label) : '',
-    }))
-    .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-
   return {
     data: {
       areas,
@@ -1376,9 +1458,10 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       store_presence_entries,
       assessment_share_logs,
       employee_refresh_programs,
-      deleted_records,
-      activity_logs,
+      deleted_records: [],
+      activity_logs: [],
     },
+    deletedRecordMeta,
     missingTables,
     tableErrors,
   };

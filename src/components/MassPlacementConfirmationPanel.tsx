@@ -26,7 +26,7 @@ import {
   getStoreLocationTypeId,
   isEmployeeRefresh,
 } from '../utils/massPlacement';
-import { SearchableSelect } from './SearchableSelect';
+import { MultiSelectDropdown } from './MultiSelectDropdown';
 
 export interface MassTargetConfig {
   nip: string;
@@ -104,10 +104,12 @@ export const MassPlacementConfirmationPanel: React.FC<
   formatStoreLabel,
 }) => {
   // Stage A filter state (changing filters never removes already-selected targets)
-  const [filterLocTypeId, setFilterLocTypeId] = useState('ALL');
-  const [filterStoreId, setFilterStoreId] = useState('ALL');
-  const [filterPositionId, setFilterPositionId] = useState('ALL');
+  const [filterLocTypeIds, setFilterLocTypeIds] = useState<string[]>([]);
+  const [filterStoreIds, setFilterStoreIds] = useState<string[]>([]);
+  const [filterPositionIds, setFilterPositionIds] = useState<string[]>([]);
   const [candidateSearch, setCandidateSearch] = useState('');
+  const [submittedSearch, setSubmittedSearch] = useState('');
+  const [hasSearched, setHasSearched] = useState(false);
 
   // Stage B UI state per target card
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
@@ -156,31 +158,52 @@ export const MassPlacementConfirmationPanel: React.FC<
     [configs]
   );
 
+  const hasActiveFilter =
+    filterLocTypeIds.length > 0 ||
+    filterStoreIds.length > 0 ||
+    filterPositionIds.length > 0;
+  const shouldShowCandidates = hasSearched || hasActiveFilter;
+
+  const handleExecuteSearch = () => {
+    setSubmittedSearch(candidateSearch);
+    setHasSearched(true);
+  };
+
+  const handleResetFilters = () => {
+    setFilterLocTypeIds([]);
+    setFilterStoreIds([]);
+    setFilterPositionIds([]);
+    setCandidateSearch('');
+    setSubmittedSearch('');
+    setHasSearched(false);
+  };
+
   // Filter Stage A candidates (matches primary OR active parallel position!)
   const filteredCandidates = useMemo(() => {
-    const q = candidateSearch.trim().toLowerCase();
+    if (!shouldShowCandidates) return [];
+    const q = submittedSearch.trim().toLowerCase();
+    const locTypeSet = new Set(filterLocTypeIds);
+    const storeSet = new Set(filterStoreIds);
+    const positionSet = new Set(filterPositionIds);
     return db.employees.filter((emp) => {
       if (!isEmployeeAssessable(emp)) return false;
       const effStoreId = getEmployeeEffectiveAssessmentStoreId(emp);
       if (visibleStoreIds && !visibleStoreIds.includes(effStoreId)) {
         return false;
       }
-      if (filterLocTypeId !== 'ALL') {
-        const ltId = getEmployeeLocationTypeId(emp, db.stores);
-        if (filterLocTypeId === NO_LOC_TYPE_KEY) {
-          if (ltId) return false;
-        } else if (ltId !== filterLocTypeId) {
-          return false;
-        }
+      if (locTypeSet.size > 0) {
+        const ltId = getEmployeeLocationTypeId(emp, db.stores) || NO_LOC_TYPE_KEY;
+        if (!locTypeSet.has(ltId)) return false;
       }
-      if (filterStoreId !== 'ALL' && effStoreId !== filterStoreId) {
+      if (storeSet.size > 0 && !storeSet.has(effStoreId)) {
         return false;
       }
-      if (filterPositionId !== 'ALL') {
-        const matchesPrimary = emp.position_id === filterPositionId;
+      if (positionSet.size > 0) {
+        const matchesPrimary = positionSet.has(emp.position_id);
         const matchesParallel =
           hasActiveParallelRole(emp) &&
-          emp.parallel_position_id === filterPositionId;
+          !!emp.parallel_position_id &&
+          positionSet.has(emp.parallel_position_id);
         if (!matchesPrimary && !matchesParallel) return false;
       }
       if (q) {
@@ -194,25 +217,24 @@ export const MassPlacementConfirmationPanel: React.FC<
       return true;
     });
   }, [
+    shouldShowCandidates,
     db.employees,
     db.positions,
     db.stores,
     visibleStoreIds,
-    filterLocTypeId,
-    filterStoreId,
-    filterPositionId,
-    candidateSearch,
+    filterLocTypeIds,
+    filterStoreIds,
+    filterPositionIds,
+    submittedSearch,
   ]);
 
   const filterStoresForStageA = useMemo(() => {
-    if (filterLocTypeId === 'ALL') return allowedStores;
-    if (filterLocTypeId === NO_LOC_TYPE_KEY) {
-      return allowedStores.filter((st) => !getStoreLocationTypeId(st));
-    }
-    return allowedStores.filter(
-      (st) => getStoreLocationTypeId(st) === filterLocTypeId
+    if (filterLocTypeIds.length === 0) return allowedStores;
+    const locTypeSet = new Set(filterLocTypeIds);
+    return allowedStores.filter((st) =>
+      locTypeSet.has(getStoreLocationTypeId(st) || NO_LOC_TYPE_KEY)
     );
-  }, [allowedStores, filterLocTypeId]);
+  }, [allowedStores, filterLocTypeIds]);
 
   const toggleTarget = (emp: Employee) => {
     if (selectedNipSet.has(emp.nip)) {
@@ -396,65 +418,110 @@ export const MassPlacementConfirmationPanel: React.FC<
           </div>
         </div>
 
-        {/* Filters */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <SearchableSelect
-            value={filterLocTypeId}
-            onChange={(val) => {
-              setFilterLocTypeId(val);
-              setFilterStoreId('ALL');
-            }}
-            searchable
-            placeholder="Semua Jenis Lokasi"
-            ariaLabel="Filter Jenis Lokasi Target"
-            options={[
-              { value: 'ALL', label: 'Semua Jenis Lokasi' },
-              ...locTypeOptions.map((lt) => ({ value: lt.id, label: lt.label })),
-            ]}
-          />
-          <SearchableSelect
-            value={filterStoreId}
-            onChange={setFilterStoreId}
-            searchable
-            placeholder="Semua Lokasi"
-            ariaLabel="Filter Lokasi Penempatan Target"
-            options={[
-              { value: 'ALL', label: 'Semua Lokasi Penempatan' },
-              ...filterStoresForStageA.map((st) => ({
+        {/* Filters: 2 rows (50% / 50% and 40% / 60%) so dropdowns stay roomy inside the modal */}
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <MultiSelectDropdown
+              compact
+              showSelectedSummary={false}
+              selectedValues={filterLocTypeIds}
+              onChange={(nextLocTypeIds) => {
+                setFilterLocTypeIds(nextLocTypeIds);
+                if (nextLocTypeIds.length > 0) {
+                  const nextLtSet = new Set(nextLocTypeIds);
+                  setFilterStoreIds((prev) =>
+                    prev.filter((sid) => {
+                      const st = allowedStores.find((s) => s.id === sid);
+                      return (
+                        !!st &&
+                        nextLtSet.has(getStoreLocationTypeId(st) || NO_LOC_TYPE_KEY)
+                      );
+                    })
+                  );
+                }
+              }}
+              placeholder="Semua Jenis Lokasi"
+              searchPlaceholder="Cari jenis lokasi..."
+              emptyText="Tidak ada jenis lokasi."
+              ariaLabel="Filter Jenis Lokasi Target"
+              options={locTypeOptions.map((lt) => ({
+                value: lt.id,
+                label: lt.label,
+              }))}
+            />
+            <MultiSelectDropdown
+              compact
+              showSelectedSummary={false}
+              selectedValues={filterStoreIds}
+              onChange={setFilterStoreIds}
+              placeholder="Semua Lokasi Penempatan"
+              searchPlaceholder="Cari lokasi..."
+              emptyText="Tidak ada lokasi."
+              ariaLabel="Filter Lokasi Penempatan Target"
+              options={filterStoresForStageA.map((st) => ({
                 value: st.id,
                 label: formatStoreLabel(st),
-              })),
-            ]}
-          />
-          <SearchableSelect
-            value={filterPositionId}
-            onChange={setFilterPositionId}
-            searchable
-            placeholder="Semua Jabatan"
-            ariaLabel="Filter Jabatan Target"
-            options={[
-              { value: 'ALL', label: 'Semua Jabatan (Utama + Paralel)' },
-              ...db.positions.map((p) => ({
+              }))}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[2fr_3fr]">
+            <MultiSelectDropdown
+              compact
+              showSelectedSummary={false}
+              selectedValues={filterPositionIds}
+              onChange={setFilterPositionIds}
+              placeholder="Semua Jabatan"
+              searchPlaceholder="Cari jabatan..."
+              emptyText="Tidak ada jabatan."
+              ariaLabel="Filter Jabatan Target (Utama + Paralel)"
+              options={db.positions.map((p) => ({
                 value: p.id,
                 label: p.code?.trim() ? `${p.code.trim()} - ${p.name}` : p.name,
-              })),
-            ]}
-          />
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={candidateSearch}
-              onChange={(e) => setCandidateSearch(e.target.value)}
-              placeholder="Cari nama, panggilan, NIP..."
-              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+              }))}
             />
+            <div className="flex items-center gap-1.5">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={candidateSearch}
+                  onChange={(e) => setCandidateSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleExecuteSearch();
+                    }
+                  }}
+                  placeholder="Cari nama, panggilan, NIP..."
+                  className="h-9 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-2.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExecuteSearch}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-3 text-xs font-semibold text-white hover:bg-orange-700 transition-colors cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" />
+                Cari
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Candidate List */}
         <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
-          {filteredCandidates.length === 0 ? (
+          {!shouldShowCandidates ? (
+            <div className="p-5 text-center">
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                Pilih minimal satu filter di atas atau klik{' '}
+                <strong className="text-slate-900 dark:text-slate-100">Cari</strong>{' '}
+                untuk menampilkan daftar kandidat.
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+                Klik Cari tanpa filter jika ingin menampilkan seluruh kandidat.
+              </p>
+            </div>
+          ) : filteredCandidates.length === 0 ? (
             <p className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
               Tidak ada karyawan aktif berizin Bisa Dinilai yang cocok dengan filter.
             </p>
@@ -540,13 +607,28 @@ export const MassPlacementConfirmationPanel: React.FC<
             })
           )}
         </div>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-          Menampilkan {filteredCandidates.length} kandidat ·{' '}
-          <strong className="text-slate-800 dark:text-slate-200">
-            {configs.length} orang
-          </strong>{' '}
-          dikonfirmasi untuk dinilai.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+          <p>
+            {shouldShowCandidates ? (
+              <>Menampilkan {filteredCandidates.length} kandidat · </>
+            ) : (
+              <>Daftar kandidat menunggu filter · </>
+            )}
+            <strong className="text-slate-800 dark:text-slate-200">
+              {configs.length} orang
+            </strong>{' '}
+            dikonfirmasi untuk dinilai.
+          </p>
+          {shouldShowCandidates && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+            >
+              Reset &amp; Sembunyikan
+            </button>
+          )}
+        </div>
       </div>
 
       {/* STAGE B: Kartu Konfirmasi Penilai per Orang Terpilih */}

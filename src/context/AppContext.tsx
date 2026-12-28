@@ -20,11 +20,14 @@ import { backfillMissingEmployeeTracks } from '../utils/employeeTracks';
 import {
   clearLocalDummyStorage,
   EMPTY_DATABASE_STATE,
+  fetchActivityLogsPageFromSupabase,
   fetchDatabaseFromSupabase,
+  fetchDeletedRecordsFromSupabase,
   isSupabaseConfigured,
   normalizeRole,
   supabase,
   syncDatabaseDiffToSupabase,
+  type DeletedRecordMeta,
 } from '../lib/supabase';
 import {
   CONFIG_TAB_ROUTES,
@@ -58,6 +61,14 @@ interface AppContextValue {
   missingTables: string[];
   tableErrors: string[];
   refreshFromSupabase: () => Promise<void>;
+  activityLogsLoaded: boolean;
+  activityLogsLoading: boolean;
+  activityLogsTotalCount: number | null;
+  hasMoreActivityLogs: boolean;
+  loadActivityLogs: (options?: { reset?: boolean; pageSize?: number }) => Promise<void>;
+  trashVaultLoaded: boolean;
+  trashVaultLoading: boolean;
+  loadTrashVault: (options?: { force?: boolean }) => Promise<void>;
   login: (identifier: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   updatePassword: (newPassword: string) => Promise<boolean>;
@@ -221,6 +232,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [missingTables, setMissingTables] = useState<string[]>([]);
   const [tableErrors, setTableErrors] = useState<string[]>([]);
+  const [activityLogsLoaded, setActivityLogsLoaded] = useState<boolean>(false);
+  const [activityLogsLoading, setActivityLogsLoading] = useState<boolean>(false);
+  const [activityLogsTotalCount, setActivityLogsTotalCount] = useState<number | null>(null);
+  const activityLogsOffsetRef = useRef<number>(0);
+  const [trashVaultLoaded, setTrashVaultLoaded] = useState<boolean>(false);
+  const [trashVaultLoading, setTrashVaultLoading] = useState<boolean>(false);
   const intendedPathRef = useRef<string>(initialTargetPath);
   const isPortalSessionRef = useRef<boolean>(false);
   const lastActivityTsRef = useRef<number>(Date.now());
@@ -392,7 +409,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (
       rawData: AppDatabaseState,
       missing: string[],
-      allowRemoteSync: boolean
+      allowRemoteSync: boolean,
+      deletedRecordMeta: DeletedRecordMeta[] = []
     ): Promise<AppDatabaseState> => {
       if (
         missing.includes('employee_role_tracks') ||
@@ -400,7 +418,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ) {
         return rawData;
       }
-      const { tracks, addedCount } = backfillMissingEmployeeTracks(rawData);
+      const extraDeletedTrackIds = deletedRecordMeta
+        .filter((d) => d.entity_type === 'employee_role_track' && d.entity_key)
+        .map((d) => d.entity_key);
+      const { tracks, addedCount } = backfillMissingEmployeeTracks(
+        rawData,
+        extraDeletedTrackIds
+      );
       if (addedCount === 0) return rawData;
 
       const nextData: AppDatabaseState = {
@@ -419,6 +443,94 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
+  const resetLazyHistoryFlags = useCallback(() => {
+    setActivityLogsLoaded(false);
+    setActivityLogsTotalCount(null);
+    activityLogsOffsetRef.current = 0;
+    setTrashVaultLoaded(false);
+  }, []);
+
+  const loadActivityLogs = useCallback(
+    async (options?: { reset?: boolean; pageSize?: number }) => {
+      if (!isSupabaseConfigured || !supabase) return;
+      const reset = options?.reset ?? false;
+      const pageSize = options?.pageSize ?? 200;
+      const offset = reset ? 0 : activityLogsOffsetRef.current;
+
+      setActivityLogsLoading(true);
+      try {
+        const res = await fetchActivityLogsPageFromSupabase({
+          limit: pageSize,
+          offset,
+        });
+        if (res.error) {
+          showToast('Gagal Memuat Log Aktivitas', res.error, 'error');
+          return;
+        }
+        activityLogsOffsetRef.current = offset + res.logs.length;
+        setActivityLogsTotalCount(res.totalCount);
+        setActivityLogsLoaded(true);
+
+        const prev = dbRef.current;
+        const mergedMap = new Map<string, AppDatabaseState['activity_logs'][number]>();
+        for (const row of prev.activity_logs || []) {
+          if (row.id) mergedMap.set(row.id, row);
+        }
+        for (const row of res.logs) {
+          if (row.id) mergedMap.set(row.id, row);
+        }
+        const merged = Array.from(mergedMap.values()).sort((a, b) =>
+          b.occurred_at.localeCompare(a.occurred_at)
+        );
+        const nextDb = { ...prev, activity_logs: merged };
+        dbRef.current = nextDb;
+        setDb(nextDb);
+      } finally {
+        setActivityLogsLoading(false);
+      }
+    },
+    [showToast]
+  );
+
+  const loadTrashVault = useCallback(
+    async (options?: { force?: boolean }) => {
+      if (!isSupabaseConfigured || !supabase) return;
+      if (trashVaultLoaded && !options?.force) return;
+
+      setTrashVaultLoading(true);
+      try {
+        const res = await fetchDeletedRecordsFromSupabase();
+        if (res.error) {
+          showToast('Gagal Memuat Data Terhapus', res.error, 'error');
+          return;
+        }
+        setTrashVaultLoaded(true);
+
+        const prev = dbRef.current;
+        const mergedMap = new Map<string, AppDatabaseState['deleted_records'][number]>();
+        for (const row of res.records) {
+          if (row.id) mergedMap.set(row.id, row);
+        }
+        for (const row of prev.deleted_records || []) {
+          if (row.id && !mergedMap.has(row.id)) mergedMap.set(row.id, row);
+        }
+        const merged = Array.from(mergedMap.values()).sort((a, b) =>
+          b.deleted_at.localeCompare(a.deleted_at)
+        );
+        const nextDb = { ...prev, deleted_records: merged };
+        dbRef.current = nextDb;
+        setDb(nextDb);
+      } finally {
+        setTrashVaultLoading(false);
+      }
+    },
+    [showToast, trashVaultLoaded]
+  );
+
+  const hasMoreActivityLogs =
+    activityLogsTotalCount !== null &&
+    activityLogsOffsetRef.current < activityLogsTotalCount;
+
   const refreshFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
     const res = await fetchDatabaseFromSupabase();
@@ -426,13 +538,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const hydrated = await applyTrackBackfill(
       res.data,
       res.missingTables,
-      Boolean(sessionData.session)
+      Boolean(sessionData.session),
+      res.deletedRecordMeta
     );
+    resetLazyHistoryFlags();
     dbRef.current = hydrated;
     setDb(hydrated);
     setMissingTables(res.missingTables);
     setTableErrors(res.tableErrors);
-  }, [applyTrackBackfill]);
+  }, [applyTrackBackfill, resetLazyHistoryFlags]);
 
   // Wipe local dummy data & initialize session directly from Supabase
   useEffect(() => {
@@ -493,43 +607,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           writePortalSessionMarker(false);
         }
 
-        const res = await fetchDatabaseFromSupabase();
-        if (!active) return;
-        loadedDb = await applyTrackBackfill(
-          res.data,
-          res.missingTables,
-          Boolean(sessionData.session)
-        );
-        if (!active) return;
-        dbRef.current = loadedDb;
-        setDb(loadedDb);
-        setMissingTables(res.missingTables);
-        setTableErrors(res.tableErrors);
-
-        if (res.tableErrors.length > 0) {
-          showToast('Gagal Memuat Data Supabase', res.tableErrors[0], 'error');
-        }
-
-        const authUser = sessionData.session?.user;
-        const authEmail = authUser?.email;
-        if (authUser && authEmail) {
-          const matched = loadedDb.employees.find(
-            (e) => e.email.toLowerCase() === authEmail.toLowerCase()
+        if (sessionData.session) {
+          const res = await fetchDatabaseFromSupabase();
+          if (!active) return;
+          loadedDb = await applyTrackBackfill(
+            res.data,
+            res.missingTables,
+            true,
+            res.deletedRecordMeta
           );
-          if (matched && matched.is_active) {
-            if (active) {
-              setCurrentUser({ ...matched, role: normalizeRole(matched.role) });
-              setIsLoading(false);
-            }
-            return;
+          if (!active) return;
+          resetLazyHistoryFlags();
+          dbRef.current = loadedDb;
+          setDb(loadedDb);
+          setMissingTables(res.missingTables);
+          setTableErrors(res.tableErrors);
+
+          if (res.tableErrors.length > 0) {
+            showToast('Gagal Memuat Data Supabase', res.tableErrors[0], 'error');
           }
-          const masterProfile = resolveNonEmployeeSupabaseUser(authUser);
-          if (masterProfile) {
-            if (active) {
-              setCurrentUser(masterProfile);
-              setIsLoading(false);
+
+          const authUser = sessionData.session.user;
+          const authEmail = authUser?.email;
+          if (authUser && authEmail) {
+            const matched = loadedDb.employees.find(
+              (e) => e.email.toLowerCase() === authEmail.toLowerCase()
+            );
+            if (matched && matched.is_active) {
+              if (active) {
+                setCurrentUser({ ...matched, role: normalizeRole(matched.role) });
+                setIsLoading(false);
+              }
+              return;
             }
-            return;
+            const masterProfile = resolveNonEmployeeSupabaseUser(authUser);
+            if (masterProfile) {
+              if (active) {
+                setCurrentUser(masterProfile);
+                setIsLoading(false);
+              }
+              return;
+            }
           }
         }
       }
@@ -780,8 +898,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const hydratedLatest = await applyTrackBackfill(
           latest.data,
           latest.missingTables,
-          true
+          true,
+          latest.deletedRecordMeta
         );
+        resetLazyHistoryFlags();
         dbRef.current = hydratedLatest;
         setDb(hydratedLatest);
         setMissingTables(latest.missingTables);
@@ -862,13 +982,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await supabase.auth.signOut().catch(() => {});
     }
     clearSavedNavigation();
+    resetLazyHistoryFlags();
+    const emptyDb = structuredClone(EMPTY_DATABASE_STATE);
+    dbRef.current = emptyDb;
+    setDb(emptyDb);
     intendedPathRef.current = '/dashboard';
     setPendingNavTarget(null);
     setCurrentUser(null);
     setActiveMenuState('dashboard');
     window.history.replaceState({}, '', '/login');
     showToast('Keluar Sistem', 'Sesi Anda telah berakhir dengan aman.', 'info');
-  }, [showToast]);
+  }, [resetLazyHistoryFlags, showToast]);
 
   const updatePassword = useCallback(
     async (newPassword: string): Promise<boolean> => {
@@ -948,6 +1072,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         missingTables,
         tableErrors,
         refreshFromSupabase,
+        activityLogsLoaded,
+        activityLogsLoading,
+        activityLogsTotalCount,
+        hasMoreActivityLogs,
+        loadActivityLogs,
+        trashVaultLoaded,
+        trashVaultLoading,
+        loadTrashVault,
         login,
         logout,
         updatePassword,
