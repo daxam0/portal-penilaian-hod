@@ -24,6 +24,7 @@ import {
   extractRawRichContentFromCell,
 } from './excelRichText';
 import { parseEssaySubQuestionsText } from './essayHelpers';
+import { buildQuestionTemplateTableData } from './questionTableExport';
 import { newUuid } from './uuid';
 
 export interface RawImportRow {
@@ -279,9 +280,11 @@ export function downloadQuestionImportTemplate(params: {
   >;
   positions: Position[];
   answerOptions: AnswerOption[];
+  existingQuestions?: Question[];
 }): string {
-  const { group, positions, answerOptions } = params;
+  const { group, positions, answerOptions, existingQuestions = [] } = params;
   const defaultIsLeveled = Boolean(group.is_leveled);
+  const hasExistingQuestions = existingQuestions.length > 0;
   const subCategories = group.sub_categories || [];
   const hasSubCategories =
     Boolean(group.enable_sub_categories) && subCategories.length > 0;
@@ -377,7 +380,18 @@ export function downloadQuestionImportTemplate(params: {
   const sampleSub2 = subCategories[1]?.code || sampleSub1;
   const sampleSub3 = subCategories[2]?.code || sampleSub1;
 
-  const templateSheetRows: Array<Array<string | number>> = [
+  const actualTableData = hasExistingQuestions
+    ? buildQuestionTemplateTableData({
+        group,
+        questions: existingQuestions,
+        positions,
+        answerOptions,
+      })
+    : null;
+
+  const templateSheetRows: Array<Array<string | number>> = actualTableData
+    ? [actualTableData.headers, ...actualTableData.rows.map((r) => r.cells)]
+    : [
     headers,
     buildRow({
       title: '[CONTOH] **Penanganan Komplain Pelanggan** di Area Toko',
@@ -485,7 +499,12 @@ export function downloadQuestionImportTemplate(params: {
         ? 'Berlevel (Ya) — contoh terisi "Ya" & Level Soal'
         : 'Tanpa Level (Tidak) — contoh terisi "Tidak" & Level Soal kosong (ubah ke "Ya" jika ingin mengaktifkan leveling grup ini)',
     ],
-    ['Catatan Penting', 'Hapus atau timpa 5 baris [CONTOH] pada sheet "Template Soal" sebelum mengunggah file.'],
+    [
+      'Catatan Penting',
+      hasExistingQuestions
+        ? `Sheet "Template Soal" sudah berisi ${existingQuestions.length} soal aktual dari kelompok ini sebagai contoh pengisian. Hapus baris soal yang sudah ada sebelum mengunggah file agar tidak terimpor ganda.`
+        : 'Hapus atau timpa 5 baris [CONTOH] pada sheet "Template Soal" sebelum mengunggah file.',
+    ],
     [],
     ['A. ATURAN KOLOM TEMPLATE SOAL'],
     ['Nama Kolom', 'Wajib / Opsional', 'Nilai Valid & Aturan Pengisian'],
