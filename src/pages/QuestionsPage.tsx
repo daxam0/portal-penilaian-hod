@@ -4,14 +4,18 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpDown,
   ChevronRight,
   Copy,
+  Download,
   Edit2,
   Folder,
   FolderOpen,
   HelpCircle,
+  LayoutList,
   Plus,
   Settings,
+  Table2,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -29,6 +33,10 @@ import { RichTextEditor } from '../components/RichText';
 import { MultiSelectDropdown } from '../components/MultiSelectDropdown';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { SubCategoryBuilder } from '../components/SubCategoryBuilder';
+import {
+  buildQuestionTemplateTableData,
+  exportQuestionsToExcel,
+} from '../utils/questionTableExport';
 import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
 import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
 import {
@@ -88,6 +96,11 @@ export const QuestionsPage: React.FC = () => {
   const { showToast } = useToast();
 
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [folderViewMode, setFolderViewMode] = useState<'compact' | 'table'>('compact');
+  const [tableGroupSort, setTableGroupSort] = useState<{
+    key: string;
+    dir: 'asc' | 'desc';
+  } | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'create' | 'duplicate' | 'edit'>('create');
@@ -980,15 +993,17 @@ export const QuestionsPage: React.FC = () => {
       ) : selectedFolder ? (
         /* LEVEL 2: SUB-VIEW KHUSUS KELOMPOK PERTANYAAN */
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-5 py-4">
-            <div className="flex min-w-0 flex-1 items-start sm:items-center gap-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-4 py-3.5 sm:px-5 sm:py-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3.5">
               <button
                 type="button"
                 onClick={exitFolder}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
+                aria-label="Kembali"
+                title="Kembali"
+                className="inline-flex h-9 w-9 sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Kembali
+                <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                <span className="hidden sm:inline">Kembali</span>
               </button>
 
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
@@ -1041,26 +1056,117 @@ export const QuestionsPage: React.FC = () => {
               </div>
             </div>
 
-            {!selectedFolder.isVirtual && (
-              <div className="flex flex-wrap shrink-0 items-center gap-2 ml-auto">
-                <button
-                  type="button"
-                  onClick={() => setImportModalOpen(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                >
-                  <Upload className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                  Import Soal
-                </button>
-                <button
-                  type="button"
-                  onClick={openGroupSettings}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
-                >
-                  <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
-                  Pengaturan Kelompok
-                </button>
-              </div>
-            )}
+            <div className="flex w-full sm:w-auto flex-wrap items-center justify-start sm:justify-end gap-2 sm:ml-auto">
+              <button
+                type="button"
+                onClick={() =>
+                  setFolderViewMode((prev) =>
+                    prev === 'compact' ? 'table' : 'compact'
+                  )
+                }
+                disabled={selectedFolder.totalCount === 0}
+                aria-label={
+                  folderViewMode === 'table'
+                    ? 'Tampilan Ringkas'
+                    : 'Lihat dalam Tabel'
+                }
+                title={
+                  folderViewMode === 'table'
+                    ? 'Tampilan Ringkas'
+                    : 'Lihat dalam Tabel'
+                }
+                className={`inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border sm:px-3.5 text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  folderViewMode === 'table'
+                    ? 'border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300'
+                }`}
+              >
+                {folderViewMode === 'table' ? (
+                  <>
+                    <LayoutList className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    <span className="hidden sm:inline">Tampilan Ringkas</span>
+                  </>
+                ) : (
+                  <>
+                    <Table2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
+                    <span className="hidden sm:inline">Lihat dalam Tabel</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={folderTable.filteredItems.length === 0}
+                aria-label="Download Excel"
+                title="Download Excel"
+                onClick={() => {
+                  const fullTemplate = buildQuestionTemplateTableData({
+                    group: selectedFolder,
+                    questions: folderTable.filteredItems,
+                    positions: db.positions,
+                    answerOptions: db.answer_options,
+                  });
+                  let orderedQuestions = folderTable.filteredItems;
+                  if (folderViewMode === 'table' && tableGroupSort) {
+                    const colIdx = fullTemplate.columns.findIndex(
+                      (c) => c.key === tableGroupSort.key
+                    );
+                    if (colIdx >= 0) {
+                      orderedQuestions = [...fullTemplate.rows]
+                        .sort((a, b) => {
+                          const va = String(a.cells[colIdx] ?? '').trim();
+                          const vb = String(b.cells[colIdx] ?? '').trim();
+                          if (!va && vb) return 1;
+                          if (va && !vb) return -1;
+                          const cmp = va.localeCompare(vb, 'id', {
+                            numeric: true,
+                            sensitivity: 'base',
+                          });
+                          return tableGroupSort.dir === 'asc' ? cmp : -cmp;
+                        })
+                        .map((r) => r.question);
+                    }
+                  }
+                  const fileName = exportQuestionsToExcel({
+                    group: selectedFolder,
+                    questions: orderedQuestions,
+                    positions: db.positions,
+                    answerOptions: db.answer_options,
+                  });
+                  showToast(
+                    'Excel Berhasil Diunduh',
+                    `${orderedQuestions.length} soal diekspor ke ${fileName} (format sama dengan template Import Soal).`
+                  );
+                }}
+                className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-emerald-300 dark:hover:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
+                <span className="hidden sm:inline">Download Excel</span>
+              </button>
+              {!selectedFolder.isVirtual && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Import Soal"
+                    title="Import Soal"
+                    onClick={() => setImportModalOpen(true)}
+                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
+                    <span className="hidden sm:inline">Import Soal</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Pengaturan Kelompok"
+                    title="Pengaturan Kelompok"
+                    onClick={openGroupSettings}
+                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                  >
+                    <Settings className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
+                    <span className="hidden sm:inline">Pengaturan Kelompok</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           <TableToolbar
@@ -1117,53 +1223,343 @@ export const QuestionsPage: React.FC = () => {
             </div>
           ) : (
             <>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-                  <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
-                    <tr>
-                      <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
-                        No
-                      </th>
-                      <SortableTh
-                        label="Judul & Deskripsi Soal"
-                        sortKey="title"
-                        sort={folderSort.sort}
-                        onToggle={folderSort.toggleSort}
-                        className="min-w-[280px] px-4 py-2.5"
-                      />
-                      <SortableTh
-                        label="Tipe & Level"
-                        sortKey="type"
-                        sort={folderSort.sort}
-                        onToggle={folderSort.toggleSort}
-                        className="min-w-[170px] px-4 py-2.5"
-                      />
-                      <SortableTh
-                        label="Jabatan Target"
-                        sortKey="position"
-                        sort={folderSort.sort}
-                        onToggle={folderSort.toggleSort}
-                        className="min-w-[140px] px-4 py-2.5"
-                      />
-                      <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
-                        Aksi
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {folderTable.paginatedItems.length === 0 ? (
-                      <EmptyTableRow colSpan={5} onReset={folderTable.resetAll} />
-                    ) : (
-                      folderTable.paginatedItems.map((q, idx) =>
-                        renderQuestionRow(
-                          q,
-                          (folderTable.page - 1) * folderTable.pageSize + idx + 1
-                        )
+              {folderViewMode === 'table' ? (
+                (() => {
+                  const allTemplateTable = buildQuestionTemplateTableData({
+                    group: selectedFolder,
+                    questions: folderTable.filteredItems,
+                    positions: db.positions,
+                    answerOptions: db.answer_options,
+                  });
+                  const activeColIdx = tableGroupSort
+                    ? allTemplateTable.columns.findIndex(
+                        (c) => c.key === tableGroupSort.key
                       )
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                    : -1;
+                  const activeCol =
+                    activeColIdx >= 0
+                      ? allTemplateTable.columns[activeColIdx]
+                      : null;
+
+                  const orderedRows =
+                    activeCol && tableGroupSort
+                      ? [...allTemplateTable.rows].sort((a, b) => {
+                          const va = String(a.cells[activeColIdx] ?? '').trim();
+                          const vb = String(b.cells[activeColIdx] ?? '').trim();
+                          // Empty values always sink to the end so populated groups stay clean
+                          if (!va && vb) return 1;
+                          if (va && !vb) return -1;
+                          const cmp = va.localeCompare(vb, 'id', {
+                            numeric: true,
+                            sensitivity: 'base',
+                          });
+                          return tableGroupSort.dir === 'asc' ? cmp : -cmp;
+                        })
+                      : allTemplateTable.rows;
+
+                  const startIdx = (folderTable.page - 1) * folderTable.pageSize;
+                  const pageRows = orderedRows.slice(
+                    startIdx,
+                    startIdx + folderTable.pageSize
+                  );
+
+                  // Compute alternating group layer index across visible rows when grouped by a header column
+                  const rowMeta = pageRows.reduce<
+                    Array<{
+                      row: (typeof pageRows)[number];
+                      bandIdx: number;
+                      isGroupStart: boolean;
+                    }>
+                  >((acc, row, idx) => {
+                    if (!activeCol) {
+                      acc.push({ row, bandIdx: 0, isGroupStart: false });
+                      return acc;
+                    }
+                    const currKey = String(row.cells[activeColIdx] ?? '')
+                      .trim()
+                      .toLowerCase();
+                    if (idx === 0) {
+                      acc.push({ row, bandIdx: 0, isGroupStart: false });
+                      return acc;
+                    }
+                    const prev = acc[idx - 1];
+                    const prevKey = String(prev.row.cells[activeColIdx] ?? '')
+                      .trim()
+                      .toLowerCase();
+                    const changed = currKey !== prevKey;
+                    acc.push({
+                      row,
+                      bandIdx: changed ? prev.bandIdx + 1 : prev.bandIdx,
+                      isGroupStart: changed,
+                    });
+                    return acc;
+                  }, []);
+
+                  const handleToggleColumnGroup = (colKey: string) => {
+                    setTableGroupSort((prev) => {
+                      if (!prev || prev.key !== colKey) {
+                        return { key: colKey, dir: 'asc' };
+                      }
+                      if (prev.dir === 'asc') {
+                        return { key: colKey, dir: 'desc' };
+                      }
+                      return null;
+                    });
+                    folderTable.setPage(1);
+                  };
+
+                  const totalColSpan = allTemplateTable.columns.length + 2;
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 bg-orange-50/40 dark:bg-orange-950/20 px-4 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeCol && tableGroupSort ? (
+                            <>
+                              <span>
+                                Dikelompokkan berdasarkan:{' '}
+                                <strong className="text-orange-700 dark:text-orange-400">
+                                  {activeCol.label}
+                                </strong>{' '}
+                                ({tableGroupSort.dir === 'asc' ? 'A–Z' : 'Z–A'})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setTableGroupSort(null)}
+                                className="font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                              >
+                                Reset Urutan
+                              </button>
+                            </>
+                          ) : (
+                            <span>
+                              Mode <strong className="text-slate-900 dark:text-slate-100">Tabel Lengkap</strong> — klik judul kolom untuk mengurutkan &amp; mengelompokkan dengan warna lapis otomatis.
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {allTemplateTable.columns.length} kolom
+                        </span>
+                      </div>
+                      <div className="w-full overflow-x-auto touch-pan-x">
+                        <table className="w-max min-w-full border-collapse text-left text-xs">
+                          <thead className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                            <tr>
+                              <th className="md:sticky md:left-0 md:z-20 w-12 min-w-[48px] border-r border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-center font-semibold">
+                                No
+                              </th>
+                              {allTemplateTable.columns.map((col, colIdx) => {
+                                const isSorted = tableGroupSort?.key === col.key;
+                                return (
+                                  <th
+                                    key={col.key}
+                                    className={`${col.minWidthClass} border-r border-slate-200 dark:border-slate-700 px-2 py-1.5 font-semibold whitespace-nowrap ${
+                                      isSorted
+                                        ? 'bg-orange-100/70 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300'
+                                        : ''
+                                    } ${
+                                      colIdx === 0
+                                        ? `md:sticky md:left-12 md:z-20 md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)] ${
+                                            isSorted
+                                              ? 'bg-orange-100 dark:bg-orange-950'
+                                              : 'bg-slate-50 dark:bg-slate-800'
+                                          }`
+                                        : ''
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleColumnGroup(col.key)}
+                                      title={`Klik untuk kelompokkan & urutkan berdasarkan ${col.label}`}
+                                      className={`flex w-full items-center gap-1.5 rounded px-1 py-1 cursor-pointer transition-colors hover:bg-slate-200/60 dark:hover:bg-slate-700/60 ${
+                                        col.align === 'center'
+                                          ? 'justify-center'
+                                          : col.align === 'right'
+                                            ? 'justify-end'
+                                            : 'justify-between'
+                                      }`}
+                                    >
+                                      <span>{col.label}</span>
+                                      {isSorted ? (
+                                        tableGroupSort.dir === 'asc' ? (
+                                          <ArrowUp className="h-3.5 w-3.5 shrink-0 text-orange-600 dark:text-orange-400" />
+                                        ) : (
+                                          <ArrowDown className="h-3.5 w-3.5 shrink-0 text-orange-600 dark:text-orange-400" />
+                                        )
+                                      ) : (
+                                        <ArrowUpDown className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
+                                      )}
+                                    </button>
+                                  </th>
+                                );
+                              })}
+                              <th className="min-w-[64px] px-3 py-2.5 text-right font-semibold whitespace-nowrap">
+                                Aksi
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {rowMeta.length === 0 ? (
+                              <EmptyTableRow
+                                colSpan={totalColSpan}
+                                onReset={folderTable.resetAll}
+                              />
+                            ) : (
+                              rowMeta.map(({ row: { question: q, cells }, bandIdx, isGroupStart }, rIdx) => {
+                                const rowNumber = startIdx + rIdx + 1;
+                                const isAltBand = activeCol !== null && bandIdx % 2 === 1;
+                                const rowBgClass = isAltBand
+                                  ? 'bg-orange-50/70 dark:bg-slate-800/75 hover:bg-orange-100/60 dark:hover:bg-slate-800'
+                                  : 'bg-white dark:bg-slate-900 hover:bg-slate-50/80 dark:hover:bg-slate-800/60';
+                                // Sticky cells must stay opaque so scrolled text never bleeds behind them
+                                const stickyBgClass = isAltBand
+                                  ? 'bg-orange-50 dark:bg-slate-800 group-hover:bg-orange-100 dark:group-hover:bg-slate-700'
+                                  : 'bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800';
+                                const groupDividerClass = isGroupStart
+                                  ? 'border-t-2 border-t-orange-200 dark:border-t-orange-900/80'
+                                  : '';
+                                return (
+                                  <tr
+                                    key={q.id}
+                                    className={`group align-top transition-colors ${rowBgClass} ${groupDividerClass}`}
+                                  >
+                                    <td
+                                      className={`md:sticky md:left-0 md:z-10 w-12 min-w-[48px] border-r border-slate-200 dark:border-slate-800 px-3 py-2.5 text-center font-mono text-slate-400 dark:text-slate-500 tabular-nums ${stickyBgClass}`}
+                                    >
+                                      {rowNumber}
+                                    </td>
+                                    {allTemplateTable.columns.map((col, colIdx) => {
+                                      const val = cells[colIdx];
+                                      const text =
+                                        val === '' || val === null || val === undefined
+                                          ? ''
+                                          : String(val);
+                                      const isActiveGroupCol =
+                                        tableGroupSort?.key === col.key;
+                                      return (
+                                        <td
+                                          key={col.key}
+                                          className={`${col.minWidthClass} border-r border-slate-100 dark:border-slate-800/80 px-3 py-2.5 ${
+                                            col.align === 'center'
+                                              ? 'text-center'
+                                              : col.align === 'right'
+                                                ? 'text-right'
+                                                : 'text-left'
+                                          } ${
+                                            col.mono ? 'font-mono tabular-nums' : ''
+                                          } ${
+                                            col.wrap
+                                              ? 'whitespace-pre-wrap break-words leading-relaxed'
+                                              : 'whitespace-nowrap'
+                                          } ${
+                                            colIdx === 0
+                                              ? `md:sticky md:left-12 md:z-10 border-r-slate-200 dark:border-r-slate-800 font-semibold text-slate-900 dark:text-slate-100 md:shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)] ${stickyBgClass}`
+                                              : col.key === 'type'
+                                                ? 'font-semibold text-orange-700 dark:text-orange-400'
+                                                : isActiveGroupCol
+                                                  ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                                  : 'text-slate-700 dark:text-slate-300'
+                                          }`}
+                                        >
+                                          {text || (
+                                            <span className="text-slate-300 dark:text-slate-600">
+                                              -
+                                            </span>
+                                          )}
+                                        </td>
+                                      );
+                                    })}
+                                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                      <RowActionMenu
+                                        ariaLabel={`Aksi pertanyaan ${stripHtmlToPlainText(q.title).slice(0, 32)}`}
+                                        items={[
+                                          {
+                                            key: 'duplicate',
+                                            label: 'Duplikasi',
+                                            icon: <Copy className="h-3.5 w-3.5" />,
+                                            onClick: () => openDuplicate(q),
+                                          },
+                                          {
+                                            key: 'edit',
+                                            label: 'Ubah',
+                                            icon: (
+                                              <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                                            ),
+                                            onClick: () => openEdit(q),
+                                          },
+                                          {
+                                            key: 'delete',
+                                            label: 'Hapus',
+                                            icon: <Trash2 className="h-3.5 w-3.5" />,
+                                            danger: true,
+                                            dividerBefore: true,
+                                            onClick: () =>
+                                              setDeleteTarget({
+                                                kind: 'question',
+                                                question: q,
+                                              }),
+                                          },
+                                        ]}
+                                      />
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400">
+                      <tr>
+                        <th className="min-w-[48px] w-12 px-4 py-2.5 font-semibold text-center">
+                          No
+                        </th>
+                        <SortableTh
+                          label="Judul & Deskripsi Soal"
+                          sortKey="title"
+                          sort={folderSort.sort}
+                          onToggle={folderSort.toggleSort}
+                          className="min-w-[280px] px-4 py-2.5"
+                        />
+                        <SortableTh
+                          label="Tipe & Level"
+                          sortKey="type"
+                          sort={folderSort.sort}
+                          onToggle={folderSort.toggleSort}
+                          className="min-w-[170px] px-4 py-2.5"
+                        />
+                        <SortableTh
+                          label="Jabatan Target"
+                          sortKey="position"
+                          sort={folderSort.sort}
+                          onToggle={folderSort.toggleSort}
+                          className="min-w-[140px] px-4 py-2.5"
+                        />
+                        <th className="min-w-[68px] px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                          Aksi
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {folderTable.paginatedItems.length === 0 ? (
+                        <EmptyTableRow colSpan={5} onReset={folderTable.resetAll} />
+                      ) : (
+                        folderTable.paginatedItems.map((q, idx) =>
+                          renderQuestionRow(
+                            q,
+                            (folderTable.page - 1) * folderTable.pageSize + idx + 1
+                          )
+                        )
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               <TablePaginationFooter
                 page={folderTable.page}

@@ -460,6 +460,26 @@ BEGIN
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS track_month_sequence BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS max_tracking_months INTEGER DEFAULT NULL;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS require_mass_confirmation BOOLEAN NOT NULL DEFAULT true;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_assessment_id UUID DEFAULT NULL;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_label TEXT DEFAULT NULL;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_due_days INTEGER NOT NULL DEFAULT 7;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_position_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_scope TEXT NOT NULL DEFAULT 'same_store';
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_quota INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_selection_strategy TEXT NOT NULL DEFAULT 'priority';
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS follow_up_show_parent_answers BOOLEAN NOT NULL DEFAULT true;
+    ALTER TABLE public.assessments DROP CONSTRAINT IF EXISTS assessments_follow_up_scope_check;
+    ALTER TABLE public.assessments
+      ADD CONSTRAINT assessments_follow_up_scope_check
+      CHECK (follow_up_assessor_scope IN ('same_store', 'handling_area', 'all_locations'));
+    ALTER TABLE public.assessments DROP CONSTRAINT IF EXISTS assessments_follow_up_strategy_check;
+    ALTER TABLE public.assessments
+      ADD CONSTRAINT assessments_follow_up_strategy_check
+      CHECK (follow_up_selection_strategy IN ('priority', 'random', 'manual'));
+    ALTER TABLE public.assessments DROP CONSTRAINT IF EXISTS assessments_follow_up_quota_check;
+    ALTER TABLE public.assessments
+      ADD CONSTRAINT assessments_follow_up_quota_check
+      CHECK (follow_up_assessor_quota >= 1);
     ALTER TABLE public.assessments DROP CONSTRAINT IF EXISTS assessments_quarterly_resolution_quarter_check;
     ALTER TABLE public.assessments
       ADD CONSTRAINT assessments_quarterly_resolution_quarter_check
@@ -630,6 +650,24 @@ BEGIN
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS mass_assessor_store_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS period_type TEXT DEFAULT NULL;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS period_semester SMALLINT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS parent_scheduled_assessment_id UUID DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS root_scheduled_assessment_id UUID DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS parent_assignment_id UUID DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_step INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_label TEXT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_assignment_note TEXT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_assessment_id_override UUID DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_stage_label_override TEXT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_scope_override TEXT DEFAULT NULL;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_follow_up_scope_override_check;
+    ALTER TABLE public.scheduled_assessments
+      ADD CONSTRAINT scheduled_assessments_follow_up_scope_override_check
+      CHECK (follow_up_assessor_scope_override IS NULL OR follow_up_assessor_scope_override IN ('same_store', 'handling_area', 'all_locations'));
+    CREATE INDEX IF NOT EXISTS idx_scheduled_assessments_parent
+      ON public.scheduled_assessments (parent_scheduled_assessment_id);
+    CREATE INDEX IF NOT EXISTS idx_scheduled_assessments_root
+      ON public.scheduled_assessments (root_scheduled_assessment_id);
     ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_period_type_check;
     ALTER TABLE public.scheduled_assessments
       ADD CONSTRAINT scheduled_assessments_period_type_check

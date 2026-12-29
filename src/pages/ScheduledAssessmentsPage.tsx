@@ -45,6 +45,7 @@ import type {
   Employee,
   EmploymentStatus,
   EssaySubAnswer,
+  FollowUpAssessorScope,
   MonthlyMonitoringResult,
   SchedulePeriodType,
   ScheduledAssessment,
@@ -79,6 +80,21 @@ import {
   getAssessorsForTarget,
 } from '../components/MassPlacementConfirmationPanel';
 import { getScheduleMassStoreIds } from '../utils/massPlacement';
+import {
+  buildFollowUpScheduleOnComplete,
+  generateUuid,
+  getEmployeeParallelBadgeLabel,
+  isEmployeeRefresh,
+  resolveFollowUpCandidates,
+} from '../utils/followUpEngine';
+import {
+  LinkedChainComparisonPanel,
+  ParentReferencePanel,
+} from '../components/FollowUpPanels';
+import {
+  ScheduleFollowUpOverridePanel,
+  type FollowUpTargetPreview,
+} from '../components/ScheduleFollowUpOverridePanel';
 import { exportSchedulesToExcel } from '../utils/excelExport';
 import { softDeleteMainEntity } from '../utils/trashVault';
 import { stripHtmlToPlainText } from '../utils/richText';
@@ -196,6 +212,17 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
   const [trackRecordYear, setTrackRecordYear] = useState<number>(() =>
     new Date().getFullYear()
   );
+  // Schedule-level follow-up override state
+  const [followUpAssessmentIdOverride, setFollowUpAssessmentIdOverride] =
+    useState('');
+  const [followUpStageLabelOverride, setFollowUpStageLabelOverride] =
+    useState('');
+  const [followUpScopeOverride, setFollowUpScopeOverride] = useState<
+    FollowUpAssessorScope | ''
+  >('');
+  const [followUpAssessorOverrides, setFollowUpAssessorOverrides] = useState<
+    Record<string, string[]>
+  >({});
   const [deleteScheduleTarget, setDeleteScheduleTarget] =
     useState<ScheduledAssessment | null>(null);
 
@@ -213,6 +240,11 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
   const [swapAssignmentId, setSwapAssignmentId] = useState<string | null>(null);
   const [swapNewAssessorNip, setSwapNewAssessorNip] = useState('');
   const [swapSearch, setSwapSearch] = useState('');
+
+  // Manual Follow-up Reviewer Assignment Modal State
+  const [assignFollowUpScheduleId, setAssignFollowUpScheduleId] = useState<string | null>(null);
+  const [assignFollowUpNip, setAssignFollowUpNip] = useState('');
+  const [assignFollowUpSearch, setAssignFollowUpSearch] = useState('');
 
   // Presence Fill Modal
   const [presenceModalSchedule, setPresenceModalSchedule] =
@@ -766,6 +798,10 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     setSelfStatusFilter('ALL');
     setSelfStoreFilter(visibleStoreIds ? visibleStoreIds[0] || 'ALL' : 'ALL');
     setSelfPositionFilter('ALL');
+    setFollowUpAssessmentIdOverride('');
+    setFollowUpStageLabelOverride('');
+    setFollowUpScopeOverride('');
+    setFollowUpAssessorOverrides({});
     setCreateOpen(true);
   };
 
@@ -1201,6 +1237,14 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             });
           }
 
+          const targetOverrideNips = (
+            followUpAssessorOverrides[targetEmp.nip] || []
+          ).filter(Boolean);
+          const perTargetOverrides =
+            targetOverrideNips.length > 0
+              ? { [targetEmp.nip]: targetOverrideNips }
+              : undefined;
+
           batchSchedules.push({
             id: schId,
             assessment_id: activeAssessmentObj.id,
@@ -1224,6 +1268,13 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             detail,
             stage_label: resolvedStageLabel,
             tracking_month_number: resolvedTrackingMonthNumber,
+            follow_up_assessment_id_override:
+              followUpAssessmentIdOverride || undefined,
+            follow_up_stage_label_override:
+              followUpStageLabelOverride || undefined,
+            follow_up_assessor_scope_override:
+              followUpScopeOverride || undefined,
+            follow_up_assessor_overrides: perTargetOverrides,
             created_by_nip: currentUser.nip,
             created_at: new Date().toISOString(),
           });
@@ -1403,6 +1454,16 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       detail,
       stage_label: resolvedStageLabel,
       tracking_month_number: resolvedTrackingMonthNumber,
+      follow_up_assessment_id_override:
+        followUpAssessmentIdOverride || undefined,
+      follow_up_stage_label_override:
+        followUpStageLabelOverride || undefined,
+      follow_up_assessor_scope_override:
+        followUpScopeOverride || undefined,
+      follow_up_assessor_overrides:
+        Object.keys(followUpAssessorOverrides).length > 0
+          ? followUpAssessorOverrides
+          : undefined,
       created_by_nip: currentUser.nip,
       created_at: new Date().toISOString(),
     };
@@ -1706,13 +1767,15 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       (e) => e.nip === activeAssignment.target_employee_nip
     );
 
-    mutateDb((prev) => ({
-      ...prev,
-      assessment_assignments: prev.assessment_assignments.map((a) =>
+    let followUpNotice = '';
+    let followUpTone: 'success' | 'info' = 'success';
+
+    mutateDb((prev) => {
+      const updatedAssignments = prev.assessment_assignments.map((a) =>
         a.id === activeAssignment.id
           ? {
               ...a,
-              status: 'completed',
+              status: 'completed' as const,
               submitted_at: new Date().toISOString(),
               answers: finalAnswers,
               target_position_id_snapshot:
@@ -1725,11 +1788,52 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                 '',
             }
           : a
-      ),
-    }));
+      );
+
+      const stateAfterSubmit = {
+        ...prev,
+        assessment_assignments: updatedAssignments,
+      };
+      const completedUpdated = updatedAssignments.find(
+        (a) => a.id === activeAssignment.id
+      );
+
+      if (completedUpdated) {
+        const followUp = buildFollowUpScheduleOnComplete(
+          stateAfterSubmit,
+          completedUpdated,
+          currentUser.nip
+        );
+        if (followUp.createdSchedule) {
+          if (followUp.needsManualAssignment) {
+            followUpNotice = `Jadwal lanjutan "${followUp.targetAssessmentName}" dibuat dan menunggu penetapan penilai oleh Admin.`;
+            followUpTone = 'info';
+          } else {
+            followUpNotice = `Jadwal lanjutan "${followUp.targetAssessmentName}" otomatis dikirim ke ${followUp.assignedNames.join(', ')}.`;
+          }
+          return {
+            ...stateAfterSubmit,
+            scheduled_assessments: [
+              followUp.createdSchedule,
+              ...stateAfterSubmit.scheduled_assessments,
+            ],
+            assessment_assignments: [
+              ...followUp.createdAssignments,
+              ...stateAfterSubmit.assessment_assignments,
+            ],
+          };
+        }
+      }
+
+      return stateAfterSubmit;
+    });
 
     setActiveAssignment(null);
-    showToast('Penilaian Dikirim', 'Terima kasih, hasil evaluasi Anda telah tersimpan.');
+    if (followUpNotice) {
+      showToast('Penilaian Dikirim', followUpNotice, followUpTone);
+    } else {
+      showToast('Penilaian Dikirim', 'Terima kasih, hasil evaluasi Anda telah tersimpan.');
+    }
   };
 
   // Swap Assessor (Ganti Penilai) permission & handler
@@ -2205,6 +2309,14 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                                     · Bulan ke-{sch.tracking_month_number}
                                   </span>
                                 ) : null}
+                                {sch.parent_scheduled_assessment_id ||
+                                sch.follow_up_assessment_id_override ||
+                                asm?.follow_up_assessment_id ? (
+                                  <span className="ml-1.5 font-mono text-[11px] font-semibold text-orange-700 dark:text-orange-400">
+                                    · Tahap {sch.follow_up_step ?? 1}
+                                    {sch.follow_up_label ? ` (${sch.follow_up_label})` : ''}
+                                  </span>
+                                ) : null}
                               </p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 Periode {sch.period_label}
@@ -2214,6 +2326,28 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                                 {' · '}
                                 {sch.detail || 'Tanpa catatan'}
                               </p>
+                              {sch.parent_scheduled_assessment_id &&
+                                tasks.length === 0 && (
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                                    <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                                      Perlu Penetapan Penilai
+                                    </span>
+                                    {currentUser.role !== 'User' && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setAssignFollowUpScheduleId(sch.id);
+                                          setAssignFollowUpNip('');
+                                          setAssignFollowUpSearch('');
+                                        }}
+                                        className="rounded-md bg-orange-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                                      >
+                                        Tetapkan Penilai
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                             </td>
                             <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{sch.scheduling_mode}</td>
                             <td className="px-4 py-3">
@@ -2590,6 +2724,10 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                   const nextAsm = availableAssessments.find((a) => a.id === nextId);
                   setSelectedAssessmentId(nextId);
                   setMassTargetConfigs([]);
+                  setFollowUpAssessmentIdOverride('');
+                  setFollowUpStageLabelOverride('');
+                  setFollowUpScopeOverride('');
+                  setFollowUpAssessorOverrides({});
                   setStageLabel(nextAsm?.stage_options?.[0] || '');
                   setTrackingMonthNumber(nextAsm?.track_month_sequence ? '1' : '');
                   const nextQuarterly =
@@ -3610,6 +3748,109 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             </div>
           )}
 
+          {/* Override konfigurasi penilaian lanjutan (jika instrumen memiliki relasi berantai) */}
+          {activeAssessmentObj?.follow_up_assessment_id && (() => {
+            const previews: FollowUpTargetPreview[] = [];
+            const seen = new Set<string>();
+            const pushEmp = (emp: Employee | undefined, storeId?: string) => {
+              if (!emp || seen.has(emp.nip)) return;
+              seen.add(emp.nip);
+              previews.push({
+                emp,
+                storeId:
+                  storeId || getEmployeeEffectiveAssessmentStoreId(emp) || '',
+              });
+            };
+            const modeNow = activeAssessmentObj.scheduling_mode;
+            if (modeNow === 'Penilai Spesifik') {
+              pushEmp(db.employees.find((em) => em.nip === targetEmployeeNip));
+            } else if (modeNow === 'Penilai Massal per Penempatan') {
+              if (activeAssessmentObj.require_mass_confirmation !== false) {
+                for (const cfg of massTargetConfigs) {
+                  pushEmp(db.employees.find((em) => em.nip === cfg.nip));
+                }
+              } else {
+                pushEmp(db.employees.find((em) => em.nip === targetEmployeeNip));
+              }
+            } else if (modeNow === 'Self Asesment') {
+              if (selfTargetMode === 'individual') {
+                pushEmp(db.employees.find((em) => em.nip === targetEmployeeNip));
+              } else {
+                for (const em of db.employees) {
+                  if (!isEmployeeSelfAssessable(em)) continue;
+                  const effStoreId = getEmployeeEffectiveAssessmentStoreId(em);
+                  if (visibleStoreIds && !visibleStoreIds.includes(effStoreId)) {
+                    continue;
+                  }
+                  if (selfStoreFilter !== 'ALL' && effStoreId !== selfStoreFilter) {
+                    continue;
+                  }
+                  if (
+                    matchEmployeeRolePair(
+                      em,
+                      selfStatusFilter === 'ALL' ? undefined : selfStatusFilter,
+                      selfPositionFilter === 'ALL' ? undefined : selfPositionFilter
+                    )
+                  ) {
+                    pushEmp(em, effStoreId);
+                  }
+                }
+              }
+            } else if (modeNow === 'Penilai Random sesuai Komposisi') {
+              const cleanStatus = targetStatus.trim().toLowerCase();
+              if (useQuarterlyResolution) {
+                const resMap = buildQuarterlyResolutionMap(
+                  db.employees,
+                  db.employee_role_tracks,
+                  trackRecordYear,
+                  trackRecordQuarter
+                );
+                for (const em of db.employees) {
+                  if (!isEmployeeAssessable(em)) continue;
+                  const res = resMap.get(em.nip);
+                  if (!res) continue;
+                  if (res.targetStoreId !== targetStoreId) continue;
+                  if (res.targetPositionId !== targetPositionId) continue;
+                  if (cleanStatus && res.targetStatus.toLowerCase() !== cleanStatus) {
+                    continue;
+                  }
+                  pushEmp(em, res.targetStoreId);
+                }
+              } else {
+                for (const em of db.employees) {
+                  if (!isEmployeeAssessable(em)) continue;
+                  const effStoreId = getEmployeeEffectiveAssessmentStoreId(em);
+                  if (effStoreId !== targetStoreId) continue;
+                  if (
+                    matchEmployeeRolePair(
+                      em,
+                      targetStatus || undefined,
+                      targetPositionId || undefined
+                    )
+                  ) {
+                    pushEmp(em, effStoreId);
+                  }
+                }
+              }
+            }
+
+            return (
+              <ScheduleFollowUpOverridePanel
+                db={db}
+                sourceAssessment={activeAssessmentObj}
+                targetEmployees={previews}
+                assessmentIdOverride={followUpAssessmentIdOverride}
+                stageLabelOverride={followUpStageLabelOverride}
+                scopeOverride={followUpScopeOverride}
+                assessorOverrides={followUpAssessorOverrides}
+                onChangeAssessmentIdOverride={setFollowUpAssessmentIdOverride}
+                onChangeStageLabelOverride={setFollowUpStageLabelOverride}
+                onChangeScopeOverride={setFollowUpScopeOverride}
+                onChangeAssessorOverrides={setFollowUpAssessorOverrides}
+              />
+            );
+          })()}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -3834,6 +4075,12 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       >
         {activeAssignment && (
           <form onSubmit={handleSubmitAssignment} className="space-y-5">
+            <ParentReferencePanel
+              db={db}
+              schedule={db.scheduled_assessments.find(
+                (s) => s.id === activeAssignment.scheduled_assessment_id
+              )}
+            />
             {activeAssignment.assigned_question_ids.map((qId, idx) => {
               const q = db.questions.find((item) => item.id === qId);
               if (!q) return null;
@@ -4354,6 +4601,37 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
 
           return (
             <div className="space-y-4">
+              {sch.parent_scheduled_assessment_id &&
+                allScheduleAssignments.length === 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                    <div>
+                      <p className="font-semibold">
+                        Jadwal lanjutan ini memerlukan penetapan penilai manual.
+                      </p>
+                      {sch.follow_up_assignment_note && (
+                        <p className="mt-0.5 text-[11px]">
+                          {sch.follow_up_assignment_note}
+                        </p>
+                      )}
+                    </div>
+                    {currentUser.role !== 'User' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssignFollowUpScheduleId(sch.id);
+                          setAssignFollowUpNip('');
+                          setAssignFollowUpSearch('');
+                        }}
+                        className="shrink-0 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                      >
+                        Tetapkan Penilai
+                      </button>
+                    )}
+                  </div>
+                )}
+
+              <LinkedChainComparisonPanel db={db} scheduleId={sch.id} />
+
               {!canSeeAssessorNames && (
                 <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200">
                   <EyeOff className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -4684,6 +4962,11 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
 
           return (
             <div className="space-y-4">
+              <LinkedChainComparisonPanel
+                db={db}
+                scheduleId={asg.scheduled_assessment_id}
+                targetEmployeeNip={asg.target_employee_nip}
+              />
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs">
                 <div>
                   <p className="text-slate-500 dark:text-slate-400">Penilai (P{selectedMatrixAssignment.slotNumber})</p>
@@ -5048,6 +5331,234 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                   className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50 cursor-pointer"
                 >
                   Simpan Penggantian Penilai
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+
+      {/* Modal: Tetapkan Penilai Manual untuk Jadwal Lanjutan */}
+      <Modal
+        open={Boolean(assignFollowUpScheduleId)}
+        onClose={() => {
+          setAssignFollowUpScheduleId(null);
+          setAssignFollowUpNip('');
+          setAssignFollowUpSearch('');
+        }}
+        title="Tetapkan Penilai Tahap Lanjutan"
+        subtitle="Pilih pengoreksi untuk mengisi penilaian lanjutan ini agar tidak bentrok."
+        maxWidthClass="max-w-lg"
+      >
+        {(() => {
+          const sch = db.scheduled_assessments.find(
+            (s) => s.id === assignFollowUpScheduleId
+          );
+          if (!sch) return null;
+          const parentSch = sch.parent_scheduled_assessment_id
+            ? db.scheduled_assessments.find(
+                (s) => s.id === sch.parent_scheduled_assessment_id
+              )
+            : undefined;
+          const sourceAsm = parentSch
+            ? db.assessments.find((a) => a.id === parentSch.assessment_id)
+            : undefined;
+          const targetAsm = db.assessments.find((a) => a.id === sch.assessment_id);
+          const targetEmp = db.employees.find(
+            (e) => e.nip === sch.target_employee_nip
+          );
+          if (!targetEmp || !targetAsm) return null;
+
+          const resolution = sourceAsm
+            ? resolveFollowUpCandidates(
+                db,
+                sourceAsm,
+                targetEmp,
+                sch.target_store_id,
+                parentSch?.follow_up_assessor_scope_override
+              )
+            : {
+                candidates: [],
+                allEligibleCandidates: db.employees.filter(
+                  (e) => e.is_active && e.nip !== targetEmp.nip
+                ),
+                skippedRefreshCandidates: [],
+                manualCandidatePool: db.employees.filter(
+                  (e) => e.is_active && e.nip !== targetEmp.nip
+                ),
+                winningTierIndex: -1,
+                winningTierPositionId: null,
+                winningLayer: 'none' as const,
+              };
+          const basePoolRaw =
+            resolution.manualCandidatePool.length > 0
+              ? resolution.manualCandidatePool
+              : db.employees.filter(
+                  (e) => e.is_active && e.nip !== targetEmp.nip
+                );
+          const preferredSet = new Set(
+            (resolution.candidates.length > 0
+              ? resolution.candidates
+              : resolution.allEligibleCandidates
+            ).map((e) => e.nip)
+          );
+          const basePool = [...basePoolRaw].sort((a, b) => {
+            const prefA = preferredSet.has(a.nip) ? 0 : 1;
+            const prefB = preferredSet.has(b.nip) ? 0 : 1;
+            if (prefA !== prefB) return prefA - prefB;
+            const refA = isEmployeeRefresh(a) ? 1 : 0;
+            const refB = isEmployeeRefresh(b) ? 1 : 0;
+            if (refA !== refB) return refA - refB;
+            return a.name.localeCompare(b.name);
+          });
+          const q = assignFollowUpSearch.trim().toLowerCase();
+          const filteredPool = q
+            ? basePool.filter((e) => {
+                const pos = db.positions.find((p) => p.id === e.position_id);
+                const parBadge = getEmployeeParallelBadgeLabel(e, db.positions) || '';
+                const refTxt = isEmployeeRefresh(e) ? 'refresh' : '';
+                const hay = `${e.name} ${e.nip} ${pos?.code || ''} ${pos?.name || ''} ${parBadge} ${refTxt}`.toLowerCase();
+                return hay.includes(q);
+              })
+            : basePool;
+
+          const handleConfirmAssign = (e: React.FormEvent) => {
+            e.preventDefault();
+            const chosen = db.employees.find((em) => em.nip === assignFollowUpNip);
+            if (!chosen) {
+              showToast('Validasi Gagal', 'Silakan pilih pengoreksi terlebih dahulu.', 'error');
+              return;
+            }
+            const targetPosId = sch.target_position_id || targetEmp.position_id;
+            const newAsg: AssessmentAssignment = {
+              id: generateUuid(),
+              scheduled_assessment_id: sch.id,
+              assessment_id: targetAsm.id,
+              target_employee_nip: targetEmp.nip,
+              assessor_nip: chosen.nip,
+              assigned_question_ids: resolveAssignedQuestions(
+                targetAsm,
+                targetPosId,
+                db.questions
+              ),
+              status: 'pending',
+              answers: [],
+              target_position_id_snapshot: targetPosId,
+              target_store_id_snapshot: sch.target_store_id || targetEmp.store_id,
+              target_employment_status_snapshot: targetEmp.employment_status,
+              assessor_position_id_snapshot: chosen.position_id,
+              assessor_employment_status_snapshot: chosen.employment_status,
+            };
+            mutateDb((prev) => ({
+              ...prev,
+              scheduled_assessments: prev.scheduled_assessments.map((s) =>
+                s.id === sch.id
+                  ? {
+                      ...s,
+                      assessor_nips: [chosen.nip],
+                      follow_up_assignment_note: `Ditetapkan manual oleh ${currentUser.name}: ${chosen.name}.`,
+                    }
+                  : s
+              ),
+              assessment_assignments: [newAsg, ...prev.assessment_assignments],
+            }));
+            setAssignFollowUpScheduleId(null);
+            setAssignFollowUpNip('');
+            setAssignFollowUpSearch('');
+            showToast(
+              'Penilai Ditetapkan',
+              `${chosen.name} berhasil ditunjuk sebagai pengoreksi.`
+            );
+          };
+
+          return (
+            <form onSubmit={handleConfirmAssign} className="space-y-3.5">
+              {sch.follow_up_assignment_note && (
+                <p className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                  {sch.follow_up_assignment_note}
+                </p>
+              )}
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={assignFollowUpSearch}
+                  onChange={(e) => setAssignFollowUpSearch(e.target.value)}
+                  placeholder="Cari nama, NIP, atau jabatan..."
+                  className="h-9 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-2.5 text-xs text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredPool.length === 0 ? (
+                  <p className="p-4 text-center text-xs text-slate-500">
+                    Tidak ada kandidat yang cocok.
+                  </p>
+                ) : (
+                  filteredPool.map((emp) => {
+                    const pos = db.positions.find((p) => p.id === emp.position_id);
+                    const st = db.stores.find((s) => s.id === emp.store_id);
+                    const parBadge = getEmployeeParallelBadgeLabel(emp, db.positions);
+                    const isRef = isEmployeeRefresh(emp);
+                    const isRec = preferredSet.has(emp.nip);
+                    const checked = assignFollowUpNip === emp.nip;
+                    return (
+                      <label
+                        key={emp.nip}
+                        className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer text-xs ${
+                          checked
+                            ? 'bg-orange-50/70 dark:bg-orange-950/30'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="followUpReviewer"
+                          checked={checked}
+                          onChange={() => setAssignFollowUpNip(emp.nip)}
+                          className="accent-orange-600 h-4 w-4 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {emp.name}{' '}
+                            <span className="font-normal text-slate-500 tabular-nums">
+                              ({emp.nip})
+                            </span>
+                            {isRec && !isRef && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                · Sesuai Aturan
+                              </span>
+                            )}
+                            {isRef && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                                · Status Refresh
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {pos ? formatPositionLabel(pos) : '-'}
+                            {parBadge ? ` · Paralel: ${parBadge}` : ''}
+                            {st ? ` · ${formatStoreLabel(st)}` : ''}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setAssignFollowUpScheduleId(null)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={!assignFollowUpNip}
+                  className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Simpan Pengoreksi
                 </button>
               </div>
             </form>

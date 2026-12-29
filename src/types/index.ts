@@ -26,6 +26,10 @@ export type GroupFrequency = 'Bulan' | 'Triwulan' | 'Tahun';
 
 export type SchedulePeriodType = 'month' | 'quarter' | 'semester' | 'year';
 
+export type FollowUpAssessorScope = 'same_store' | 'handling_area' | 'all_locations';
+
+export type FollowUpSelectionStrategy = 'priority' | 'random' | 'manual';
+
 export type CycleYearOutput = 'Evaluasi' | 'Keputusan Rotasi' | 'Keputusan Akhir / Rotasi';
 
 export type SanctionType = 'Refresh' | 'Demosi' | 'Terminate';
@@ -412,6 +416,15 @@ export interface Assessment {
   track_month_sequence?: boolean;
   max_tracking_months?: number;
   require_mass_confirmation?: boolean;
+  // Dynamic linked follow-up assessment (A -> B -> C...)
+  follow_up_assessment_id?: string;
+  follow_up_label?: string;
+  follow_up_due_days?: number;
+  follow_up_assessor_position_ids?: string[]; // ordered array = priority (#1 wins over #2)
+  follow_up_assessor_scope?: FollowUpAssessorScope;
+  follow_up_assessor_quota?: number; // default 1 (anti-conflict single reviewer)
+  follow_up_selection_strategy?: FollowUpSelectionStrategy;
+  follow_up_show_parent_answers?: boolean;
 }
 
 export interface GroupAssessmentComponent {
@@ -519,6 +532,18 @@ export interface ScheduledAssessment {
   use_quarterly_role_resolution?: boolean;
   track_record_quarter?: 1 | 2 | 3 | 4;
   track_record_year?: number;
+  // Dynamic linked follow-up chain metadata
+  parent_scheduled_assessment_id?: string;
+  root_scheduled_assessment_id?: string;
+  parent_assignment_id?: string;
+  follow_up_step?: number;
+  follow_up_label?: string;
+  follow_up_assignment_note?: string;
+  // Schedule-level overrides for outgoing follow-up configuration
+  follow_up_assessment_id_override?: string;
+  follow_up_stage_label_override?: string;
+  follow_up_assessor_scope_override?: FollowUpAssessorScope;
+  follow_up_assessor_overrides?: Record<string, string[]>; // target_employee_nip -> assessor_nips[]
   created_by_nip: string;
   created_at: string;
 }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Edit2, ListChecks, Plus, Trash2 } from 'lucide-react';
+import { Copy, Edit2, ListChecks, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 import { newUuid } from '../utils/uuid';
@@ -44,7 +44,11 @@ export const QuestionGroupsPage: React.FC = () => {
   const { showToast } = useToast();
 
   const [formOpen, setFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<'create' | 'duplicate' | 'edit'>('create');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [duplicateSourceGroup, setDuplicateSourceGroup] = useState<QuestionGroup | null>(null);
+  const [copyQuestions, setCopyQuestions] = useState(false);
+  const [subIdMap, setSubIdMap] = useState<Record<string, string>>({});
   const [name, setName] = useState('');
   const [notes, setNotes] = useState('');
   const [isLeveled, setIsLeveled] = useState(false);
@@ -121,7 +125,11 @@ export const QuestionGroupsPage: React.FC = () => {
   );
 
   const openCreate = () => {
+    setFormMode('create');
     setEditingId(null);
+    setDuplicateSourceGroup(null);
+    setCopyQuestions(false);
+    setSubIdMap({});
     setName('');
     setNotes('');
     setIsLeveled(false);
@@ -131,13 +139,38 @@ export const QuestionGroupsPage: React.FC = () => {
   };
 
   const openEdit = (qg: QuestionGroup) => {
+    setFormMode('edit');
     setEditingId(qg.id);
+    setDuplicateSourceGroup(null);
+    setCopyQuestions(false);
+    setSubIdMap({});
     setName(qg.name);
     setNotes(qg.notes);
     setIsLeveled(qg.is_leveled);
     const list = qg.sub_categories || [];
     setEnableSubCategories(Boolean(qg.enable_sub_categories) || list.length > 0);
     setSubCategories(structuredClone(list));
+    setFormOpen(true);
+  };
+
+  const openDuplicate = (qg: QuestionGroup) => {
+    setFormMode('duplicate');
+    setEditingId(null);
+    setDuplicateSourceGroup(qg);
+    setCopyQuestions(false);
+    setName(`${qg.name} (Salinan)`);
+    setNotes(qg.notes);
+    setIsLeveled(qg.is_leveled);
+    const list = qg.sub_categories || [];
+    const nextMap: Record<string, string> = {};
+    const clonedSubs = list.map((sc) => {
+      const nextId = newUuid();
+      nextMap[sc.id] = nextId;
+      return { ...structuredClone(sc), id: nextId };
+    });
+    setSubIdMap(nextMap);
+    setEnableSubCategories(Boolean(qg.enable_sub_categories) || list.length > 0);
+    setSubCategories(clonedSubs);
     setFormOpen(true);
   };
 
@@ -193,6 +226,9 @@ export const QuestionGroupsPage: React.FC = () => {
 
     const validSubIds = new Set(cleanedSubs.map((sc) => sc.id));
 
+    const newGroupId = newUuid();
+    let copiedQuestionsCount = 0;
+
     mutateDb((prev) => {
       if (editingId) {
         return {
@@ -219,12 +255,44 @@ export const QuestionGroupsPage: React.FC = () => {
           }),
         };
       }
+
+      const clonedQuestions =
+        formMode === 'duplicate' && duplicateSourceGroup && copyQuestions
+          ? prev.questions
+              .filter((q) => q.question_group_id === duplicateSourceGroup.id)
+              .map((q) => {
+                const mappedSubId =
+                  enableSubCategories && q.sub_category_id
+                    ? subIdMap[q.sub_category_id] || null
+                    : null;
+                const finalSubId =
+                  mappedSubId && validSubIds.has(mappedSubId) ? mappedSubId : null;
+                return {
+                  ...structuredClone(q),
+                  id: newUuid(),
+                  question_group_id: newGroupId,
+                  sub_category_id: finalSubId,
+                  is_leveled: isLeveled,
+                  level: isLeveled ? q.level || 'Menengah' : undefined,
+                  custom_options: (q.custom_options || []).map((opt) => ({
+                    ...opt,
+                    id: newUuid(),
+                  })),
+                  essay_sub_questions: (q.essay_sub_questions || []).map((sq) => ({
+                    ...sq,
+                    id: newUuid(),
+                  })),
+                };
+              })
+          : [];
+      copiedQuestionsCount = clonedQuestions.length;
+
       return {
         ...prev,
         question_groups: [
           ...prev.question_groups,
           {
-            id: newUuid(),
+            id: newGroupId,
             name: name.trim(),
             notes: notes.trim(),
             is_leveled: isLeveled,
@@ -233,11 +301,24 @@ export const QuestionGroupsPage: React.FC = () => {
             sort_order: getNextGroupSortOrder(prev.question_groups),
           },
         ],
+        questions:
+          clonedQuestions.length > 0
+            ? [...clonedQuestions, ...prev.questions]
+            : prev.questions,
       };
     });
 
     setFormOpen(false);
-    showToast('Kelompok Pertanyaan Disimpan', `"${name.trim()}" berhasil disimpan.`);
+    setDuplicateSourceGroup(null);
+    setCopyQuestions(false);
+    showToast(
+      formMode === 'duplicate'
+        ? 'Duplikat Kelompok Pertanyaan Disimpan'
+        : 'Kelompok Pertanyaan Disimpan',
+      copiedQuestionsCount > 0
+        ? `"${name.trim()}" berhasil disimpan beserta ${copiedQuestionsCount} soal salinan.`
+        : `"${name.trim()}" berhasil disimpan.`
+    );
   };
 
   const handleConfirmDelete = () => {
@@ -371,6 +452,12 @@ export const QuestionGroupsPage: React.FC = () => {
                               ariaLabel={`Aksi untuk ${qg.name}`}
                               items={[
                                 {
+                                  key: 'duplicate',
+                                  label: 'Duplikasi',
+                                  icon: <Copy className="h-3.5 w-3.5" />,
+                                  onClick: () => openDuplicate(qg),
+                                },
+                                {
                                   key: 'edit',
                                   label: 'Ubah',
                                   icon: <Edit2 className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
@@ -408,7 +495,13 @@ export const QuestionGroupsPage: React.FC = () => {
       <Modal
         open={formOpen}
         onClose={() => setFormOpen(false)}
-        title={editingId ? 'Ubah Kelompok Pertanyaan' : 'Tambah Kelompok Pertanyaan'}
+        title={
+          formMode === 'duplicate'
+            ? 'Duplikasi Kelompok Pertanyaan'
+            : editingId
+              ? 'Ubah Kelompok Pertanyaan'
+              : 'Tambah Kelompok Pertanyaan'
+        }
         maxWidthClass="max-w-xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
@@ -451,6 +544,26 @@ export const QuestionGroupsPage: React.FC = () => {
             subCategories={subCategories}
             onChange={setSubCategories}
           />
+          {formMode === 'duplicate' && duplicateSourceGroup && (() => {
+            const sourceCount = db.questions.filter(
+              (q) => q.question_group_id === duplicateSourceGroup.id
+            ).length;
+            if (sourceCount === 0) return null;
+            return (
+              <label className="flex items-start gap-2 rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50/50 dark:bg-orange-950/25 px-3 py-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={copyQuestions}
+                  onChange={(e) => setCopyQuestions(e.target.checked)}
+                  className="accent-orange-600 h-4 w-4 mt-0.5 shrink-0"
+                />
+                <span>
+                  Salin juga <strong>{sourceCount} butir soal</strong> dari{' '}
+                  <strong>&ldquo;{duplicateSourceGroup.name}&rdquo;</strong> ke kelompok baru ini.
+                </span>
+              </label>
+            );
+          })()}
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"

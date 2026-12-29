@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SearchableSelect } from '../components/SearchableSelect';
+import { FollowUpConfigSection } from '../components/FollowUpConfigSection';
 import {
   formatPositionLabel,
   formatStoreLabel,
@@ -548,6 +549,14 @@ export const AssessmentsPage: React.FC = () => {
       track_month_sequence: false,
       max_tracking_months: 3,
       require_mass_confirmation: true,
+      follow_up_assessment_id: undefined,
+      follow_up_label: '',
+      follow_up_due_days: 7,
+      follow_up_assessor_position_ids: [],
+      follow_up_assessor_scope: 'same_store',
+      follow_up_assessor_quota: 1,
+      follow_up_selection_strategy: 'priority',
+      follow_up_show_parent_answers: true,
     });
     setStageDraft('');
     setActiveAltSlot(null);
@@ -587,6 +596,27 @@ export const AssessmentsPage: React.FC = () => {
         ? cloned.max_tracking_months
         : 3;
     cloned.require_mass_confirmation = cloned.require_mass_confirmation !== false;
+    cloned.follow_up_due_days =
+      typeof cloned.follow_up_due_days === 'number' &&
+      cloned.follow_up_due_days >= 1
+        ? cloned.follow_up_due_days
+        : 7;
+    cloned.follow_up_assessor_position_ids = Array.isArray(
+      cloned.follow_up_assessor_position_ids
+    )
+      ? [...cloned.follow_up_assessor_position_ids]
+      : [];
+    cloned.follow_up_assessor_scope =
+      cloned.follow_up_assessor_scope || 'same_store';
+    cloned.follow_up_assessor_quota =
+      typeof cloned.follow_up_assessor_quota === 'number' &&
+      cloned.follow_up_assessor_quota >= 1
+        ? cloned.follow_up_assessor_quota
+        : 1;
+    cloned.follow_up_selection_strategy =
+      cloned.follow_up_selection_strategy || 'priority';
+    cloned.follow_up_show_parent_answers =
+      cloned.follow_up_show_parent_answers !== false;
     cloned.question_blocks = cloned.question_blocks.map((b) => {
       const posIds =
         b.position_ids && b.position_ids.length > 0
@@ -1101,6 +1131,17 @@ export const AssessmentsPage: React.FC = () => {
                 ? formState.require_mass_confirmation !== false
                 : undefined,
           };
+
+    // Sanitize follow-up sentinel value if user enabled switch without picking target
+    const cleanFollowUpId =
+      normalizedFormState.follow_up_assessment_id &&
+      normalizedFormState.follow_up_assessment_id !== '__SELECT__'
+        ? normalizedFormState.follow_up_assessment_id
+        : undefined;
+    normalizedFormState.follow_up_assessment_id = cleanFollowUpId;
+    if (!cleanFollowUpId) {
+      normalizedFormState.follow_up_label = undefined;
+    }
 
     mutateDb((prev) => {
       if (editingId) {
@@ -2380,6 +2421,14 @@ export const AssessmentsPage: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <FollowUpConfigSection
+                formState={formState}
+                editingId={editingId}
+                allAssessments={db.assessments}
+                positions={db.positions}
+                onChange={setFormState}
+              />
             </div>
 
             {/* Card 2: Kelompok Pertanyaan Penilaian (Multi-blok) */}

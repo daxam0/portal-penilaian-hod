@@ -1040,6 +1040,41 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         r.require_mass_confirmation === null
           ? true
           : Boolean(r.require_mass_confirmation),
+      follow_up_assessment_id:
+        r.follow_up_assessment_id && String(r.follow_up_assessment_id).trim()
+          ? String(r.follow_up_assessment_id)
+          : undefined,
+      follow_up_label:
+        r.follow_up_label && String(r.follow_up_label).trim()
+          ? String(r.follow_up_label).trim()
+          : undefined,
+      follow_up_due_days:
+        r.follow_up_due_days != null && Number.isFinite(Number(r.follow_up_due_days))
+          ? Math.max(1, Number(r.follow_up_due_days))
+          : 7,
+      follow_up_assessor_position_ids: Array.isArray(r.follow_up_assessor_position_ids)
+        ? (r.follow_up_assessor_position_ids as string[]).filter(Boolean)
+        : [],
+      follow_up_assessor_scope:
+        r.follow_up_assessor_scope === 'handling_area' ||
+        r.follow_up_assessor_scope === 'all_locations'
+          ? r.follow_up_assessor_scope
+          : 'same_store',
+      follow_up_assessor_quota:
+        r.follow_up_assessor_quota != null &&
+        Number.isFinite(Number(r.follow_up_assessor_quota))
+          ? Math.max(1, Number(r.follow_up_assessor_quota))
+          : 1,
+      follow_up_selection_strategy:
+        r.follow_up_selection_strategy === 'random' ||
+        r.follow_up_selection_strategy === 'manual'
+          ? r.follow_up_selection_strategy
+          : 'priority',
+      follow_up_show_parent_answers:
+        r.follow_up_show_parent_answers === undefined ||
+        r.follow_up_show_parent_answers === null
+          ? true
+          : Boolean(r.follow_up_show_parent_answers),
     };
   });
 
@@ -1343,6 +1378,54 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
       track_record_year:
         s.track_record_year != null && Number.isFinite(Number(s.track_record_year))
           ? Number(s.track_record_year)
+          : undefined,
+      parent_scheduled_assessment_id:
+        s.parent_scheduled_assessment_id &&
+        String(s.parent_scheduled_assessment_id).trim()
+          ? String(s.parent_scheduled_assessment_id)
+          : undefined,
+      root_scheduled_assessment_id:
+        s.root_scheduled_assessment_id &&
+        String(s.root_scheduled_assessment_id).trim()
+          ? String(s.root_scheduled_assessment_id)
+          : undefined,
+      parent_assignment_id:
+        s.parent_assignment_id && String(s.parent_assignment_id).trim()
+          ? String(s.parent_assignment_id)
+          : undefined,
+      follow_up_step:
+        s.follow_up_step != null && Number.isFinite(Number(s.follow_up_step))
+          ? Math.max(1, Number(s.follow_up_step))
+          : 1,
+      follow_up_label:
+        s.follow_up_label && String(s.follow_up_label).trim()
+          ? String(s.follow_up_label).trim()
+          : undefined,
+      follow_up_assignment_note:
+        s.follow_up_assignment_note && String(s.follow_up_assignment_note).trim()
+          ? String(s.follow_up_assignment_note).trim()
+          : undefined,
+      follow_up_assessment_id_override:
+        s.follow_up_assessment_id_override &&
+        String(s.follow_up_assessment_id_override).trim()
+          ? String(s.follow_up_assessment_id_override)
+          : undefined,
+      follow_up_stage_label_override:
+        s.follow_up_stage_label_override &&
+        String(s.follow_up_stage_label_override).trim()
+          ? String(s.follow_up_stage_label_override).trim()
+          : undefined,
+      follow_up_assessor_scope_override:
+        s.follow_up_assessor_scope_override === 'same_store' ||
+        s.follow_up_assessor_scope_override === 'handling_area' ||
+        s.follow_up_assessor_scope_override === 'all_locations'
+          ? s.follow_up_assessor_scope_override
+          : undefined,
+      follow_up_assessor_overrides:
+        s.follow_up_assessor_overrides &&
+        typeof s.follow_up_assessor_overrides === 'object' &&
+        !Array.isArray(s.follow_up_assessor_overrides)
+          ? (s.follow_up_assessor_overrides as Record<string, string[]>)
           : undefined,
       created_by_nip: String(s.created_by_nip ?? 'MASTER'),
       created_at: String(s.created_at ?? new Date().toISOString()),
@@ -2234,6 +2317,27 @@ export async function syncDatabaseDiffToSupabase(
             ? (a.max_tracking_months ?? 3)
             : null,
           require_mass_confirmation: a.require_mass_confirmation !== false,
+          follow_up_assessment_id: asUuidOrNull(a.follow_up_assessment_id),
+          follow_up_label: a.follow_up_label?.trim() || null,
+          follow_up_due_days:
+            a.follow_up_due_days != null && Number(a.follow_up_due_days) >= 1
+              ? Number(a.follow_up_due_days)
+              : 7,
+          follow_up_assessor_position_ids: Array.isArray(
+            a.follow_up_assessor_position_ids
+          )
+            ? a.follow_up_assessor_position_ids.filter(Boolean)
+            : [],
+          follow_up_assessor_scope: a.follow_up_assessor_scope || 'same_store',
+          follow_up_assessor_quota:
+            a.follow_up_assessor_quota != null &&
+            Number(a.follow_up_assessor_quota) >= 1
+              ? Number(a.follow_up_assessor_quota)
+              : 1,
+          follow_up_selection_strategy:
+            a.follow_up_selection_strategy || 'priority',
+          follow_up_show_parent_answers:
+            a.follow_up_show_parent_answers !== false,
           deleted_at: null,
         })),
         'id',
@@ -2246,6 +2350,14 @@ export async function syncDatabaseDiffToSupabase(
           'track_month_sequence',
           'max_tracking_months',
           'require_mass_confirmation',
+          'follow_up_assessment_id',
+          'follow_up_label',
+          'follow_up_due_days',
+          'follow_up_assessor_position_ids',
+          'follow_up_assessor_scope',
+          'follow_up_assessor_quota',
+          'follow_up_selection_strategy',
+          'follow_up_show_parent_answers',
           'deleted_at',
         ]
       );
@@ -2532,6 +2644,29 @@ export async function syncDatabaseDiffToSupabase(
           ? (s.track_record_year ?? s.year ?? null)
           : null,
         created_by_nip: s.created_by_nip === 'MASTER' ? null : s.created_by_nip,
+        parent_scheduled_assessment_id: asUuidOrNull(
+          s.parent_scheduled_assessment_id
+        ),
+        root_scheduled_assessment_id: asUuidOrNull(s.root_scheduled_assessment_id),
+        parent_assignment_id: asUuidOrNull(s.parent_assignment_id),
+        follow_up_step:
+          s.follow_up_step != null && Number(s.follow_up_step) >= 1
+            ? Number(s.follow_up_step)
+            : 1,
+        follow_up_label: s.follow_up_label?.trim() || null,
+        follow_up_assignment_note: s.follow_up_assignment_note?.trim() || null,
+        follow_up_assessment_id_override: asUuidOrNull(
+          s.follow_up_assessment_id_override
+        ),
+        follow_up_stage_label_override:
+          s.follow_up_stage_label_override?.trim() || null,
+        follow_up_assessor_scope_override:
+          s.follow_up_assessor_scope_override || null,
+        follow_up_assessor_overrides:
+          s.follow_up_assessor_overrides &&
+          Object.keys(s.follow_up_assessor_overrides).length > 0
+            ? s.follow_up_assessor_overrides
+            : {},
         deleted_at: null,
       })),
       'id',
@@ -2546,6 +2681,16 @@ export async function syncDatabaseDiffToSupabase(
         'use_quarterly_role_resolution',
         'track_record_quarter',
         'track_record_year',
+        'parent_scheduled_assessment_id',
+        'root_scheduled_assessment_id',
+        'parent_assignment_id',
+        'follow_up_step',
+        'follow_up_label',
+        'follow_up_assignment_note',
+        'follow_up_assessment_id_override',
+        'follow_up_stage_label_override',
+        'follow_up_assessor_scope_override',
+        'follow_up_assessor_overrides',
         'deleted_at',
       ]
     );
