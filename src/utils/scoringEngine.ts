@@ -7,6 +7,7 @@ import type {
   GroupAssessment,
   PresenceRubric,
   PresenceScoreScale,
+  PresenceScoringMode,
   PsychometricDimensionSummary,
   PsychometricDominanceMatchType,
   PsychometricProfileResult,
@@ -270,12 +271,30 @@ export function normalizePresenceScore(
  * Compute normalized 0-100 score for a single completed assignment.
  * Ungraded Essay questions are excluded from the numeric average denominator.
  */
+export function computeScoreWithPresence(
+  questionnaireScore: number,
+  presenceScore: number | null,
+  scoredQuestionCount: number,
+  mode: PresenceScoringMode = 'weighted_80_20'
+): number {
+  if (presenceScore === null) return questionnaireScore;
+  if (mode === 'equal_question' && scoredQuestionCount > 0) {
+    return Number(
+      (
+        (questionnaireScore * scoredQuestionCount + presenceScore) /
+        (scoredQuestionCount + 1)
+      ).toFixed(2)
+    );
+  }
+  return Number((questionnaireScore * 0.8 + presenceScore * 0.2).toFixed(2));
+}
+
 export function scoreAssignment(
   assignment: AssessmentAssignment,
   db: AppDatabaseState
-): { score: number | null; pendingEssayCount: number } {
+): { score: number | null; pendingEssayCount: number; scoredQuestionCount: number } {
   if (assignment.status !== 'completed' || assignment.answers.length === 0) {
-    return { score: null, pendingEssayCount: 0 };
+    return { score: null, pendingEssayCount: 0, scoredQuestionCount: 0 };
   }
 
   let total = 0;
@@ -302,6 +321,7 @@ export function scoreAssignment(
   return {
     score: count > 0 ? Number((total / count).toFixed(2)) : null,
     pendingEssayCount,
+    scoredQuestionCount: count,
   };
 }
 
@@ -393,7 +413,8 @@ export function evaluatePsychometricProfile(
   completedAssignments: AssessmentAssignment[],
   db: AppDatabaseState,
   standard: AssessmentStandard,
-  presenceScore: number | null
+  presenceScore: number | null,
+  presenceScoringMode: PresenceScoringMode = 'weighted_80_20'
 ): PsychometricProfileResult | null {
   const cfg = standard.psychometric_config;
   if (!cfg) return null;
@@ -466,9 +487,17 @@ export function evaluatePsychometricProfile(
         )
       : 0;
 
+  const normSum = perQuestion.reduce((sum, q) => sum + q.normScore, 0);
   const effectiveNormalizedTotal =
     presenceScore !== null && cfg.total_score_mode === 'normalized_100'
-      ? Number((objectiveNormAvg * 0.8 + presenceScore * 0.2).toFixed(2))
+      ? presenceScoringMode === 'equal_question'
+        ? Number(((normSum + presenceScore) / (perQuestion.length + 1)).toFixed(2))
+        : computeScoreWithPresence(
+            objectiveNormAvg,
+            presenceScore,
+            perQuestion.length,
+            presenceScoringMode
+          )
       : objectiveNormAvg;
 
   const scoreForOverallEval =
@@ -952,6 +981,7 @@ export function computeStandaloneRecap(
     const assessorEntries: { nip: string; name: string; score: number | null }[] = [];
     let scoreSum = 0;
     let scoreCount = 0;
+    let scoredQuestionCountSum = 0;
     let pendingEssayCount = 0;
     let completedCount = 0;
 
@@ -963,6 +993,7 @@ export function computeStandaloneRecap(
       if (res.score !== null) {
         scoreSum += res.score;
         scoreCount += 1;
+        scoredQuestionCountSum += res.scoredQuestionCount;
       }
       assessorEntries.push({
         nip: asg.assessor_nip,
@@ -974,6 +1005,7 @@ export function computeStandaloneRecap(
     if (scoreCount === 0) continue;
 
     const questionnaireScore = Number((scoreSum / scoreCount).toFixed(2));
+    const avgScoredQuestionCount = scoredQuestionCountSum / scoreCount;
     const presenceEntry = schedule.include_presence
       ? db.store_presence_entries.find(
           (p) =>
@@ -993,10 +1025,16 @@ export function computeStandaloneRecap(
         ? normalizePresenceScore(presenceEntry.presence_score, '1-4')
         : presenceEntry.presence_score
       : null;
-    const finalScore =
-      presenceScore !== null
-        ? Number((questionnaireScore * 0.8 + presenceScore * 0.2).toFixed(2))
-        : questionnaireScore;
+    const presenceScoringMode: PresenceScoringMode =
+      schedule.presence_scoring_mode === 'equal_question'
+        ? 'equal_question'
+        : 'weighted_80_20';
+    const finalScore = computeScoreWithPresence(
+      questionnaireScore,
+      presenceScore,
+      avgScoredQuestionCount,
+      presenceScoringMode
+    );
 
     const frozenPositionId =
       assignments.find((a) => a.target_position_id_snapshot)?.target_position_id_snapshot ||
@@ -1020,7 +1058,13 @@ export function computeStandaloneRecap(
     const completedAssignments = assignments.filter((a) => a.status === 'completed');
     const psychometricProfile =
       standard?.mode === 'Psikotest / Profiling Dimensi' && standard.psychometric_config
-        ? evaluatePsychometricProfile(completedAssignments, db, standard, presenceScore)
+        ? evaluatePsychometricProfile(
+            completedAssignments,
+            db,
+            standard,
+            presenceScore,
+            presenceScoringMode
+          )
         : null;
 
     const effectiveQuestionnaireScore = psychometricProfile

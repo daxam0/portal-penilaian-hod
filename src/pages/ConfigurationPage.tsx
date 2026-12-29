@@ -2542,7 +2542,7 @@ export const ConfigurationPage: React.FC = () => {
                     <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
                       {normalizePresenceScore(rubricState.score, '1-4')}/100
                     </span>{' '}
-                    pada kalkulasi nilai akhir (80% kuesioner + 20% presensi).
+                    pada kalkulasi nilai akhir (80/20% atau setara 1 soal n+1 sesuai mode jadwal).
                   </p>
                 )}
               </div>

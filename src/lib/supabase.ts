@@ -1016,6 +1016,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         ? (r.stage_options as string[]).filter(Boolean)
         : [],
       randomize_question_order: Boolean(r.randomize_question_order),
+      randomize_answer_order: Boolean(r.randomize_answer_order),
       use_quarterly_role_resolution: Boolean(r.use_quarterly_role_resolution),
       quarterly_resolution_quarter:
         r.quarterly_resolution_quarter != null &&
@@ -1426,6 +1427,16 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         typeof s.follow_up_assessor_overrides === 'object' &&
         !Array.isArray(s.follow_up_assessor_overrides)
           ? (s.follow_up_assessor_overrides as Record<string, string[]>)
+          : undefined,
+      presence_scoring_mode:
+        s.presence_scoring_mode === 'equal_question'
+          ? 'equal_question'
+          : 'weighted_80_20',
+      presence_assessor_by_store:
+        s.presence_assessor_by_store &&
+        typeof s.presence_assessor_by_store === 'object' &&
+        !Array.isArray(s.presence_assessor_by_store)
+          ? (s.presence_assessor_by_store as Record<string, string>)
           : undefined,
       created_by_nip: String(s.created_by_nip ?? 'MASTER'),
       created_at: String(s.created_at ?? new Date().toISOString()),
@@ -2305,6 +2316,7 @@ export async function syncDatabaseDiffToSupabase(
           allow_cross_placement: a.allow_cross_placement_assessor,
           stage_options: a.stage_options || [],
           randomize_question_order: Boolean(a.randomize_question_order),
+          randomize_answer_order: Boolean(a.randomize_answer_order),
           use_quarterly_role_resolution: Boolean(a.use_quarterly_role_resolution),
           quarterly_resolution_quarter: a.use_quarterly_role_resolution
             ? (a.quarterly_resolution_quarter ?? null)
@@ -2344,6 +2356,7 @@ export async function syncDatabaseDiffToSupabase(
         [
           'stage_options',
           'randomize_question_order',
+          'randomize_answer_order',
           'use_quarterly_role_resolution',
           'quarterly_resolution_quarter',
           'quarterly_resolution_year',
@@ -2667,6 +2680,15 @@ export async function syncDatabaseDiffToSupabase(
           Object.keys(s.follow_up_assessor_overrides).length > 0
             ? s.follow_up_assessor_overrides
             : {},
+        presence_scoring_mode:
+          s.presence_scoring_mode === 'equal_question'
+            ? 'equal_question'
+            : 'weighted_80_20',
+        presence_assessor_by_store:
+          s.presence_assessor_by_store &&
+          Object.keys(s.presence_assessor_by_store).length > 0
+            ? s.presence_assessor_by_store
+            : {},
         deleted_at: null,
       })),
       'id',
@@ -2691,6 +2713,8 @@ export async function syncDatabaseDiffToSupabase(
         'follow_up_stage_label_override',
         'follow_up_assessor_scope_override',
         'follow_up_assessor_overrides',
+        'presence_scoring_mode',
+        'presence_assessor_by_store',
         'deleted_at',
       ]
     );

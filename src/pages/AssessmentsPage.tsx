@@ -543,6 +543,7 @@ export const AssessmentsPage: React.FC = () => {
       assessor_rules: [],
       stage_options: [],
       randomize_question_order: false,
+      randomize_answer_order: false,
       use_quarterly_role_resolution: false,
       quarterly_resolution_quarter: getCurrentCalendarQuarter(),
       quarterly_resolution_year: new Date().getFullYear(),
@@ -573,6 +574,7 @@ export const AssessmentsPage: React.FC = () => {
     const cloned = structuredClone(asm);
     cloned.stage_options = cloned.stage_options ? [...cloned.stage_options] : [];
     cloned.randomize_question_order = Boolean(cloned.randomize_question_order);
+    cloned.randomize_answer_order = Boolean(cloned.randomize_answer_order);
     cloned.use_quarterly_role_resolution = Boolean(
       cloned.use_quarterly_role_resolution
     );
@@ -1331,6 +1333,7 @@ export const AssessmentsPage: React.FC = () => {
                 ? 'Lintas Toko Ya'
                 : 'Satu Toko'}
             {asm.randomize_question_order ? ' · Acak Nomor' : ''}
+            {asm.randomize_answer_order ? ' · Acak Jawaban' : ''}
           </p>
         </td>
         <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -2181,6 +2184,25 @@ export const AssessmentsPage: React.FC = () => {
                   />
                   Acak Nomor / Urutan Soal (Berbeda tiap penilai/peserta)
                 </label>
+                <div className="space-y-1">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(formState.randomize_answer_order)}
+                      onChange={(e) =>
+                        setFormState({
+                          ...formState,
+                          randomize_answer_order: e.target.checked,
+                        })
+                      }
+                      className="accent-orange-600 h-4 w-4"
+                    />
+                    Acak Urutan Jawaban (Khusus Pilihan Ganda · Konsisten per penugasan)
+                  </label>
+                  <p className="pl-6 text-[11px] text-slate-500 dark:text-slate-400">
+                    Hanya mengacak opsi Pilihan Ganda (kunci jawaban &amp; skor tetap akurat). Kuesioner skala 1–4/1–5 dan Essay tetap berurutan. Hindari teks seperti &quot;Semua jawaban benar&quot; atau awalan &quot;A.&quot; di dalam opsi.
+                  </p>
+                </div>
               </div>
 
               {formState.scheduling_mode === 'Penilai Massal per Penempatan' && (

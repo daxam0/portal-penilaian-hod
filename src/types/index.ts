@@ -156,6 +156,7 @@ export interface EmployeeHandlingStore {
 }
 
 export type PresenceScoreScale = '0-100' | '1-4';
+export type PresenceScoringMode = 'weighted_80_20' | 'equal_question';
 
 export interface PresenceRubric {
   id: string;
@@ -410,6 +411,7 @@ export interface Assessment {
   assessor_rules: AssessorCompositionRule[];
   stage_options?: string[];
   randomize_question_order?: boolean;
+  randomize_answer_order?: boolean;
   use_quarterly_role_resolution?: boolean;
   quarterly_resolution_quarter?: 1 | 2 | 3 | 4;
   quarterly_resolution_year?: number;
@@ -521,6 +523,8 @@ export interface ScheduledAssessment {
   target_store_id?: string;
   target_position_id?: string;
   include_presence: boolean;
+  presence_scoring_mode?: PresenceScoringMode; // default 'weighted_80_20'
+  presence_assessor_by_store?: Record<string, string>; // store_id -> assigned PIC assessor_nip
   mass_assessor_store_id?: string;
   mass_assessor_location_type_ids?: string[];
   mass_assessor_store_ids?: string[];

@@ -180,6 +180,24 @@ export function exportSchedulesToExcel(
       Toko: store ? formatStoreLabel(store) : '-',
       'Lokasi Penilai Massal': massStoreLabel || '-',
       'Sertakan Presensi': s.include_presence ? 'Ya' : 'Tidak',
+      'Mode Hitung Presensi': !s.include_presence
+        ? '-'
+        : s.presence_scoring_mode === 'equal_question'
+          ? 'Setara 1 Soal (n+1)'
+          : '80% / 20%',
+      'Pengisi Presensi': (() => {
+        if (!s.include_presence) return '-';
+        const map = s.presence_assessor_by_store;
+        if (!map || Object.keys(map).length === 0) return 'SuperUser (Default)';
+        const labels = Object.entries(map)
+          .filter(([, nip]) => Boolean(nip))
+          .map(([storeId, nip]) => {
+            const st = db.stores.find((x) => x.id === storeId);
+            const em = db.employees.find((x) => x.nip === nip);
+            return `${em?.name || nip}${st ? ` (${st.name})` : ''}`;
+          });
+        return labels.length > 0 ? labels.join('; ') : '-';
+      })(),
       'Mulai': s.start_date,
       'Berakhir': s.end_date,
       Progres: `${completedCount}/${taskCount} Selesai`,

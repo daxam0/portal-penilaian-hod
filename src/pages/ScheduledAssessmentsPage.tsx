@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarPlus,
   CheckCircle2,
@@ -32,6 +32,15 @@ import {
   isCaseStudyEssay,
 } from '../utils/essayHelpers';
 import {
+  clearAssignmentDraft,
+  deterministicShuffle,
+  formatDraftTimeLabel,
+  listActiveDraftIds,
+  readAssignmentDraft,
+  writeAssignmentDraft,
+  type AssignmentAnswersMap,
+} from '../utils/answerShuffleAndDraft';
+import {
   MONTH_OPTIONS_ID,
   QUARTER_OPTIONS_ID,
   SCHEDULE_PERIOD_TYPE_OPTIONS,
@@ -47,6 +56,7 @@ import type {
   EssaySubAnswer,
   FollowUpAssessorScope,
   MonthlyMonitoringResult,
+  PresenceScoringMode,
   SchedulePeriodType,
   ScheduledAssessment,
 } from '../types';
@@ -95,6 +105,21 @@ import {
   ScheduleFollowUpOverridePanel,
   type FollowUpTargetPreview,
 } from '../components/ScheduleFollowUpOverridePanel';
+import {
+  PresenceAssessorConfigPanel,
+  PresenceScoringModeSelector,
+  PresenceTasksSection,
+} from '../components/PresenceAssessorConfigPanel';
+import {
+  canUserFillPresenceForStore,
+  getPresenceStoreIdsForSchedule,
+  getPresenceTargetEntriesForSchedule,
+  getPresenceTasksForUser,
+  isPresencePeriodActive,
+  previewPresenceRubricAndScore,
+  resolveStorePresenceCandidates,
+  type PresenceTaskCardData,
+} from '../utils/presenceAssessorEngine';
 import { exportSchedulesToExcel } from '../utils/excelExport';
 import { softDeleteMainEntity } from '../utils/trashVault';
 import { stripHtmlToPlainText } from '../utils/richText';
@@ -247,31 +272,35 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
   const [assignFollowUpSearch, setAssignFollowUpSearch] = useState('');
 
   // Presence Fill Modal
+  // Presence Entry Modal
   const [presenceModalSchedule, setPresenceModalSchedule] =
     useState<ScheduledAssessment | null>(null);
   const [presenceTargetNip, setPresenceTargetNip] = useState('');
   const [lateCount, setLateCount] = useState(0);
   const [unexcusedAbsence, setUnexcusedAbsence] = useState(0);
+  const [presenceAssessorByStore, setPresenceAssessorByStore] = useState<
+    Record<string, string>
+  >({});
+  const [presenceScoringMode, setPresenceScoringMode] =
+    useState<PresenceScoringMode>('weighted_80_20');
+  const [editPresencePicSchedule, setEditPresencePicSchedule] =
+    useState<ScheduledAssessment | null>(null);
+  const [editPresencePicMap, setEditPresencePicMap] = useState<
+    Record<string, string>
+  >({});
+  const [editPresenceScoringMode, setEditPresenceScoringMode] =
+    useState<PresenceScoringMode>('weighted_80_20');
 
   // Questionnaire Execution Modal
   const [activeAssignment, setActiveAssignment] =
     useState<AssessmentAssignment | null>(null);
-  const [answersMap, setAnswersMap] = useState<
-    Record<
-      string,
-      {
-        optionId?: string;
-        customOptionId?: string;
-        selectedOptionLabel?: string;
-        essayText?: string;
-        manualScore?: number;
-        essaySubAnswers?: Record<
-          string,
-          { text: string; manualScore?: number; graderNote?: string }
-        >;
-      }
-    >
-  >({});
+  const [answersMap, setAnswersMap] = useState<AssignmentAnswersMap>({});
+  const [baseAnswersMap, setBaseAnswersMap] = useState<AssignmentAnswersMap>({});
+  const [draftRestoredAt, setDraftRestoredAt] = useState<string | null>(null);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [confirmResetDraft, setConfirmResetDraft] = useState(false);
+  const [draftVersion, setDraftVersion] = useState(0);
+  const skipNextAutoSaveRef = useRef(false);
 
   // Refresh Monthly Monitoring Modal
   const [refreshProgramId, setRefreshProgramId] = useState<string | null>(null);
@@ -802,6 +831,8 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     setFollowUpStageLabelOverride('');
     setFollowUpScopeOverride('');
     setFollowUpAssessorOverrides({});
+    setPresenceAssessorByStore({});
+    setPresenceScoringMode('weighted_80_20');
     setCreateOpen(true);
   };
 
@@ -1432,6 +1463,36 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         mode === 'Penilai Random sesuai Komposisi' || mode === 'Self Asesment'
           ? includePresence
           : false,
+      presence_scoring_mode:
+        (mode === 'Penilai Random sesuai Komposisi' || mode === 'Self Asesment') &&
+        includePresence
+          ? presenceScoringMode
+          : 'weighted_80_20',
+      presence_assessor_by_store: (() => {
+        const shouldInclude =
+          (mode === 'Penilai Random sesuai Komposisi' ||
+            mode === 'Self Asesment') &&
+          includePresence;
+        if (!shouldInclude) return undefined;
+        const storeIds = new Set<string>();
+        for (const a of generatedAssignments) {
+          const emp = db.employees.find((em) => em.nip === a.target_employee_nip);
+          const stId =
+            a.target_store_id_snapshot ||
+            (emp ? getEmployeeEffectiveAssessmentStoreId(emp) : '') ||
+            '';
+          if (stId) storeIds.add(stId);
+        }
+        const resolvedMap: Record<string, string> = {};
+        for (const stId of storeIds) {
+          const chosen =
+            presenceAssessorByStore[stId] ||
+            resolveStorePresenceCandidates(db, stId).recommendedNip ||
+            '';
+          if (chosen) resolvedMap[stId] = chosen;
+        }
+        return Object.keys(resolvedMap).length > 0 ? resolvedMap : undefined;
+      })(),
       use_quarterly_role_resolution:
         mode === 'Penilai Random sesuai Komposisi' ? useQuarterlyResolution : undefined,
       track_record_quarter: isQuarterlyMode ? trackRecordQuarter : undefined,
@@ -1500,68 +1561,155 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     );
   };
 
-  // Presence Fill Logic with First-Fill Lock
+  // Presence Fill & Update Logic (editable while schedule period is active, locked after end_date)
+  const handleSelectPresenceTarget = (
+    sch: ScheduledAssessment,
+    targetNip: string
+  ) => {
+    setPresenceTargetNip(targetNip);
+    const existing = db.store_presence_entries.find(
+      (p) =>
+        p.scheduled_assessment_id === sch.id &&
+        p.target_employee_nip === targetNip
+    );
+    if (existing) {
+      setLateCount(existing.late_count ?? 0);
+      setUnexcusedAbsence(existing.unexcused_absence ?? 0);
+    } else {
+      setLateCount(0);
+      setUnexcusedAbsence(0);
+    }
+  };
+
   const handleSavePresence = (e: React.FormEvent) => {
     e.preventDefault();
     if (!presenceModalSchedule || !presenceTargetNip) return;
 
-    const alreadyFilled = db.store_presence_entries.find(
-      (p) =>
-        p.scheduled_assessment_id === presenceModalSchedule.id &&
-        p.target_employee_nip === presenceTargetNip
-    );
-    if (alreadyFilled) {
+    if (!isPresencePeriodActive(presenceModalSchedule)) {
       showToast(
-        'Terkunci (First-Fill Lock)',
-        `Nilai presensi sudah diisi oleh NIP ${alreadyFilled.filled_by_nip}.`,
+        'Periode Berakhir',
+        `Periode jadwal berakhir pada ${presenceModalSchedule.end_date}. Nilai presensi sudah terkunci.`,
         'warning'
       );
       return;
     }
 
-    // Match rubric
-    const sortedRubrics = [...db.presence_rubrics].sort(
-      (a, b) => a.max_late_count - b.max_late_count
-    );
-    const matchedRubric =
-      sortedRubrics.find(
-        (r) =>
-          lateCount <= r.max_late_count &&
-          unexcusedAbsence <= r.max_unexcused_absence
-      ) || sortedRubrics[sortedRubrics.length - 1];
-
-    const matchedScale = matchedRubric ? getRubricScale(matchedRubric) : '0-100';
-    const score = matchedRubric
-      ? normalizePresenceScore(matchedRubric.score, matchedScale)
-      : 75;
     const emp = db.employees.find((em) => em.nip === presenceTargetNip);
+    const targetStoreId =
+      (emp ? getEmployeeEffectiveAssessmentStoreId(emp) : '') ||
+      presenceModalSchedule.target_store_id ||
+      '';
+    if (
+      !canUserFillPresenceForStore(
+        currentUser,
+        presenceModalSchedule,
+        targetStoreId
+      )
+    ) {
+      showToast(
+        'Akses Dibatasi',
+        'Hanya pengisi presensi yang ditunjuk untuk lokasi ini yang berhak mengisi atau mengubah nilai.',
+        'warning'
+      );
+      return;
+    }
 
-    mutateDb((prev) => ({
-      ...prev,
-      store_presence_entries: [
-        ...prev.store_presence_entries,
-        {
-          id: newUuid(),
-          scheduled_assessment_id: presenceModalSchedule.id,
-          store_id: emp?.store_id || currentUser.store_id,
-          target_employee_nip: presenceTargetNip,
-          late_count: lateCount,
-          unexcused_absence: unexcusedAbsence,
-          rubric_id: matchedRubric?.id,
-          presence_score: score,
-          filled_by_nip: currentUser.nip,
-          filled_at: new Date().toISOString(),
-        },
-      ],
-    }));
+    const existingEntry = db.store_presence_entries.find(
+      (p) =>
+        p.scheduled_assessment_id === presenceModalSchedule.id &&
+        p.target_employee_nip === presenceTargetNip
+    );
+
+    const { matchedRubric, scale: matchedScale, normalizedScore: score } =
+      previewPresenceRubricAndScore(
+        db.presence_rubrics,
+        lateCount,
+        unexcusedAbsence
+      );
+
+    mutateDb((prev) => {
+      if (existingEntry) {
+        return {
+          ...prev,
+          store_presence_entries: prev.store_presence_entries.map((p) =>
+            p.id === existingEntry.id
+              ? {
+                  ...p,
+                  store_id: targetStoreId || p.store_id,
+                  late_count: lateCount,
+                  unexcused_absence: unexcusedAbsence,
+                  rubric_id: matchedRubric?.id,
+                  presence_score: score,
+                  filled_by_nip: currentUser.nip,
+                  filled_at: new Date().toISOString(),
+                }
+              : p
+          ),
+        };
+      }
+      return {
+        ...prev,
+        store_presence_entries: [
+          ...prev.store_presence_entries,
+          {
+            id: newUuid(),
+            scheduled_assessment_id: presenceModalSchedule.id,
+            store_id: targetStoreId || currentUser.store_id,
+            target_employee_nip: presenceTargetNip,
+            late_count: lateCount,
+            unexcused_absence: unexcusedAbsence,
+            rubric_id: matchedRubric?.id,
+            presence_score: score,
+            filled_by_nip: currentUser.nip,
+            filled_at: new Date().toISOString(),
+          },
+        ],
+      };
+    });
 
     showToast(
-      'Nilai Presensi Disimpan',
+      existingEntry ? 'Nilai Presensi Diperbarui' : 'Nilai Presensi Disimpan',
       matchedRubric && matchedScale === '1-4'
-        ? `Skor rubrik ${matchedRubric.score} (Skala 1–4 → ${score}/100) terkunci untuk menghindari pengisian ganda.`
-        : `Skor presensi (${score}) terkunci untuk menghindari pengisian ganda.`
+        ? `Skor rubrik ${matchedRubric.score} (Skala 1–4 → ${score}/100) tersimpan. Dapat diubah hingga ${presenceModalSchedule.end_date}.`
+        : `Skor presensi (${score}/100) tersimpan. Dapat diubah hingga ${presenceModalSchedule.end_date}.`
     );
   };
+
+  const handleSavePresencePicReassign = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editPresencePicSchedule) return;
+    const storeIds = getPresenceStoreIdsForSchedule(db, editPresencePicSchedule);
+    const nextMap: Record<string, string> = {};
+    for (const stId of storeIds) {
+      const chosen =
+        editPresencePicMap[stId] ||
+        resolveStorePresenceCandidates(db, stId).recommendedNip ||
+        '';
+      if (chosen) nextMap[stId] = chosen;
+    }
+    mutateDb((prev) => ({
+      ...prev,
+      scheduled_assessments: prev.scheduled_assessments.map((s) =>
+        s.id === editPresencePicSchedule.id
+          ? {
+              ...s,
+              presence_assessor_by_store: nextMap,
+              presence_scoring_mode: editPresenceScoringMode,
+            }
+          : s
+      ),
+    }));
+    setEditPresencePicSchedule(null);
+    showToast(
+      'Pengaturan Presensi Diperbarui',
+      'Pengisi nilai presensi dan cara hitung nilai presensi berhasil disimpan.'
+    );
+  };
+
+  const myPresenceTasks = useMemo<PresenceTaskCardData[]>(() => {
+    if (!currentUser) return [];
+    return getPresenceTasksForUser(db, currentUser.nip);
+  }, [db, currentUser]);
 
   // Submit Questionnaire Answers
   const handleOpenAssignment = (asg: AssessmentAssignment) => {
@@ -1605,8 +1753,73 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         essaySubAnswers: subMap,
       };
     }
-    setAnswersMap(initialMap);
+    setBaseAnswersMap(initialMap);
+    setConfirmResetDraft(false);
+    skipNextAutoSaveRef.current = true;
+    if (asg.status === 'completed') {
+      clearAssignmentDraft(asg.id);
+      setDraftRestoredAt(null);
+      setDraftSavedAt(null);
+      setAnswersMap(initialMap);
+      setDraftVersion((v) => v + 1);
+    } else {
+      const savedDraft = readAssignmentDraft(asg.id, currentUser?.nip);
+      if (savedDraft) {
+        setAnswersMap({ ...initialMap, ...savedDraft.answers });
+        setDraftRestoredAt(savedDraft.savedAt);
+        setDraftSavedAt(savedDraft.savedAt);
+      } else {
+        setAnswersMap(initialMap);
+        setDraftRestoredAt(null);
+        setDraftSavedAt(null);
+      }
+    }
     setActiveAssignment(asg);
+  };
+
+  // Auto-save draft answers to device cache (localStorage) when filling an incomplete assignment
+  useEffect(() => {
+    if (!activeAssignment || activeAssignment.status === 'completed') return;
+    if (!currentUser?.nip) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const saved = writeAssignmentDraft(
+        activeAssignment.id,
+        currentUser.nip,
+        answersMap
+      );
+      setDraftSavedAt(saved ? saved.savedAt : null);
+      setDraftVersion((v) => v + 1);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [answersMap, activeAssignment, currentUser?.nip]);
+
+  const activeDraftIds = useMemo(() => {
+    return listActiveDraftIds(db.assessment_assignments, currentUser?.nip);
+  }, [db.assessment_assignments, currentUser?.nip, draftVersion]);
+
+  const handleCloseFillModal = () => {
+    if (activeAssignment && activeAssignment.status !== 'completed' && currentUser?.nip) {
+      writeAssignmentDraft(activeAssignment.id, currentUser.nip, answersMap);
+      setDraftVersion((v) => v + 1);
+    }
+    setConfirmResetDraft(false);
+    setActiveAssignment(null);
+  };
+
+  const handleResetLocalDraft = () => {
+    if (!activeAssignment) return;
+    clearAssignmentDraft(activeAssignment.id);
+    skipNextAutoSaveRef.current = true;
+    setAnswersMap(baseAnswersMap);
+    setDraftRestoredAt(null);
+    setDraftSavedAt(null);
+    setConfirmResetDraft(false);
+    setDraftVersion((v) => v + 1);
+    showToast('Draf Dihapus', 'Form dikembalikan ke kondisi awal.', 'info');
   };
 
   useEffect(() => {
@@ -1828,6 +2041,11 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
       return stateAfterSubmit;
     });
 
+    clearAssignmentDraft(activeAssignment.id);
+    setDraftRestoredAt(null);
+    setDraftSavedAt(null);
+    setConfirmResetDraft(false);
+    setDraftVersion((v) => v + 1);
     setActiveAssignment(null);
     if (followUpNotice) {
       showToast('Penilaian Dikirim', followUpNotice, followUpTone);
@@ -2424,14 +2642,39 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                               {done}/{tasks.length}
                             </td>
                             <td className="px-4 py-3 text-right whitespace-nowrap">
-                              {sch.include_presence ? (
-                                <span className="text-[11px] font-medium text-orange-700 dark:text-orange-400">
-                                  {currentUser.role === 'SuperUser' ||
-                                  currentUser.role === 'SuperAdmin'
-                                    ? 'Aktif'
-                                    : 'Wajib SuperUser'}
-                                </span>
-                              ) : (
+                              {sch.include_presence ? (() => {
+                                const targetEntries = getPresenceTargetEntriesForSchedule(db, sch);
+                                const targetSet = new Set(targetEntries.map((t) => t.nip));
+                                const filledCount = db.store_presence_entries.filter(
+                                  (p) =>
+                                    p.scheduled_assessment_id === sch.id &&
+                                    targetSet.has(p.target_employee_nip)
+                                ).length;
+                                const picEntries = Object.entries(
+                                  sch.presence_assessor_by_store || {}
+                                ).filter(([, nip]) => Boolean(nip));
+                                const picLabel =
+                                  picEntries.length === 1
+                                    ? db.employees.find((e) => e.nip === picEntries[0][1])?.name ||
+                                      picEntries[0][1]
+                                    : picEntries.length > 1
+                                      ? `${picEntries.length} PIC Lokasi`
+                                      : 'SuperUser (Default)';
+                                const modeLabel =
+                                  sch.presence_scoring_mode === 'equal_question'
+                                    ? 'Setara 1 soal'
+                                    : '80/20%';
+                                return (
+                                  <div className="space-y-0.5">
+                                    <span className="block text-[11px] font-semibold text-orange-700 dark:text-orange-400 tabular-nums">
+                                      {filledCount}/{targetEntries.length} terisi · {modeLabel}
+                                    </span>
+                                    <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[160px] ml-auto">
+                                      {picLabel}
+                                    </span>
+                                  </div>
+                                );
+                              })() : (
                                 <span className="text-[11px] text-slate-400 dark:text-slate-500">Tidak aktif</span>
                               )}
                             </td>
@@ -2451,18 +2694,53 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                                     },
                                     {
                                       key: 'presence',
-                                      label: 'Input Presensi',
+                                      label: 'Input / Ubah Presensi',
                                       icon: <ClipboardCheck className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
                                       hidden:
                                         !sch.include_presence ||
-                                        (currentUser.role !== 'SuperUser' &&
-                                          currentUser.role !== 'SuperAdmin'),
+                                        !(
+                                          currentUser.role === 'SuperAdmin' ||
+                                          currentUser.role === 'Admin' ||
+                                          getPresenceStoreIdsForSchedule(db, sch).some((stId) =>
+                                            canUserFillPresenceForStore(currentUser, sch, stId)
+                                          )
+                                        ),
                                       onClick: () => {
-                                        const firstTarget = tasks[0]?.target_employee_nip || '';
-                                        setPresenceTargetNip(firstTarget);
-                                        setLateCount(0);
-                                        setUnexcusedAbsence(0);
+                                        const targets = getPresenceTargetEntriesForSchedule(db, sch);
+                                        const hasPicMap = Boolean(
+                                          sch.presence_assessor_by_store &&
+                                            Object.keys(sch.presence_assessor_by_store).length > 0
+                                        );
+                                        const allowedTargets = hasPicMap &&
+                                          currentUser.role !== 'SuperAdmin' &&
+                                          currentUser.role !== 'Admin'
+                                          ? targets.filter((t) =>
+                                              canUserFillPresenceForStore(currentUser, sch, t.storeId)
+                                            )
+                                          : targets;
+                                        const firstTarget = allowedTargets[0]?.nip || '';
                                         setPresenceModalSchedule(sch);
+                                        handleSelectPresenceTarget(sch, firstTarget);
+                                      },
+                                    },
+                                    {
+                                      key: 'presence-pic',
+                                      label: 'Pengaturan Presensi & PIC',
+                                      icon: <RefreshCw className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                      hidden:
+                                        !sch.include_presence ||
+                                        (currentUser.role !== 'SuperAdmin' &&
+                                          currentUser.role !== 'Admin'),
+                                      onClick: () => {
+                                        setEditPresencePicMap({
+                                          ...(sch.presence_assessor_by_store || {}),
+                                        });
+                                        setEditPresenceScoringMode(
+                                          sch.presence_scoring_mode === 'equal_question'
+                                            ? 'equal_question'
+                                            : 'weighted_80_20'
+                                        );
+                                        setEditPresencePicSchedule(sch);
                                       },
                                     },
                                     {
@@ -2499,13 +2777,25 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
 
       {/* TUGAS PENILAIAN SAYA (Menu Penilaian) */}
       {isTasksMode && (
-        <div className="space-y-4">
+        <div className="space-y-6">
+          <PresenceTasksSection
+            db={db}
+            tasks={myPresenceTasks}
+            onOpenPresence={(task) => {
+              const firstTarget = task.targetEntries[0]?.nip || '';
+              setPresenceModalSchedule(task.schedule);
+              handleSelectPresenceTarget(task.schedule, firstTarget);
+            }}
+          />
+
           {myAssignments.length === 0 ? (
-            <EmptyState
-              icon={<CheckCircle2 className="h-6 w-6" />}
-              title="Belum Ada Tugas Penilaian"
-              description="Anda belum memiliki formulir kuesioner yang harus diisi saat ini."
-            />
+            myPresenceTasks.length === 0 ? (
+              <EmptyState
+                icon={<CheckCircle2 className="h-6 w-6" />}
+                title="Belum Ada Tugas Penilaian"
+                description="Anda belum memiliki formulir kuesioner atau tugas presensi yang harus diisi saat ini."
+              />
+            ) : null
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {myAssignments.map((asg) => {
@@ -2541,10 +2831,17 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                             NIP {target?.nip} · {formatPositionLabel(targetPos)} · Batas {sch?.end_date}
                           </p>
                         </div>
-                        <SemanticStatusText
-                          tone={asg.status === 'completed' ? 'success' : 'warning'}
-                          label={asg.status === 'completed' ? 'Selesai' : 'Menunggu'}
-                        />
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <SemanticStatusText
+                            tone={asg.status === 'completed' ? 'success' : 'warning'}
+                            label={asg.status === 'completed' ? 'Selesai' : 'Menunggu'}
+                          />
+                          {asg.status !== 'completed' && activeDraftIds.has(asg.id) && (
+                            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                              Draf tersimpan
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <p className="mt-3 text-xs text-slate-600 dark:text-slate-400">
                         Total butir pertanyaan: {asg.assigned_question_ids.length} soal
@@ -2561,7 +2858,11 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                       }`}
                     >
                       <Play className="h-3.5 w-3.5" />
-                      {asg.status === 'completed' ? 'Tinjau / Ubah Jawaban' : 'Kerjakan Penilaian'}
+                      {asg.status === 'completed'
+                        ? 'Tinjau / Ubah Jawaban'
+                        : activeDraftIds.has(asg.id)
+                          ? 'Lanjutkan Penilaian'
+                          : 'Kerjakan Penilaian'}
                     </button>
                   </Card>
                 );
@@ -3437,8 +3738,24 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                   onChange={(e) => setIncludePresence(e.target.checked)}
                   className="accent-orange-600 h-4 w-4"
                 />
-                Sertakan Nilai Presensi (Wajib diisi 1x oleh SuperUser toko target)
+                Sertakan Nilai Presensi (diisi 1 PIC resmi per lokasi)
               </label>
+              {includePresence && (
+                <div className="space-y-2.5">
+                  <PresenceScoringModeSelector
+                    value={presenceScoringMode}
+                    onChange={setPresenceScoringMode}
+                    compact
+                  />
+                  <PresenceAssessorConfigPanel
+                    db={db}
+                    storeIds={targetStoreId ? [targetStoreId] : []}
+                    valueByStore={presenceAssessorByStore}
+                    onChange={setPresenceAssessorByStore}
+                    compact
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -3740,8 +4057,52 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                   onChange={(e) => setIncludePresence(e.target.checked)}
                   className="accent-orange-600 h-4 w-4"
                 />
-                Sertakan Nilai Presensi (20% — wajib diisi 1x oleh SuperUser toko target)
+                Sertakan Nilai Presensi (diisi 1 PIC resmi per lokasi)
               </label>
+              {includePresence && (() => {
+                const selfStoreIds: string[] = [];
+                const seenSt = new Set<string>();
+                if (selfTargetMode === 'individual') {
+                  const em = db.employees.find((x) => x.nip === targetEmployeeNip);
+                  const st = em ? getEmployeeEffectiveAssessmentStoreId(em) : '';
+                  if (st) selfStoreIds.push(st);
+                } else {
+                  for (const em of db.employees) {
+                    if (!isEmployeeSelfAssessable(em)) continue;
+                    const effStoreId = getEmployeeEffectiveAssessmentStoreId(em);
+                    if (visibleStoreIds && !visibleStoreIds.includes(effStoreId)) continue;
+                    if (selfStoreFilter !== 'ALL' && effStoreId !== selfStoreFilter) continue;
+                    if (
+                      matchEmployeeRolePair(
+                        em,
+                        selfStatusFilter === 'ALL' ? undefined : selfStatusFilter,
+                        selfPositionFilter === 'ALL' ? undefined : selfPositionFilter
+                      )
+                    ) {
+                      if (effStoreId && !seenSt.has(effStoreId)) {
+                        seenSt.add(effStoreId);
+                        selfStoreIds.push(effStoreId);
+                      }
+                    }
+                  }
+                }
+                return (
+                  <div className="space-y-2.5">
+                    <PresenceScoringModeSelector
+                      value={presenceScoringMode}
+                      onChange={setPresenceScoringMode}
+                      compact
+                    />
+                    <PresenceAssessorConfigPanel
+                      db={db}
+                      storeIds={selfStoreIds}
+                      valueByStore={presenceAssessorByStore}
+                      onChange={setPresenceAssessorByStore}
+                      compact
+                    />
+                  </div>
+                );
+              })()}
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Sistem otomatis menetapkan peserta sebagai penilai bagi dirinya sendiri (hasil tetap menunggu Bagikan Hasil sebelum tampil di Dashboard peserta).
               </p>
@@ -3924,27 +4285,46 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         </form>
       </Modal>
 
-      {/* Modal: Input Nilai Presensi (First-Fill Lock) */}
+      {/* Modal: Input / Ubah Nilai Presensi (Editable during active period) */}
       <Modal
         open={Boolean(presenceModalSchedule)}
         onClose={() => setPresenceModalSchedule(null)}
-        title="Pengisian Nilai Presensi Toko"
-        subtitle={`Periode ${presenceModalSchedule?.period_label || ''} · Dilindungi First-Fill Lock`}
+        title="Pengisian Nilai Presensi Lokasi"
+        subtitle={
+          presenceModalSchedule
+            ? `Periode ${presenceModalSchedule.period_label} · Batas ${presenceModalSchedule.end_date}`
+            : ''
+        }
         maxWidthClass="max-w-lg"
       >
         {presenceModalSchedule && (
           <form onSubmit={handleSavePresence} className="space-y-4">
             {(() => {
-              const targetNips = Array.from(
-                new Set(
-                  db.assessment_assignments
-                    .filter(
-                      (a) =>
-                        a.scheduled_assessment_id === presenceModalSchedule.id
-                    )
-                    .map((a) => a.target_employee_nip)
-                )
+              const allTargetEntries = getPresenceTargetEntriesForSchedule(
+                db,
+                presenceModalSchedule
               );
+              const hasPicMap = Boolean(
+                presenceModalSchedule.presence_assessor_by_store &&
+                  Object.keys(presenceModalSchedule.presence_assessor_by_store)
+                    .length > 0
+              );
+              const scopedTargetEntries =
+                hasPicMap &&
+                currentUser.role !== 'SuperAdmin' &&
+                currentUser.role !== 'Admin'
+                  ? allTargetEntries.filter((t) =>
+                      canUserFillPresenceForStore(
+                        currentUser,
+                        presenceModalSchedule,
+                        t.storeId
+                      )
+                    )
+                  : allTargetEntries;
+              const selectedEntry = scopedTargetEntries.find(
+                (t) => t.nip === presenceTargetNip
+              );
+              const selectedStoreId = selectedEntry?.storeId || '';
               const existingEntry = db.store_presence_entries.find(
                 (p) =>
                   p.scheduled_assessment_id === presenceModalSchedule.id &&
@@ -3953,108 +4333,179 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
               const filledBy = existingEntry
                 ? db.employees.find((e) => e.nip === existingEntry.filled_by_nip)
                 : null;
+              const assignedPicNip = selectedStoreId
+                ? presenceModalSchedule.presence_assessor_by_store?.[selectedStoreId]
+                : undefined;
+              const assignedPic = assignedPicNip
+                ? db.employees.find((e) => e.nip === assignedPicNip)
+                : null;
+              const periodActive = isPresencePeriodActive(presenceModalSchedule);
+              const canEditSelected =
+                periodActive &&
+                Boolean(selectedEntry) &&
+                canUserFillPresenceForStore(
+                  currentUser,
+                  presenceModalSchedule,
+                  selectedStoreId
+                );
+              const preview = previewPresenceRubricAndScore(
+                db.presence_rubrics,
+                lateCount,
+                unexcusedAbsence
+              );
 
               return (
                 <>
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-[11px] flex items-center gap-2 ${
+                      periodActive
+                        ? 'border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/30 text-orange-800 dark:text-orange-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {periodActive ? (
+                      <>
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Periode aktif s.d. <strong>{presenceModalSchedule.end_date}</strong> — nilai dapat diubah oleh PIC lokasi yang ditunjuk.
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Periode berakhir ({presenceModalSchedule.end_date}) — nilai presensi terkunci (hanya baca).
+                        </span>
+                      </>
+                    )}
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Karyawan Target
+                      Karyawan Target ({scopedTargetEntries.length} orang)
                     </label>
                     <SearchableSelect
                       value={presenceTargetNip}
-                      onChange={(val) => setPresenceTargetNip(val)}
+                      onChange={(val) =>
+                        handleSelectPresenceTarget(presenceModalSchedule, val)
+                      }
                       searchable
                       placeholder="-- Pilih Karyawan Target --"
                       searchPlaceholder="Cari nama atau NIP..."
                       ariaLabel="Karyawan Target"
-                      options={targetNips.map((nip) => {
-                        const emp = db.employees.find((e) => e.nip === nip);
+                      options={scopedTargetEntries.map((t) => {
+                        const emp = db.employees.find((e) => e.nip === t.nip);
+                        const saved = db.store_presence_entries.find(
+                          (p) =>
+                            p.scheduled_assessment_id === presenceModalSchedule.id &&
+                            p.target_employee_nip === t.nip
+                        );
                         return {
-                          value: nip,
-                          label: emp?.name || nip,
-                          secondaryLabel: emp?.nickname?.trim()
-                            ? `(${emp.nickname.trim()})`
-                            : undefined,
-                          sublabel: nip,
+                          value: t.nip,
+                          label: emp?.name || t.nip,
+                          secondaryLabel: saved ? `(Skor ${saved.presence_score})` : '(Belum)',
+                          sublabel: `${t.nip}${saved ? ' · Sudah diisi' : ' · Belum diisi'}`,
                         };
                       })}
                     />
+                    {assignedPic && (
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        PIC Presensi Lokasi: <strong className="text-slate-700 dark:text-slate-200">{assignedPic.name}</strong> ({assignedPic.nip})
+                      </p>
+                    )}
                   </div>
 
-                  {existingEntry ? (
-                    <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1">
-                      <p className="font-bold flex items-center gap-1.5">
-                        <Lock className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-                        Terkunci (Sudah Diisi SuperUser Pertama)
-                      </p>
+                  {existingEntry && (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
                       <p>
-                        Diisi oleh: <strong>{filledBy?.name || existingEntry.filled_by_nip}</strong>
-                      </p>
-                      <p>
-                        Terlambat: {existingEntry.late_count}x · Tanpa Kabar:{' '}
-                        {existingEntry.unexcused_absence}x · Skor Presensi:{' '}
-                        <strong className="font-mono">
+                        Terakhir disimpan oleh <strong>{filledBy?.name || existingEntry.filled_by_nip}</strong> · Skor tersimpan:{' '}
+                        <strong className="font-mono text-slate-900 dark:text-slate-100">
                           {(() => {
                             const r = existingEntry.rubric_id
                               ? db.presence_rubrics.find((x) => x.id === existingEntry.rubric_id)
                               : undefined;
                             if (r && getRubricScale(r) === '1-4') {
-                              return `${normalizePresenceScore(existingEntry.presence_score <= 4 && existingEntry.presence_score > 0 ? existingEntry.presence_score : r.score, '1-4')}/100 (Rubrik ${r.name}: ${r.score} Skala 1–4)`;
+                              return `${normalizePresenceScore(existingEntry.presence_score <= 4 && existingEntry.presence_score > 0 ? existingEntry.presence_score : r.score, '1-4')}/100 (Skala 1–4)`;
                             }
-                            return existingEntry.presence_score;
+                            return `${existingEntry.presence_score}/100`;
                           })()}
                         </strong>
                       </p>
+                      <p>
+                        Terlambat {existingEntry.late_count}x · Tanpa Kabar {existingEntry.unexcused_absence}x
+                      </p>
                     </div>
-                  ) : (
-                    <>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            Jumlah Terlambat
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={lateCount}
-                            onChange={(e) => setLateCount(Number(e.target.value))}
-                            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            Tanpa Kabar (Alpa)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={unexcusedAbsence}
-                            onChange={(e) =>
-                              setUnexcusedAbsence(Number(e.target.value))
-                            }
-                            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm font-mono"
-                            required
-                          />
-                        </div>
-                      </div>
-                      <div className="flex justify-end gap-2 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => setPresenceModalSchedule(null)}
-                          className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                        >
-                          Tutup
-                        </button>
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
-                        >
-                          Simpan & Kunci Presensi
-                        </button>
-                      </div>
-                    </>
                   )}
+
+                  {!canEditSelected && periodActive && assignedPic && assignedPic.nip !== currentUser.nip && (
+                    <p className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                      Mode tinjau saja. Untuk mencegah bentrok, hanya <strong>{assignedPic.name}</strong> yang berhak mengisi/mengubah presensi lokasi ini.
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Jumlah Terlambat
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={lateCount}
+                        disabled={!canEditSelected}
+                        onChange={(e) => setLateCount(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:bg-slate-100 dark:disabled:bg-slate-800 px-3 py-2 text-sm font-mono"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Tanpa Kabar (Alpa)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={unexcusedAbsence}
+                        disabled={!canEditSelected}
+                        onChange={(e) =>
+                          setUnexcusedAbsence(Math.max(0, Number(e.target.value) || 0))
+                        }
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:bg-slate-100 dark:disabled:bg-slate-800 px-3 py-2 text-sm font-mono"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  {canEditSelected && (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 flex items-center justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">
+                        Pratinjau skor rubrik{preview.matchedRubric ? ` (${preview.matchedRubric.name})` : ''}:
+                      </span>
+                      <span className="font-mono font-bold text-orange-600 dark:text-orange-400 tabular-nums">
+                        {preview.scale === '1-4' && preview.matchedRubric
+                          ? `${preview.matchedRubric.score}/4 → ${preview.normalizedScore}/100`
+                          : `${preview.normalizedScore}/100`}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setPresenceModalSchedule(null)}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Tutup
+                    </button>
+                    {canEditSelected && (
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                      >
+                        {existingEntry ? 'Perbarui Nilai Presensi' : 'Simpan Nilai Presensi'}
+                      </button>
+                    )}
+                  </div>
                 </>
               );
             })()}
@@ -4062,10 +4513,53 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         )}
       </Modal>
 
+      {/* Modal: Ganti Pengisi Presensi per Lokasi (Admin/SuperAdmin) */}
+      <Modal
+        open={Boolean(editPresencePicSchedule)}
+        onClose={() => setEditPresencePicSchedule(null)}
+        title="Pengaturan Presensi & PIC Lokasi"
+        subtitle={
+          editPresencePicSchedule
+            ? `Periode ${editPresencePicSchedule.period_label} · Atur cara hitung & 1 PIC resmi per lokasi`
+            : ''
+        }
+        maxWidthClass="max-w-lg"
+      >
+        {editPresencePicSchedule && (
+          <form onSubmit={handleSavePresencePicReassign} className="space-y-4">
+            <PresenceScoringModeSelector
+              value={editPresenceScoringMode}
+              onChange={setEditPresenceScoringMode}
+            />
+            <PresenceAssessorConfigPanel
+              db={db}
+              storeIds={getPresenceStoreIdsForSchedule(db, editPresencePicSchedule)}
+              valueByStore={editPresencePicMap}
+              onChange={setEditPresencePicMap}
+            />
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditPresencePicSchedule(null)}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+              >
+                Simpan Pengaturan Presensi
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
       {/* Modal: Kerjakan Formulir Penilaian */}
       <Modal
         open={Boolean(activeAssignment)}
-        onClose={() => setActiveAssignment(null)}
+        onClose={handleCloseFillModal}
         title="Formulir Kuesioner Penilaian"
         subtitle={`Menilai: ${
           db.employees.find((e) => e.nip === activeAssignment?.target_employee_nip)
@@ -4073,8 +4567,56 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
         }`}
         maxWidthClass="max-w-2xl"
       >
-        {activeAssignment && (
+        {activeAssignment && (() => {
+          const activeAsm = db.assessments.find(
+            (a) => a.id === activeAssignment.assessment_id
+          );
+          const shouldShuffleAnswers = Boolean(activeAsm?.randomize_answer_order);
+          const savedTimeLabel = draftSavedAt ? formatDraftTimeLabel(draftSavedAt) : '';
+
+          return (
           <form onSubmit={handleSubmitAssignment} className="space-y-5">
+            {activeAssignment.status !== 'completed' && (draftRestoredAt || draftSavedAt) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Clock className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {draftRestoredAt && draftSavedAt === draftRestoredAt
+                      ? `Progres pengisian sebelumnya dipulihkan dari perangkat ini${savedTimeLabel ? ` (${savedTimeLabel})` : ''}.`
+                      : `Draf tersimpan otomatis di perangkat${savedTimeLabel ? ` · ${savedTimeLabel}` : ''}.`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {confirmResetDraft ? (
+                    <>
+                      <span className="font-medium">Kosongkan draf?</span>
+                      <button
+                        type="button"
+                        onClick={handleResetLocalDraft}
+                        className="rounded border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 px-2 py-0.5 font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        Ya
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetDraft(false)}
+                        className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetDraft(true)}
+                      className="font-semibold underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-200 cursor-pointer"
+                    >
+                      Mulai Ulang
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <ParentReferencePanel
               db={db}
               schedule={db.scheduled_assessments.find(
@@ -4084,9 +4626,13 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             {activeAssignment.assigned_question_ids.map((qId, idx) => {
               const q = db.questions.find((item) => item.id === qId);
               if (!q) return null;
-              const options = db.answer_options.filter((o) =>
+              const rawOptions = db.answer_options.filter((o) =>
                 q.answer_option_ids.includes(o.id)
               );
+              const options =
+                shouldShuffleAnswers && q.type === 'Pilihan Ganda'
+                  ? deterministicShuffle(rawOptions, `${activeAssignment.id}:${q.id}`)
+                  : rawOptions;
               const val = answersMap[q.id] || {};
 
               return (
@@ -4243,7 +4789,13 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                     )
                   ) : q.answer_source === 'custom' ? (
                     <div className="space-y-2">
-                      {(q.custom_options || []).map((customOpt) => (
+                      {(shouldShuffleAnswers && q.type === 'Pilihan Ganda'
+                        ? deterministicShuffle(
+                            q.custom_options || [],
+                            `${activeAssignment.id}:${q.id}`
+                          )
+                        : q.custom_options || []
+                      ).map((customOpt) => (
                         <label
                           key={customOpt.id}
                           className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-xs cursor-pointer transition-colors ${
@@ -4313,7 +4865,7 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setActiveAssignment(null)}
+                onClick={handleCloseFillModal}
                 className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
                 Batal
@@ -4326,7 +4878,8 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
               </button>
             </div>
           </form>
-        )}
+          );
+        })()}
       </Modal>
 
       {/* Modal: Isi Monitoring Refresh Bulanan */}

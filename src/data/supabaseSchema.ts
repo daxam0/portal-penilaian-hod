@@ -454,6 +454,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'assessments') THEN
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS stage_options JSONB DEFAULT '[]'::jsonb;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS randomize_question_order BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS randomize_answer_order BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS use_quarterly_role_resolution BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS quarterly_resolution_quarter SMALLINT DEFAULT NULL;
     ALTER TABLE public.assessments ADD COLUMN IF NOT EXISTS quarterly_resolution_year INTEGER DEFAULT NULL;
@@ -660,6 +661,12 @@ BEGIN
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_stage_label_override TEXT DEFAULT NULL;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_scope_override TEXT DEFAULT NULL;
     ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS follow_up_assessor_overrides JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS presence_assessor_by_store JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE public.scheduled_assessments ADD COLUMN IF NOT EXISTS presence_scoring_mode TEXT NOT NULL DEFAULT 'weighted_80_20';
+    ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_presence_scoring_mode_check;
+    ALTER TABLE public.scheduled_assessments
+      ADD CONSTRAINT scheduled_assessments_presence_scoring_mode_check
+      CHECK (presence_scoring_mode IN ('weighted_80_20', 'equal_question'));
     ALTER TABLE public.scheduled_assessments DROP CONSTRAINT IF EXISTS scheduled_assessments_follow_up_scope_override_check;
     ALTER TABLE public.scheduled_assessments
       ADD CONSTRAINT scheduled_assessments_follow_up_scope_override_check

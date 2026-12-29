@@ -1108,7 +1108,35 @@ export function buildAutoAuditLogs(
           area_id: emp?.area_id,
         });
       },
-      () => null,
+      (oldP, newP) => {
+        if (
+          oldP.late_count === newP.late_count &&
+          oldP.unexcused_absence === newP.unexcused_absence &&
+          oldP.presence_score === newP.presence_score &&
+          oldP.rubric_id === newP.rubric_id
+        ) {
+          return null;
+        }
+        const emp = next.employees.find((e) => e.nip === newP.target_employee_nip);
+        return makeBaseEntry(actor, next, {
+          module_name: 'Penilaian Terjadwal · Presensi',
+          action_type: 'PRESENSI',
+          summary: `Memperbarui nilai presensi ${emp?.name || newP.target_employee_nip} (NIP ${newP.target_employee_nip}) dari skor ${oldP.presence_score} menjadi ${newP.presence_score}`,
+          before_data: {
+            late_count: oldP.late_count,
+            unexcused_absence: oldP.unexcused_absence,
+            presence_score: oldP.presence_score,
+          },
+          after_data: {
+            late_count: newP.late_count,
+            unexcused_absence: newP.unexcused_absence,
+            presence_score: newP.presence_score,
+          },
+          target_ref: newP.id,
+          store_id: newP.store_id || emp?.store_id,
+          area_id: emp?.area_id,
+        });
+      },
       () => null
     )
   );
