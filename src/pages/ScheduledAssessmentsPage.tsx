@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarClock,
   CalendarPlus,
   CheckCircle2,
   ClipboardCheck,
@@ -290,6 +291,10 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
   >({});
   const [editPresenceScoringMode, setEditPresenceScoringMode] =
     useState<PresenceScoringMode>('weighted_80_20');
+  const [editDateSchedule, setEditDateSchedule] =
+    useState<ScheduledAssessment | null>(null);
+  const [editStartDate, setEditStartDate] = useState('');
+  const [editEndDate, setEditEndDate] = useState('');
 
   // Questionnaire Execution Modal
   const [activeAssignment, setActiveAssignment] =
@@ -1706,6 +1711,56 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
     );
   };
 
+  const addDaysToIsoDate = (isoDate: string, days: number): string => {
+    const parts = isoDate.split('-').map(Number);
+    const dt =
+      parts.length === 3 && parts.every((n) => !Number.isNaN(n))
+        ? new Date(parts[0], parts[1] - 1, parts[2])
+        : new Date();
+    dt.setDate(dt.getDate() + days);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  const handleSaveScheduleDates = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editDateSchedule) return;
+    if (!editStartDate || !editEndDate) {
+      showToast(
+        'Tanggal Belum Lengkap',
+        'Tanggal mulai dan tanggal berakhir wajib diisi.',
+        'error'
+      );
+      return;
+    }
+    if (editEndDate < editStartDate) {
+      showToast(
+        'Rentang Tanggal Tidak Valid',
+        'Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.',
+        'error'
+      );
+      return;
+    }
+    const target = editDateSchedule;
+    mutateDb((prev) => ({
+      ...prev,
+      scheduled_assessments: prev.scheduled_assessments.map((s) =>
+        s.id === target.id
+          ? { ...s, start_date: editStartDate, end_date: editEndDate }
+          : s
+      ),
+    }));
+    setEditDateSchedule(null);
+    showToast(
+      'Tanggal Jadwal Diperbarui',
+      target.include_presence
+        ? `Periode ${target.period_label} diubah menjadi ${editStartDate} s.d. ${editEndDate}. Pengisian nilai presensi mengikuti batas terbaru ini.`
+        : `Periode ${target.period_label} diubah menjadi ${editStartDate} s.d. ${editEndDate}.`
+    );
+  };
+
   const myPresenceTasks = useMemo<PresenceTaskCardData[]>(() => {
     if (!currentUser) return [];
     return getPresenceTasksForUser(db, currentUser.nip);
@@ -2691,6 +2746,19 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
                                       label: 'Rekap Penilai',
                                       icon: <Users className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
                                       onClick: openMatrix,
+                                    },
+                                    {
+                                      key: 'edit-dates',
+                                      label: 'Ubah / Perpanjang Tanggal',
+                                      icon: <CalendarClock className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />,
+                                      hidden:
+                                        currentUser.role !== 'SuperAdmin' &&
+                                        currentUser.role !== 'Admin',
+                                      onClick: () => {
+                                        setEditStartDate(sch.start_date || '');
+                                        setEditEndDate(sch.end_date || '');
+                                        setEditDateSchedule(sch);
+                                      },
                                     },
                                     {
                                       key: 'presence',
@@ -4554,6 +4622,126 @@ export const ScheduledAssessmentsPage: React.FC<ScheduledAssessmentsPageProps> =
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Modal: Ubah / Perpanjang Tanggal Jadwal (Admin/SuperAdmin) */}
+      <Modal
+        open={Boolean(editDateSchedule)}
+        onClose={() => setEditDateSchedule(null)}
+        title="Ubah / Perpanjang Tanggal Jadwal"
+        subtitle={
+          editDateSchedule
+            ? `${
+                db.assessments.find((a) => a.id === editDateSchedule.assessment_id)
+                  ?.name || editDateSchedule.assessment_id
+              } · Periode ${editDateSchedule.period_label}`
+            : ''
+        }
+        maxWidthClass="max-w-md"
+      >
+        {editDateSchedule && (() => {
+          const todayIso = (() => {
+            const now = new Date();
+            return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+              2,
+              '0'
+            )}-${String(now.getDate()).padStart(2, '0')}`;
+          })();
+          const baseExtendIso =
+            editEndDate && editEndDate >= todayIso ? editEndDate : todayIso;
+          const isInvalidRange = Boolean(
+            editStartDate && editEndDate && editEndDate < editStartDate
+          );
+
+          return (
+            <form onSubmit={handleSaveScheduleDates} className="space-y-4">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
+                Jadwal saat ini:{' '}
+                <strong className="font-mono text-slate-800 dark:text-slate-200">
+                  {editDateSchedule.start_date} s.d. {editDateSchedule.end_date}
+                </strong>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Tanggal Mulai
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={editStartDate}
+                    onChange={(e) => setEditStartDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Tanggal Berakhir
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    min={editStartDate || undefined}
+                    value={editEndDate}
+                    onChange={(e) => setEditEndDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                  Perpanjang cepat batas akhir (dari{' '}
+                  <span className="font-mono">{baseExtendIso}</span>)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {[3, 7, 14].map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() =>
+                        setEditEndDate(addDaysToIsoDate(baseExtendIso, days))
+                      }
+                      className="rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50/70 dark:bg-orange-950/30 px-3 py-1.5 text-[11px] font-semibold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-950/60 cursor-pointer"
+                    >
+                      +{days} Hari
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {isInvalidRange && (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                  Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.
+                </p>
+              )}
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                {editDateSchedule.include_presence
+                  ? 'Perubahan tanggal langsung memperbarui batas waktu di daftar penilai, otomatis membuka kembali pengisian/perubahan Nilai Presensi selama tanggal masih aktif, dan tercatat di Riwayat Perubahan.'
+                  : 'Perubahan tanggal langsung memperbarui batas waktu di daftar penilai serta tercatat di Riwayat Perubahan.'}
+              </p>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditDateSchedule(null)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isInvalidRange || !editStartDate || !editEndDate}
+                  className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  Simpan Tanggal
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Modal: Kerjakan Formulir Penilaian */}

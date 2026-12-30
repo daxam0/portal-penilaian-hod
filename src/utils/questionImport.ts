@@ -36,6 +36,7 @@ export interface RawImportRow {
 export interface ParsedWorkbookResult {
   sheetName: string;
   hasLevelColumn: boolean;
+  isBulkReplaceFormat?: boolean;
   rawRows: RawImportRow[];
   error?: string;
 }
@@ -70,10 +71,32 @@ const RICH_TEXT_HEADER_KEYS = new Set([
   'judul pertanyaan',
   'judul soal',
   'pertanyaan',
+  'judul pertanyaan sebelumnya (aktual)',
+  'judul pertanyaan sebelumnya',
+  'pertanyaan sebelumnya',
+  'pertanyaan lama',
+  'judul pertanyaan pengganti (baru)',
+  'judul pertanyaan pengganti',
+  'pertanyaan pengganti',
+  'pertanyaan baru',
   'deskripsi / instruksi',
   'deskripsi',
   'instruksi',
 ]);
+
+const OLD_TITLE_ALIASES = [
+  'judul pertanyaan sebelumnya (aktual)',
+  'judul pertanyaan sebelumnya',
+  'pertanyaan sebelumnya',
+  'pertanyaan lama',
+];
+
+const NEW_TITLE_ALIASES = [
+  'judul pertanyaan pengganti (baru)',
+  'judul pertanyaan pengganti',
+  'pertanyaan pengganti',
+  'pertanyaan baru',
+];
 
 function sanitizeFilenameSegment(raw: string): string {
   const cleaned = (raw || 'Kelompok')
@@ -732,22 +755,33 @@ export function parseQuestionImportWorkbook(
 
     // Locate header row (normally row 0, but tolerate leading title rows if user shifted it)
     let headerRowIndex = -1;
+    let isBulkReplaceFormat = false;
     const maxHeaderScan = Math.min(range.e.r, range.s.r + 5);
     for (let r = range.s.r; r <= maxHeaderScan; r++) {
       let foundHeader = false;
+      let rowHasOld = false;
+      let rowHasNew = false;
       for (let c = range.s.c; c <= range.e.c; c++) {
         const h = normalizeHeaderKey(readPlainCell(r, c));
+        if (OLD_TITLE_ALIASES.includes(h)) {
+          rowHasOld = true;
+          foundHeader = true;
+        }
+        if (NEW_TITLE_ALIASES.includes(h)) {
+          rowHasNew = true;
+          foundHeader = true;
+        }
         if (
           h === 'judul pertanyaan' ||
           h === 'judul soal' ||
           h === 'pertanyaan'
         ) {
           foundHeader = true;
-          break;
         }
       }
       if (foundHeader) {
         headerRowIndex = r;
+        isBulkReplaceFormat = rowHasOld && rowHasNew;
         break;
       }
     }
@@ -756,9 +790,10 @@ export function parseQuestionImportWorkbook(
       return {
         sheetName: preferredSheet,
         hasLevelColumn: false,
+        isBulkReplaceFormat: false,
         rawRows: [],
         error:
-          'Header kolom "Judul Pertanyaan" tidak ditemukan. Pastikan menggunakan Template Excel dari tombol Unduh Template.',
+          'Header kolom "Judul Pertanyaan" (atau "Judul Pertanyaan Sebelumnya (Aktual)" & "Judul Pertanyaan Pengganti (Baru)") tidak ditemukan. Pastikan menggunakan Template Excel dari tombol Unduh Template.',
       };
     }
 
@@ -815,6 +850,7 @@ export function parseQuestionImportWorkbook(
     return {
       sheetName: preferredSheet,
       hasLevelColumn,
+      isBulkReplaceFormat,
       rawRows,
     };
   } catch {
@@ -1482,3 +1518,983 @@ export function validateImportedQuestionRows(params: {
     hasLevelingConflict,
   };
 }
+
+export type BulkReplaceRowStatus = 'update' | 'unchanged' | 'skipped' | 'error';
+
+export interface BulkReplaceQuestionRow {
+  rowNumber: number;
+  status: BulkReplaceRowStatus;
+  oldTitle: string;
+  newTitleHtml: string;
+  descriptionHtml: string;
+  existingQuestionId: string | null;
+  updatedQuestion: Question | null;
+  rawType: string;
+  subCategorySummary?: string;
+  rowIsLeveled: boolean;
+  rawLevel: string;
+  answerSummary: string;
+  positionsSummary: string;
+  changedFields: string[];
+  errors: string[];
+  warnings: string[];
+}
+
+export interface BulkReplaceValidationResult {
+  rows: BulkReplaceQuestionRow[];
+  resolvedGroupIsLeveled: boolean;
+  hasLevelingConflict: boolean;
+  updateCount: number;
+  unchangedCount: number;
+  skippedCount: number;
+  errorCount: number;
+}
+
+function normalizeMatchTitle(raw: string): string {
+  return stripHtmlToPlainText(raw).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+export function downloadQuestionBulkReplaceTemplate(params: {
+  group: Pick<
+    QuestionGroup,
+    'id' | 'name' | 'is_leveled' | 'enable_sub_categories' | 'sub_categories'
+  >;
+  positions: Position[];
+  answerOptions: AnswerOption[];
+  existingQuestions: Question[];
+}): string {
+  const { group, positions, answerOptions, existingQuestions } = params;
+  const subCategories = group.sub_categories || [];
+  const hasSubCategories =
+    Boolean(group.enable_sub_categories) && subCategories.length > 0;
+
+  const actualTableData = buildQuestionTemplateTableData({
+    group,
+    questions: existingQuestions,
+    positions,
+    answerOptions,
+  });
+
+  // Replace column 0 ("Judul Pertanyaan *") with Kolom A (Aktual) & Kolom B (Pengganti/Baru)
+  const headers: string[] = [
+    'Judul Pertanyaan Sebelumnya (Aktual)',
+    'Judul Pertanyaan Pengganti (Baru)',
+    ...actualTableData.headers.slice(1),
+  ];
+
+  const dataRows: Array<Array<string | number>> = actualTableData.rows.map((r) => [
+    r.cells[0] ?? '',
+    '',
+    ...r.cells.slice(1),
+  ]);
+
+  const templateSheetRows: Array<Array<string | number>> = [headers, ...dataRows];
+
+  const guideRows: Array<Array<string>> = [
+    ['PANDUAN GANTI / UPDATE SOAL MASSAL (EXCEL)'],
+    ['Kelompok Pertanyaan', group.name],
+    ['Jumlah Soal Saat Ini', `${existingQuestions.length} soal aktual dimuat otomatis`],
+    [],
+    ['CARA PENGGUNAAN'],
+    ['Langkah', 'Penjelasan'],
+    [
+      '1. Kolom A (Sebelumnya / Aktual)',
+      'Berisi teks pertanyaan yang saat ini tersimpan di sistem. JANGAN diubah agar sistem dapat mencocokkan soal secara tepat.',
+    ],
+    [
+      '2. Kolom B (Pengganti / Baru)',
+      'Isi judul pertanyaan baru HANYA pada baris soal yang ingin Anda ganti/perbarui. Mendukung format Rich-Text (Bold, Italic, Underline, List, Link).',
+    ],
+    [
+      '3. Baris yang tidak ingin diubah',
+      'Biarkan Kolom B kosong. Baris tersebut otomatis berstatus "Tidak Diubah" dan tidak akan disentuh.',
+    ],
+    [
+      '4. Kolom lain (Deskripsi, Tipe, Opsi, dll.)',
+      'Jika Kolom B terisi, kolom lain yang ikut diisi/diubah pada baris tersebut juga akan diperbarui. Kolom opsional yang dikosongkan akan mempertahankan data lama.',
+    ],
+    [
+      '5. Baris yang tidak cocok',
+      'Jika teks pada Kolom A tidak cocok dengan soal mana pun di kelompok ini, baris otomatis dilewati dengan peringatan pada pratinjau.',
+    ],
+  ];
+
+  const refRows: Array<Array<string | number>> = [
+    ...(hasSubCategories
+      ? [
+          ['REFERENSI SUB-KATEGORI / DIMENSI SOAL'],
+          ['Kode Dimensi', 'Nama Lengkap Dimensi / Sub-Kategori'],
+          ...subCategories.map((sc) => [sc.code, sc.name]),
+          [],
+        ]
+      : []),
+    ['REFERENSI KODE JABATAN'],
+    ['Kode Jabatan', 'Nama Lengkap Jabatan'],
+    ...(positions.length > 0
+      ? positions.map((p) => [formatPositionCode(p), formatPositionLabel(p)])
+      : [['(Belum ada data jabatan di Konfigurasi)', '']]),
+    [],
+    ['REFERENSI MASTER PILIHAN JAWABAN (pisahkan dengan ";")'],
+    ['Deskripsi Pilihan Jawaban', 'Nilai Skor'],
+    ...(answerOptions.length > 0
+      ? answerOptions.map((opt) => [opt.description, opt.score])
+      : [['(Belum ada data di Master Pilihan Jawaban)', '']]),
+  ];
+
+  const wb = XLSX.utils.book_new();
+  const wsTemplate = XLSX.utils.aoa_to_sheet(templateSheetRows);
+  wsTemplate['!cols'] = computeColWidths(templateSheetRows, 16, 48);
+  XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template Soal');
+
+  const wsGuide = XLSX.utils.aoa_to_sheet(guideRows);
+  wsGuide['!cols'] = [{ wch: 36 }, { wch: 80 }];
+  XLSX.utils.book_append_sheet(wb, wsGuide, 'Panduan Pengisian');
+
+  const wsRef = XLSX.utils.aoa_to_sheet(refRows);
+  wsRef['!cols'] = [{ wch: 46 }, { wch: 42 }];
+  XLSX.utils.book_append_sheet(wb, wsRef, 'Referensi Master');
+
+  const filename = `Template_Ganti_Massal_${sanitizeFilenameSegment(group.name)}.xlsx`;
+  XLSX.writeFile(wb, filename);
+  return filename;
+}
+
+export function validateBulkReplaceQuestionRows(params: {
+  rawRows: RawImportRow[];
+  groupId: string;
+  defaultIsLeveled: boolean;
+  enableSubCategories?: boolean;
+  subCategories?: QuestionSubCategory[];
+  positions: Position[];
+  answerOptions: AnswerOption[];
+  existingQuestionsInGroup: Question[];
+}): BulkReplaceValidationResult {
+  const {
+    rawRows,
+    groupId,
+    defaultIsLeveled,
+    enableSubCategories = false,
+    subCategories = [],
+    positions,
+    answerOptions,
+    existingQuestionsInGroup,
+  } = params;
+
+  // Build sequential FIFO queues keyed by normalized title so duplicate titles match distinct IDs one-by-one
+  const matchQueues = new Map<string, Question[]>();
+  for (const q of existingQuestionsInGroup) {
+    const key = normalizeMatchTitle(q.title);
+    if (!key) continue;
+    const list = matchQueues.get(key) || [];
+    list.push(q);
+    matchQueues.set(key, list);
+  }
+
+  // Lookup maps
+  const posByKey = new Map<string, Position>();
+  for (const pos of positions) {
+    const code = formatPositionCode(pos).trim().toLowerCase();
+    const rawCode = (pos.code || '').trim().toLowerCase();
+    const name = pos.name.trim().toLowerCase();
+    const full = formatPositionLabel(pos).trim().toLowerCase();
+    if (code) posByKey.set(code, pos);
+    if (rawCode) posByKey.set(rawCode, pos);
+    if (name) posByKey.set(name, pos);
+    if (full) posByKey.set(full, pos);
+    posByKey.set(pos.id.trim().toLowerCase(), pos);
+  }
+
+  const masterOptByKey = new Map<string, AnswerOption>();
+  for (const opt of answerOptions) {
+    const desc = opt.description.trim().toLowerCase();
+    if (desc) masterOptByKey.set(desc, opt);
+    masterOptByKey.set(`${desc} (${opt.score})`, opt);
+    masterOptByKey.set(`${desc} - ${opt.score}`, opt);
+    masterOptByKey.set(opt.id.trim().toLowerCase(), opt);
+  }
+
+  const subCatByKey = new Map<string, QuestionSubCategory>();
+  for (const sc of subCategories) {
+    const code = sc.code.trim().toLowerCase();
+    const name = sc.name.trim().toLowerCase();
+    if (code) subCatByKey.set(code, sc);
+    if (name) subCatByKey.set(name, sc);
+    if (code && name) {
+      subCatByKey.set(`${code} - ${name}`, sc);
+      subCatByKey.set(`${code} — ${name}`, sc);
+      subCatByKey.set(`${code} (${name})`, sc);
+    }
+    subCatByKey.set(sc.id.trim().toLowerCase(), sc);
+  }
+
+  const posById = new Map(positions.map((p) => [p.id, p]));
+  const subCatById = new Map(subCategories.map((s) => [s.id, s]));
+
+  // First pass: match each row against FIFO queue & determine leveling anchor among rows to update
+  const matchedEntries = rawRows.map((row) => {
+    const oldTitleRaw = getCellValue(row.cells, OLD_TITLE_ALIASES);
+    const newTitleRich =
+      getCellValue(row.richCells || row.cells, NEW_TITLE_ALIASES) ||
+      getCellValue(row.cells, NEW_TITLE_ALIASES);
+    const newTitleHtml = newTitleRich
+      ? convertExcelRichTextToSafeHtml(newTitleRich)
+      : '';
+    const newTitlePlain = stripHtmlToPlainText(newTitleHtml).trim();
+
+    if (!oldTitleRaw.trim()) {
+      return {
+        row,
+        oldTitleRaw,
+        newTitleHtml,
+        newTitlePlain,
+        matchedQuestion: null as Question | null,
+        missingOldTitle: true,
+      };
+    }
+
+    const normKey = normalizeMatchTitle(oldTitleRaw);
+    const queue = matchQueues.get(normKey);
+    const matchedQuestion = queue && queue.length > 0 ? queue.shift() || null : null;
+
+    return {
+      row,
+      oldTitleRaw,
+      newTitleHtml,
+      newTitlePlain,
+      matchedQuestion,
+      missingOldTitle: false,
+    };
+  });
+
+  // Check leveling consistency across rows that will be updated
+  let anchorIsLeveled: boolean | null = null;
+  let anchorRowNumber: number | null = null;
+  let hasLevelingConflict = false;
+
+  const updateLevelDecisions = matchedEntries.map((entry) => {
+    if (!entry.matchedQuestion || !entry.newTitlePlain) {
+      return {
+        rawLeveling: '',
+        parsedLeveling: null as boolean | null,
+        levelingParseError: null as string | null,
+      };
+    }
+
+    const rawLeveling = getCellValue(entry.row.cells, [
+      'leveling (ya / tidak)',
+      'leveling (ya/tidak)',
+      'leveling',
+      'aktifkan level pertanyaan',
+      'aktifkan level',
+      'gunakan level',
+    ]);
+    const rawLevel = getCellValue(entry.row.cells, [
+      'level soal',
+      'level pertanyaan',
+      'level',
+    ]);
+
+    let parsedLeveling: boolean | null = null;
+    let levelingParseError: string | null = null;
+
+    if (rawLeveling) {
+      parsedLeveling = parseYesNoBoolean(rawLeveling);
+      if (parsedLeveling === null) {
+        levelingParseError = `Nilai Leveling "${rawLeveling}" tidak valid (gunakan: Ya atau Tidak).`;
+      }
+    } else if (rawLevel) {
+      parsedLeveling = true;
+    } else {
+      parsedLeveling = defaultIsLeveled;
+    }
+
+    if (parsedLeveling !== null) {
+      if (anchorIsLeveled === null) {
+        anchorIsLeveled = parsedLeveling;
+        anchorRowNumber = entry.row.rowNumber;
+      } else if (parsedLeveling !== anchorIsLeveled) {
+        hasLevelingConflict = true;
+      }
+    }
+
+    return { rawLeveling, parsedLeveling, levelingParseError };
+  });
+
+  const resolvedGroupIsLeveled =
+    anchorIsLeveled !== null ? anchorIsLeveled : defaultIsLeveled;
+
+  const maxSlotsToRead = Math.max(
+    MAX_MANUAL_OPTIONS,
+    ...existingQuestionsInGroup.map((q) => (q.custom_options || []).length)
+  );
+
+  const rows: BulkReplaceQuestionRow[] = matchedEntries.map((entry, idx) => {
+    const { row, oldTitleRaw, newTitleHtml, newTitlePlain, matchedQuestion, missingOldTitle } =
+      entry;
+    const { cells, richCells, rowNumber } = row;
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    if (missingOldTitle) {
+      return {
+        rowNumber,
+        status: 'error',
+        oldTitle: '',
+        newTitleHtml,
+        descriptionHtml: '',
+        existingQuestionId: null,
+        updatedQuestion: null,
+        rawType: '-',
+        rowIsLeveled: defaultIsLeveled,
+        rawLevel: '-',
+        answerSummary: '-',
+        positionsSummary: '-',
+        changedFields: [],
+        errors: ['Kolom A "Judul Pertanyaan Sebelumnya (Aktual)" wajib diisi.'],
+        warnings: [],
+      };
+    }
+
+    if (!matchedQuestion) {
+      return {
+        rowNumber,
+        status: 'skipped',
+        oldTitle: oldTitleRaw,
+        newTitleHtml,
+        descriptionHtml: '',
+        existingQuestionId: null,
+        updatedQuestion: null,
+        rawType: '-',
+        rowIsLeveled: defaultIsLeveled,
+        rawLevel: '-',
+        answerSummary: '-',
+        positionsSummary: '-',
+        changedFields: [],
+        errors: [],
+        warnings: [
+          `Tidak ditemukan di kelompok ini (atau seluruh duplikatnya sudah dicocokkan baris sebelumnya).`,
+        ],
+      };
+    }
+
+    // Build fallback summaries from matched existing question
+    const existingSubCat = matchedQuestion.sub_category_id
+      ? subCatById.get(matchedQuestion.sub_category_id)
+      : undefined;
+    const existingPosSummary =
+      matchedQuestion.position_ids.length === 0 ||
+      (positions.length > 1 && matchedQuestion.position_ids.length === positions.length)
+        ? `Semua (${positions.length})`
+        : matchedQuestion.position_ids
+            .map((pid) => {
+              const p = posById.get(pid);
+              return p ? formatPositionCode(p, pid) : pid;
+            })
+            .join(', ') || '-';
+    const existingAnswerSummary =
+      matchedQuestion.type === 'Essay'
+        ? matchedQuestion.essay_mode === 'case_study'
+          ? `Essay Custom · ${(matchedQuestion.essay_sub_questions || []).length} Sub`
+          : 'Essay Default'
+        : matchedQuestion.answer_source === 'custom'
+          ? `Manual · ${(matchedQuestion.custom_options || []).length} opsi`
+          : `Master · ${(matchedQuestion.answer_option_ids || []).length} opsi`;
+
+    // If Kolom B empty -> Unchanged (do not touch)
+    if (!newTitlePlain) {
+      return {
+        rowNumber,
+        status: 'unchanged',
+        oldTitle: stripHtmlToPlainText(matchedQuestion.title) || oldTitleRaw,
+        newTitleHtml: '',
+        descriptionHtml: matchedQuestion.description || '',
+        existingQuestionId: matchedQuestion.id,
+        updatedQuestion: null,
+        rawType: matchedQuestion.type,
+        subCategorySummary: existingSubCat
+          ? `${existingSubCat.code} · ${existingSubCat.name}`
+          : undefined,
+        rowIsLeveled: Boolean(matchedQuestion.is_leveled),
+        rawLevel: matchedQuestion.is_leveled
+          ? matchedQuestion.level || '-'
+          : 'Tanpa Level',
+        answerSummary: existingAnswerSummary,
+        positionsSummary: existingPosSummary,
+        changedFields: [],
+        errors: [],
+        warnings: [],
+      };
+    }
+
+    // Kolom B is filled -> Update existing question preserving ID and unchanged optional blank columns
+    const changedFields: string[] = [];
+    if (normalizeMatchTitle(newTitleHtml) !== normalizeMatchTitle(matchedQuestion.title) || newTitleHtml !== matchedQuestion.title) {
+      changedFields.push('Judul');
+    }
+
+    const rawDescriptionSource =
+      getCellValue(richCells || cells, [
+        'deskripsi / instruksi',
+        'deskripsi',
+        'instruksi',
+      ]) ||
+      getCellValue(cells, ['deskripsi / instruksi', 'deskripsi', 'instruksi']);
+    const hasDescInput = Boolean(rawDescriptionSource.trim());
+    const descriptionHtml = hasDescInput
+      ? convertExcelRichTextToSafeHtml(rawDescriptionSource)
+      : matchedQuestion.description || '';
+    if (
+      hasDescInput &&
+      stripHtmlToPlainText(descriptionHtml) !==
+        stripHtmlToPlainText(matchedQuestion.description || '')
+    ) {
+      changedFields.push('Deskripsi');
+    }
+
+    const rawType = getCellValue(cells, ['tipe pertanyaan', 'tipe soal', 'tipe']);
+    let resolvedType: QuestionType = matchedQuestion.type;
+    if (rawType.trim()) {
+      const normalizedType = normalizeQuestionType(rawType);
+      if (!normalizedType) {
+        errors.push(
+          `Tipe Pertanyaan "${rawType}" tidak dikenali (gunakan: Pilihan Ganda, Essay, Kuesioner (4), atau Kuesioner (5)).`
+        );
+      } else {
+        resolvedType = normalizedType;
+        if (resolvedType !== matchedQuestion.type) {
+          changedFields.push('Tipe');
+        }
+      }
+    }
+
+    // Sub-category
+    let resolvedSubCategoryId: string | null =
+      matchedQuestion.sub_category_id ?? null;
+    let subCategorySummary: string | undefined = existingSubCat
+      ? `${existingSubCat.code} · ${existingSubCat.name}`
+      : undefined;
+    const rawSubCategory = getCellValue(cells, [
+      'sub-kategori / dimensi',
+      'sub-kategori',
+      'sub kategori',
+      'dimensi',
+      'kategori dimensi',
+    ]);
+    if (enableSubCategories && subCategories.length > 0 && rawSubCategory.trim()) {
+      const matchedSub = subCatByKey.get(rawSubCategory.trim().toLowerCase());
+      if (!matchedSub) {
+        errors.push(
+          `Sub-Kategori "${rawSubCategory}" tidak ditemukan pada kelompok ini.`
+        );
+      } else {
+        resolvedSubCategoryId = matchedSub.id;
+        subCategorySummary = `${matchedSub.code} · ${matchedSub.name}`;
+        if (matchedSub.id !== (matchedQuestion.sub_category_id ?? null)) {
+          changedFields.push('Sub-Kategori');
+        }
+      }
+    }
+
+    // Leveling
+    const levelingDecision = updateLevelDecisions[idx];
+    const rawLevel = getCellValue(cells, ['level soal', 'level pertanyaan', 'level']);
+    if (levelingDecision.levelingParseError) {
+      errors.push(levelingDecision.levelingParseError);
+    }
+    const rowIsLeveled =
+      levelingDecision.parsedLeveling !== null
+        ? levelingDecision.parsedLeveling
+        : resolvedGroupIsLeveled;
+
+    if (
+      levelingDecision.parsedLeveling !== null &&
+      anchorIsLeveled !== null &&
+      levelingDecision.parsedLeveling !== anchorIsLeveled
+    ) {
+      errors.push(
+        `Kolom Leveling harus konsisten pada baris yang diperbarui (baris ${anchorRowNumber} menggunakan "${anchorIsLeveled ? 'Ya' : 'Tidak'}").`
+      );
+    }
+
+    let resolvedLevel: QuestionLevel | undefined = matchedQuestion.level;
+    if (rowIsLeveled) {
+      if (rawLevel.trim()) {
+        const normLvl = normalizeQuestionLevel(rawLevel);
+        if (!normLvl) {
+          errors.push(
+            `Level Soal "${rawLevel}" tidak valid (gunakan: Menengah, Menengah-Sulit, atau Sulit).`
+          );
+        } else {
+          resolvedLevel = normLvl;
+          if (normLvl !== matchedQuestion.level) {
+            changedFields.push('Level');
+          }
+        }
+      } else {
+        resolvedLevel = normalizeQuestionLevel(matchedQuestion.level) || 'Menengah';
+      }
+    } else {
+      resolvedLevel = undefined;
+    }
+
+    // Positions
+    const rawPositions = getCellValue(cells, [
+      'jabatan target (kode)',
+      'jabatan target',
+      'diterapkan ke jabatan',
+      'jabatan',
+    ]);
+    let resolvedPositionIds = matchedQuestion.position_ids;
+    let positionsSummary = existingPosSummary;
+    if (rawPositions.trim()) {
+      const trimmedPos = rawPositions.trim();
+      if (/^(semua|all|\*)$/i.test(trimmedPos)) {
+        resolvedPositionIds = positions.map((p) => p.id);
+        positionsSummary = positions.length > 0 ? `Semua (${positions.length})` : '-';
+      } else {
+        const tokens = trimmedPos
+          .split(/[,;\n]+/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const matchedIds: string[] = [];
+        const matchedCodes: string[] = [];
+        const unknownCodes: string[] = [];
+        for (const tok of tokens) {
+          const found = posByKey.get(tok.toLowerCase());
+          if (found) {
+            if (!matchedIds.includes(found.id)) {
+              matchedIds.push(found.id);
+              matchedCodes.push(formatPositionCode(found));
+            }
+          } else {
+            unknownCodes.push(tok);
+          }
+        }
+        if (unknownCodes.length > 0) {
+          errors.push(
+            `Kode jabatan tidak ditemukan di Master: ${unknownCodes.join(', ')}.`
+          );
+        }
+        resolvedPositionIds = matchedIds;
+        positionsSummary = matchedCodes.join(', ') || '-';
+      }
+      const prevSet = [...matchedQuestion.position_ids].sort().join(',');
+      const nextSet = [...resolvedPositionIds].sort().join(',');
+      if (prevSet !== nextSet) {
+        changedFields.push('Jabatan');
+      }
+    }
+
+    // Notes
+    const rawNotes = getCellValue(cells, ['catatan', 'notes']);
+    const resolvedNotes = rawNotes.trim() ? rawNotes : matchedQuestion.notes || '';
+    if (rawNotes.trim() && rawNotes.trim() !== (matchedQuestion.notes || '').trim()) {
+      changedFields.push('Catatan');
+    }
+
+    // Answer & Essay columns (update only if any relevant column is filled or type switched)
+    const rawEssayMode = getCellValue(cells, ['mode essay', 'tipe essay', 'jenis essay']);
+    const rawEssaySubQuestions = getCellValue(cells, [
+      'sub-pertanyaan essay',
+      'sub pertanyaan essay',
+      'sub-pertanyaan studi kasus',
+      'sub pertanyaan',
+    ]);
+    const rawAnswerSource = getCellValue(cells, ['mode sumber jawaban', 'sumber jawaban']);
+    const rawMasterOptions = getCellValue(cells, [
+      'master pilihan jawaban',
+      'pilihan jawaban master',
+      'pilihan jawaban',
+    ]);
+    const rawManualMode = getCellValue(cells, [
+      'metode penilaian manual',
+      'metode penilaian opsi',
+      'metode penilaian',
+    ]);
+    const rawCorrectScore = getCellValue(cells, ['skor jawaban benar', 'skor benar']);
+    const rawCorrectKeys = getCellValue(cells, [
+      'kunci jawaban benar',
+      'kunci jawaban',
+      'kunci',
+    ]);
+
+    const optionSlots: Array<{ slot: number; text: string; rawScore: string }> = [];
+    for (let i = 1; i <= maxSlotsToRead; i++) {
+      const optText = getCellValue(cells, [`opsi ${i}`, `pilihan ${i}`, `jawaban ${i}`]);
+      const optScore = getCellValue(cells, [`skor opsi ${i}`, `nilai opsi ${i}`, `skor ${i}`]);
+      if (optText) {
+        optionSlots.push({ slot: i, text: optText, rawScore: optScore });
+      }
+    }
+
+    const typeChanged = resolvedType !== matchedQuestion.type;
+    const hasEssayInput = Boolean(rawEssayMode.trim() || rawEssaySubQuestions.trim());
+    const hasAnswerInput = Boolean(
+      rawAnswerSource.trim() ||
+        rawMasterOptions.trim() ||
+        rawManualMode.trim() ||
+        rawCorrectScore.trim() ||
+        rawCorrectKeys.trim() ||
+        optionSlots.length > 0
+    );
+
+    let resolvedAnswerSource: QuestionAnswerSource =
+      matchedQuestion.answer_source || 'master';
+    let resolvedMasterIds: string[] = matchedQuestion.answer_option_ids || [];
+    let resolvedScoringMode: CustomOptionScoringMode | undefined =
+      matchedQuestion.custom_scoring_mode;
+    let resolvedCorrectScore: number | undefined = matchedQuestion.custom_correct_score;
+    let resolvedCustomOptions: QuestionCustomOption[] =
+      matchedQuestion.custom_options || [];
+    let resolvedEssayMode: EssayMode = matchedQuestion.essay_mode || 'default';
+    let resolvedEssaySubQuestions: EssaySubQuestion[] =
+      matchedQuestion.essay_sub_questions || [];
+    let answerSummary = existingAnswerSummary;
+
+    if (resolvedType === 'Essay') {
+      if (typeChanged || hasEssayInput) {
+        resolvedAnswerSource = 'master';
+        resolvedMasterIds = [];
+        resolvedCustomOptions = [];
+        resolvedScoringMode = undefined;
+        resolvedCorrectScore = undefined;
+
+        const parsedEssayMode = parseEssayMode(rawEssayMode);
+        if (rawEssayMode && !parsedEssayMode) {
+          errors.push(
+            `Mode Essay "${rawEssayMode}" tidak valid (gunakan: Default atau Custom / Studi Kasus).`
+          );
+        }
+        const parsedPrompts = parseEssaySubQuestionsText(rawEssaySubQuestions);
+        if (
+          parsedEssayMode === 'case_study' ||
+          (!rawEssayMode && parsedPrompts.length > 0)
+        ) {
+          resolvedEssayMode = 'case_study';
+          if (parsedPrompts.length < 2) {
+            errors.push(
+              'Essay Custom (Studi Kasus) membutuhkan minimal 2 sub-pertanyaan (pisahkan dengan || atau baris baru).'
+            );
+          } else {
+            resolvedEssaySubQuestions = parsedPrompts.map((prompt) => ({
+              id: newUuid(),
+              prompt,
+            }));
+            answerSummary = `Essay Custom · ${resolvedEssaySubQuestions.length} Sub`;
+          }
+        } else {
+          resolvedEssayMode = 'default';
+          resolvedEssaySubQuestions = [];
+          answerSummary = 'Essay Default (Isian Teks)';
+        }
+
+        if (
+          typeChanged ||
+          resolvedEssayMode !== (matchedQuestion.essay_mode || 'default') ||
+          parsedPrompts.join('||') !==
+            (matchedQuestion.essay_sub_questions || [])
+              .map((s) => s.prompt.trim())
+              .join('||')
+        ) {
+          changedFields.push('Mode Essay');
+        }
+      }
+    } else if (typeChanged || hasAnswerInput) {
+      let parsedSource = parseAnswerSource(rawAnswerSource);
+      if (!parsedSource && !rawAnswerSource) {
+        if (optionSlots.length > 0) {
+          parsedSource = 'custom';
+        } else if (rawMasterOptions) {
+          parsedSource = 'master';
+        } else if (!typeChanged) {
+          parsedSource = matchedQuestion.answer_source || 'master';
+        }
+      }
+
+      if (!parsedSource) {
+        errors.push(
+          rawAnswerSource
+            ? `Mode Sumber Jawaban "${rawAnswerSource}" tidak valid (gunakan: Master atau Manual).`
+            : 'Mode Sumber Jawaban wajib diisi (Master atau Manual) saat mengubah tipe ke non-Essay.'
+        );
+      } else {
+        resolvedAnswerSource = parsedSource;
+        if (parsedSource === 'master') {
+          resolvedScoringMode = undefined;
+          resolvedCorrectScore = undefined;
+          resolvedCustomOptions = [];
+          if (!rawMasterOptions) {
+            errors.push(
+              'Kolom "Master Pilihan Jawaban" wajib diisi untuk Mode Sumber Jawaban = Master.'
+            );
+          } else {
+            const splitPrimary = rawMasterOptions
+              .split(/[;|\n]+/)
+              .map((t) => t.trim())
+              .filter(Boolean);
+            let tokens = splitPrimary;
+            if (
+              splitPrimary.length === 1 &&
+              !masterOptByKey.has(splitPrimary[0].toLowerCase()) &&
+              rawMasterOptions.includes(',')
+            ) {
+              const commaParts = rawMasterOptions
+                .split(',')
+                .map((t) => t.trim())
+                .filter(Boolean);
+              if (commaParts.every((p) => masterOptByKey.has(p.toLowerCase()))) {
+                tokens = commaParts;
+              }
+            }
+            const matchedOptIds: string[] = [];
+            const missingMaster: string[] = [];
+            for (const tok of tokens) {
+              const found = masterOptByKey.get(tok.toLowerCase());
+              if (found) {
+                if (!matchedOptIds.includes(found.id)) {
+                  matchedOptIds.push(found.id);
+                }
+              } else {
+                missingMaster.push(tok);
+              }
+            }
+            if (missingMaster.length > 0) {
+              errors.push(
+                `Pilihan Master tidak ditemukan: ${missingMaster.join('; ')}.`
+              );
+            } else if (matchedOptIds.length === 0) {
+              errors.push('Pilih minimal 1 opsi dari Master Pilihan Jawaban.');
+            } else {
+              resolvedMasterIds = matchedOptIds;
+              answerSummary = `Master · ${matchedOptIds.length} opsi`;
+              const prevMaster = (matchedQuestion.answer_option_ids || []).join(',');
+              if (
+                matchedQuestion.answer_source !== 'master' ||
+                prevMaster !== matchedOptIds.join(',')
+              ) {
+                changedFields.push('Jawaban');
+              }
+            }
+          }
+        } else {
+          resolvedMasterIds = [];
+          if (optionSlots.length < 2) {
+            errors.push(
+              'Mode Manual membutuhkan minimal 2 opsi jawaban yang terisi.'
+            );
+          }
+          let manualMode = parseManualScoringMode(rawManualMode);
+          if (!manualMode && !rawManualMode) {
+            manualMode = rawCorrectKeys ? 'key' : 'score';
+          }
+          if (!manualMode) {
+            errors.push(
+              `Metode Penilaian Manual "${rawManualMode}" tidak valid (gunakan: Skor Bertingkat atau Kunci Jawaban).`
+            );
+          } else {
+            resolvedScoringMode = manualMode;
+            if (manualMode === 'key') {
+              const scoreNum = rawCorrectScore
+                ? parseFlexibleNumber(rawCorrectScore)
+                : 100;
+              if (scoreNum === null || scoreNum <= 0) {
+                errors.push('Skor Jawaban Benar harus berupa angka lebih besar dari 0.');
+              }
+              const keyTokens = rawCorrectKeys
+                .split(/[,;\s/|]+/)
+                .map((t) => t.trim())
+                .filter(Boolean);
+              const keySlots = new Set<number>();
+              const invalidKeyTokens: string[] = [];
+              const emptySlotKeys: number[] = [];
+              for (const kt of keyTokens) {
+                const slot = parseKeyTokenToSlot(kt);
+                if (!slot) {
+                  invalidKeyTokens.push(kt);
+                } else if (!optionSlots.some((o) => o.slot === slot)) {
+                  emptySlotKeys.push(slot);
+                } else {
+                  keySlots.add(slot);
+                }
+              }
+              if (invalidKeyTokens.length > 0) {
+                errors.push(
+                  `Format Kunci Jawaban tidak valid: ${invalidKeyTokens.join(', ')}.`
+                );
+              }
+              if (emptySlotKeys.length > 0) {
+                errors.push(
+                  `Kunci Jawaban merujuk ke opsi kosong: Opsi ${emptySlotKeys.join(', ')}.`
+                );
+              }
+              if (
+                keySlots.size === 0 &&
+                invalidKeyTokens.length === 0 &&
+                emptySlotKeys.length === 0
+              ) {
+                errors.push(
+                  'Kunci Jawaban Benar wajib diisi minimal 1 opsi untuk metode Kunci Jawaban.'
+                );
+              }
+              if (scoreNum !== null && scoreNum > 0 && keySlots.size > 0) {
+                resolvedCorrectScore = scoreNum;
+                resolvedCustomOptions = optionSlots.map((o) => {
+                  const isCorrect = keySlots.has(o.slot);
+                  return {
+                    id: newUuid(),
+                    label: o.text,
+                    is_correct: isCorrect,
+                    score: isCorrect ? scoreNum : 0,
+                  };
+                });
+                const keyLabels = Array.from(keySlots)
+                  .sort((a, b) => a - b)
+                  .map((s) => String.fromCharCode(64 + s))
+                  .join(',');
+                answerSummary = `Manual · Kunci ${keyLabels} (${optionSlots.length} opsi)`;
+                const prevSig = (matchedQuestion.custom_options || [])
+                  .map((o) => `${o.label}:${o.is_correct ? 1 : 0}:${o.score}`)
+                  .join('|');
+                const nextSig = resolvedCustomOptions
+                  .map((o) => `${o.label}:${o.is_correct ? 1 : 0}:${o.score}`)
+                  .join('|');
+                if (
+                  matchedQuestion.answer_source !== 'custom' ||
+                  matchedQuestion.custom_scoring_mode !== 'key' ||
+                  prevSig !== nextSig
+                ) {
+                  changedFields.push('Jawaban');
+                }
+              }
+            } else {
+              const missingScores: number[] = [];
+              const invalidScores: number[] = [];
+              const builtOptions: QuestionCustomOption[] = [];
+              for (const o of optionSlots) {
+                if (!o.rawScore) {
+                  missingScores.push(o.slot);
+                  continue;
+                }
+                const parsedNum = parseFlexibleNumber(o.rawScore);
+                if (parsedNum === null) {
+                  invalidScores.push(o.slot);
+                  continue;
+                }
+                builtOptions.push({
+                  id: newUuid(),
+                  label: o.text,
+                  is_correct: false,
+                  score: parsedNum,
+                });
+              }
+              if (missingScores.length > 0) {
+                errors.push(
+                  `Skor Opsi wajib diisi pada metode Skor Bertingkat: Skor Opsi ${missingScores.join(', ')}.`
+                );
+              }
+              if (invalidScores.length > 0) {
+                errors.push(
+                  `Skor Opsi harus berupa angka valid: Skor Opsi ${invalidScores.join(', ')}.`
+                );
+              }
+              if (
+                missingScores.length === 0 &&
+                invalidScores.length === 0 &&
+                builtOptions.length >= 2
+              ) {
+                resolvedCorrectScore = undefined;
+                resolvedCustomOptions = builtOptions;
+                const minS = Math.min(...builtOptions.map((b) => b.score));
+                const maxS = Math.max(...builtOptions.map((b) => b.score));
+                answerSummary = `Manual · Skor Bertingkat (${builtOptions.length} opsi, ${minS}–${maxS})`;
+                const prevSig = (matchedQuestion.custom_options || [])
+                  .map((o) => `${o.label}:${o.score}`)
+                  .join('|');
+                const nextSig = builtOptions
+                  .map((o) => `${o.label}:${o.score}`)
+                  .join('|');
+                if (
+                  matchedQuestion.answer_source !== 'custom' ||
+                  matchedQuestion.custom_scoring_mode !== 'score' ||
+                  prevSig !== nextSig
+                ) {
+                  changedFields.push('Jawaban');
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const isValid = errors.length === 0;
+    const updatedQuestion: Question | null = isValid
+      ? {
+          ...matchedQuestion,
+          question_group_id: groupId,
+          sub_category_id: resolvedSubCategoryId,
+          title: newTitleHtml,
+          description: descriptionHtml,
+          type: resolvedType,
+          is_leveled: resolvedGroupIsLeveled,
+          level: resolvedGroupIsLeveled ? resolvedLevel || 'Menengah' : undefined,
+          notes: resolvedNotes,
+          answer_source: resolvedAnswerSource,
+          custom_scoring_mode:
+            resolvedType !== 'Essay' && resolvedAnswerSource === 'custom'
+              ? resolvedScoringMode
+              : undefined,
+          custom_correct_score:
+            resolvedType !== 'Essay' &&
+            resolvedAnswerSource === 'custom' &&
+            resolvedScoringMode === 'key'
+              ? resolvedCorrectScore
+              : undefined,
+          custom_options:
+            resolvedType !== 'Essay' && resolvedAnswerSource === 'custom'
+              ? resolvedCustomOptions
+              : [],
+          essay_mode: resolvedType === 'Essay' ? resolvedEssayMode : undefined,
+          essay_sub_questions:
+            resolvedType === 'Essay' && resolvedEssayMode === 'case_study'
+              ? resolvedEssaySubQuestions
+              : [],
+          answer_option_ids:
+            resolvedType !== 'Essay' && resolvedAnswerSource === 'master'
+              ? resolvedMasterIds
+              : [],
+          position_ids: resolvedPositionIds,
+        }
+      : null;
+
+    return {
+      rowNumber,
+      status: isValid ? 'update' : 'error',
+      oldTitle: stripHtmlToPlainText(matchedQuestion.title) || oldTitleRaw,
+      newTitleHtml,
+      descriptionHtml,
+      existingQuestionId: matchedQuestion.id,
+      updatedQuestion,
+      rawType: resolvedType,
+      subCategorySummary,
+      rowIsLeveled,
+      rawLevel: rowIsLeveled ? resolvedLevel || rawLevel || '-' : 'Tanpa Level',
+      answerSummary,
+      positionsSummary,
+      changedFields,
+      errors,
+      warnings,
+    };
+  });
+
+  return {
+    rows,
+    resolvedGroupIsLeveled,
+    hasLevelingConflict,
+    updateCount: rows.filter((r) => r.status === 'update').length,
+    unchangedCount: rows.filter((r) => r.status === 'unchanged').length,
+    skippedCount: rows.filter((r) => r.status === 'skipped').length,
+    errorCount: rows.filter((r) => r.status === 'error').length,
+  };
+}
+

@@ -1101,3 +1101,117 @@ export function permanentlyDeleteTrashRecord(
     },
   };
 }
+
+export function softDeleteQuestionsInGroup(
+  prev: AppDatabaseState,
+  groupId: string,
+  actor: Employee | null
+): {
+  next: AppDatabaseState;
+  count: number;
+  groupName: string;
+  auditMeta: AuditMutationMeta | null;
+} {
+  const qg = prev.question_groups.find((g) => g.id === groupId);
+  const targets = prev.questions.filter((q) => q.question_group_id === groupId);
+  const groupName = qg?.name || '';
+
+  if (targets.length === 0) {
+    return { next: prev, count: 0, groupName, auditMeta: null };
+  }
+
+  const targetIds = new Set(targets.map((q) => q.id));
+  const trashEntries = targets.map((target) => {
+    const plainTitle = stripHtmlToPlainText(target.title);
+    return buildTrashEntry(actor, {
+      entity_type: 'question',
+      record_scope: 'main',
+      entity_key: target.id,
+      module_name: 'Pertanyaan',
+      item_label: plainTitle || '(Pertanyaan Tanpa Judul)',
+      parent_ref: target.question_group_id,
+      parent_label: groupName,
+      related_summary: `${target.type}${target.level ? ` · ${target.level}` : ''}`,
+      payload: { record: target },
+    });
+  });
+
+  const next: AppDatabaseState = {
+    ...prev,
+    questions: prev.questions.filter((q) => !targetIds.has(q.id)),
+    deleted_records: [...trashEntries, ...(prev.deleted_records || [])],
+  };
+
+  const auditMeta: AuditMutationMeta = {
+    module_name: 'Pertanyaan',
+    action_type: 'DELETE',
+    summary: `Mengosongkan ${targets.length} pertanyaan dari kelompok "${groupName || groupId}" (dipindahkan ke Data Terhapus)`,
+    before_data: {
+      kelompok: groupName || groupId,
+      jumlah_soal: targets.length,
+    },
+    after_data: {
+      kelompok: groupName || groupId,
+      jumlah_soal: 0,
+      status: 'Dipindahkan ke Data Terhapus',
+    },
+    target_ref: groupId,
+  };
+
+  return {
+    next,
+    count: targets.length,
+    groupName,
+    auditMeta,
+  };
+}
+
+export function permanentlyDeleteTrashRecordsBatch(
+  prev: AppDatabaseState,
+  entries: DeletedRecordEntry[]
+): {
+  next: AppDatabaseState;
+  count: number;
+  auditMeta: AuditMutationMeta[];
+} {
+  if (entries.length === 0) {
+    return { next: prev, count: 0, auditMeta: [] };
+  }
+
+  const idSet = new Set(entries.map((e) => e.id));
+  const existingToDelete = (prev.deleted_records || []).filter((d) => idSet.has(d.id));
+  const deleteIdSet = new Set(existingToDelete.map((d) => d.id));
+
+  if (existingToDelete.length === 0) {
+    return { next: prev, count: 0, auditMeta: [] };
+  }
+
+  const auditMeta: AuditMutationMeta[] = existingToDelete.map((entry) => ({
+    module_name: entry.module_name,
+    action_type: 'PERMANENT_DELETE',
+    summary: `Menghapus permanen (massal) ${entry.item_label}${
+      entry.parent_label ? ` (induk: ${entry.parent_label})` : ''
+    }`,
+    before_data: {
+      item_label: entry.item_label,
+      entity_type: entry.entity_type,
+      record_scope: entry.record_scope,
+      related_summary: entry.related_summary || '-',
+      deleted_at: entry.deleted_at,
+    },
+    after_data: { status: 'Dihapus Permanen dari Database' },
+    target_ref: entry.entity_key,
+    store_id: entry.store_id,
+    area_id: entry.area_id,
+  }));
+
+  return {
+    next: {
+      ...prev,
+      deleted_records: (prev.deleted_records || []).filter((d) => !deleteIdSet.has(d.id)),
+    },
+    count: existingToDelete.length,
+    auditMeta,
+  };
+}
+

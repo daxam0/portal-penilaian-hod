@@ -75,7 +75,7 @@ interface AppContextValue {
   mutateDb: (
     updater: (prev: AppDatabaseState) => AppDatabaseState,
     auditMeta?: AuditMutationMeta | AuditMutationMeta[]
-  ) => void;
+  ) => Promise<{ ok: boolean; errors: string[] }>;
   canAccessMenu: (menu: MenuId, role?: UserRole) => boolean;
 }
 
@@ -766,10 +766,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [currentUser, showToast]);
 
   const mutateDb = useCallback(
-    (
+    async (
       updater: (prev: AppDatabaseState) => AppDatabaseState,
       auditMeta?: AuditMutationMeta | AuditMutationMeta[]
-    ) => {
+    ): Promise<{ ok: boolean; errors: string[] }> => {
       const prev = dbRef.current;
       const updated = updater(prev);
       const newLogs = buildAutoAuditLogs(
@@ -789,13 +789,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setDb(next);
 
       if (isSupabaseConfigured && supabase) {
-        syncDatabaseDiffToSupabase(prev, next).then(async ({ errors }) => {
-          if (errors.length > 0) {
-            showToast('Gagal Sinkron ke Supabase', errors[0], 'error');
-            await refreshFromSupabase();
-          }
-        });
+        const { errors } = await syncDatabaseDiffToSupabase(prev, next);
+        if (errors.length > 0) {
+          // Immediately rollback local state to the pre-mutation snapshot
+          dbRef.current = prev;
+          setDb(prev);
+
+          const rawMsg = errors[0] || '';
+          const friendlyMsg = /stack depth limit exceeded/i.test(rawMsg)
+            ? `${rawMsg} — Perubahan dibatalkan & dikembalikan otomatis. Periksa trigger rekursif pada tabel questions / question_groups di Supabase SQL Editor.`
+            : `${rawMsg} — Perubahan dibatalkan & tampilan dikembalikan otomatis.`;
+
+          showToast('Gagal Sinkron ke Supabase', friendlyMsg, 'error');
+          await refreshFromSupabase();
+          return { ok: false, errors };
+        }
       }
+      return { ok: true, errors: [] };
     },
     [refreshFromSupabase, showToast]
   );

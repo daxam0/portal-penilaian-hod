@@ -37,7 +37,11 @@ import {
   buildQuestionTemplateTableData,
   exportQuestionsToExcel,
 } from '../utils/questionTableExport';
-import { buildTrashEntry, softDeleteMainEntity } from '../utils/trashVault';
+import {
+  buildTrashEntry,
+  softDeleteMainEntity,
+  softDeleteQuestionsInGroup,
+} from '../utils/trashVault';
 import { moveOrderedGroup, sortOrderedGroups } from '../utils/groupOrdering';
 import {
   ReorderButtons,
@@ -114,7 +118,11 @@ export const QuestionsPage: React.FC = () => {
   const [groupFormIsLeveled, setGroupFormIsLeveled] = useState(false);
   const [groupFormEnableSubCategories, setGroupFormEnableSubCategories] = useState(false);
   const [groupFormSubCategories, setGroupFormSubCategories] = useState<QuestionSubCategory[]>([]);
+  const [isSavingGroupSettings, setIsSavingGroupSettings] = useState(false);
+  const [isSavingQuestion, setIsSavingQuestion] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [emptyGroupConfirmOpen, setEmptyGroupConfirmOpen] = useState(false);
+  const [isEmptyingGroup, setIsEmptyingGroup] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'question'; question: Question }
@@ -401,9 +409,9 @@ export const QuestionsPage: React.FC = () => {
     setGroupSettingsOpen(true);
   };
 
-  const handleSaveGroupSettings = (e: React.FormEvent) => {
+  const handleSaveGroupSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFolder || selectedFolder.isVirtual) return;
+    if (!selectedFolder || selectedFolder.isVirtual || isSavingGroupSettings) return;
     const trimmedName = groupFormName.trim();
     const trimmedNotes = groupFormNotes.trim();
     if (!trimmedName || !trimmedNotes) {
@@ -461,46 +469,61 @@ export const QuestionsPage: React.FC = () => {
     const validSubIds = new Set(cleanedSubs.map((sc) => sc.id));
     const targetGroupId = selectedFolder.id;
 
-    mutateDb((prev) => ({
-      ...prev,
-      question_groups: prev.question_groups.map((qg) =>
-        qg.id === targetGroupId
-          ? {
-              ...qg,
-              name: trimmedName,
-              notes: trimmedNotes,
-              is_leveled: groupFormIsLeveled,
-              enable_sub_categories: groupFormEnableSubCategories,
-              sub_categories: groupFormEnableSubCategories ? cleanedSubs : [],
-            }
-          : qg
-      ),
-      questions: prev.questions.map((q) => {
-        if (q.question_group_id !== targetGroupId) return q;
-        const nextSubCategoryId = !groupFormEnableSubCategories
-          ? null
-          : q.sub_category_id && !validSubIds.has(q.sub_category_id)
+    setIsSavingGroupSettings(true);
+    try {
+      const res = await mutateDb((prev) => ({
+        ...prev,
+        question_groups: prev.question_groups.map((qg) =>
+          qg.id === targetGroupId
+            ? {
+                ...qg,
+                name: trimmedName,
+                notes: trimmedNotes,
+                is_leveled: groupFormIsLeveled,
+                enable_sub_categories: groupFormEnableSubCategories,
+                sub_categories: groupFormEnableSubCategories ? cleanedSubs : [],
+              }
+            : qg
+        ),
+        questions: prev.questions.map((q) => {
+          if (q.question_group_id !== targetGroupId) return q;
+          const nextSubCategoryId = !groupFormEnableSubCategories
             ? null
-            : q.sub_category_id;
-        return {
-          ...q,
-          is_leveled: groupFormIsLeveled,
-          level: groupFormIsLeveled
+            : q.sub_category_id && !validSubIds.has(q.sub_category_id)
+              ? null
+              : q.sub_category_id;
+          const nextLevel = groupFormIsLeveled
             ? normalizeQuestionLevel(q.level) || 'Menengah'
-            : undefined,
-          sub_category_id: nextSubCategoryId,
-        };
-      }),
-    }));
+            : undefined;
+          if (
+            q.is_leveled === groupFormIsLeveled &&
+            q.level === nextLevel &&
+            q.sub_category_id === nextSubCategoryId
+          ) {
+            return q;
+          }
+          return {
+            ...q,
+            is_leveled: groupFormIsLeveled,
+            level: nextLevel,
+            sub_category_id: nextSubCategoryId,
+          };
+        }),
+      }));
 
-    setGroupSettingsOpen(false);
-    showToast(
-      'Pengaturan Kelompok Disimpan',
-      `"${trimmedName}", aturan leveling, dan daftar sub-kategori telah diperbarui.`
-    );
+      if (!res.ok) return;
+
+      setGroupSettingsOpen(false);
+      showToast(
+        'Pengaturan Kelompok Disimpan',
+        `"${trimmedName}", aturan leveling, dan daftar sub-kategori telah diperbarui.`
+      );
+    } finally {
+      setIsSavingGroupSettings(false);
+    }
   };
 
-  const handleConfirmImport = ({
+  const handleConfirmImport = async ({
     questions: importedQuestions,
     isLeveled,
     skippedErrorCount,
@@ -515,22 +538,27 @@ export const QuestionsPage: React.FC = () => {
     const targetGroupId = selectedFolder.id;
     const targetGroupName = selectedFolder.name;
 
-    mutateDb((prev) => {
+    const res = await mutateDb((prev) => {
       const updatedGroups = prev.question_groups.map((qg) =>
-        qg.id === targetGroupId ? { ...qg, is_leveled: isLeveled } : qg
+        qg.id === targetGroupId && qg.is_leveled !== isLeveled
+          ? { ...qg, is_leveled: isLeveled }
+          : qg
       );
 
-      const syncedExistingQuestions = prev.questions.map((q) =>
-        q.question_group_id === targetGroupId
-          ? {
-              ...q,
-              is_leveled: isLeveled,
-              level: isLeveled
-                ? normalizeQuestionLevel(q.level) || 'Menengah'
-                : undefined,
-            }
-          : q
-      );
+      const syncedExistingQuestions = prev.questions.map((q) => {
+        if (q.question_group_id !== targetGroupId) return q;
+        const nextLevel = isLeveled
+          ? normalizeQuestionLevel(q.level) || 'Menengah'
+          : undefined;
+        if (q.is_leveled === isLeveled && q.level === nextLevel) {
+          return q;
+        }
+        return {
+          ...q,
+          is_leveled: isLeveled,
+          level: nextLevel,
+        };
+      });
 
       return {
         ...prev,
@@ -539,12 +567,124 @@ export const QuestionsPage: React.FC = () => {
       };
     });
 
+    if (!res.ok) return;
+
     setImportModalOpen(false);
     showToast(
       'Import Soal Berhasil',
       skippedErrorCount > 0
         ? `${importedQuestions.length} soal berhasil diimpor ke "${targetGroupName}" (${skippedErrorCount} baris error dilewati).`
         : `${importedQuestions.length} soal berhasil diimpor ke "${targetGroupName}".`
+    );
+  };
+
+  const handleConfirmEmptyGroup = async () => {
+    if (
+      !selectedFolder ||
+      selectedFolder.isVirtual ||
+      currentUser?.role !== 'SuperAdmin'
+    ) {
+      return;
+    }
+    const targetGroupId = selectedFolder.id;
+    const preview = softDeleteQuestionsInGroup(db, targetGroupId, currentUser);
+    if (preview.count === 0) {
+      setEmptyGroupConfirmOpen(false);
+      return;
+    }
+
+    setIsEmptyingGroup(true);
+    try {
+      const res = await mutateDb(
+        (prev) => softDeleteQuestionsInGroup(prev, targetGroupId, currentUser).next,
+        preview.auditMeta || undefined
+      );
+      if (!res.ok) return;
+
+      setEmptyGroupConfirmOpen(false);
+      showToast(
+        'Kelompok Dikosongkan',
+        `${preview.count} pertanyaan di "${preview.groupName || selectedFolder.name}" dipindahkan ke Data Terhapus (Riwayat Perubahan).`,
+        'info'
+      );
+    } finally {
+      setIsEmptyingGroup(false);
+    }
+  };
+
+  const handleConfirmBulkReplace = async ({
+    updatedQuestions,
+    isLeveled,
+    unchangedCount,
+    skippedCount,
+    errorCount,
+  }: {
+    updatedQuestions: Question[];
+    isLeveled: boolean;
+    unchangedCount: number;
+    skippedCount: number;
+    errorCount: number;
+  }) => {
+    if (!selectedFolder || selectedFolder.isVirtual || updatedQuestions.length === 0) {
+      return;
+    }
+    const targetGroupId = selectedFolder.id;
+    const targetGroupName = selectedFolder.name;
+    const updatesById = new Map(updatedQuestions.map((q) => [q.id, q]));
+
+    const res = await mutateDb(
+      (prev) => {
+        const updatedGroups = prev.question_groups.map((qg) =>
+          qg.id === targetGroupId && qg.is_leveled !== isLeveled
+            ? { ...qg, is_leveled: isLeveled }
+            : qg
+        );
+
+        const nextQuestions = prev.questions.map((q) => {
+          if (q.question_group_id !== targetGroupId) return q;
+          const replacement = updatesById.get(q.id);
+          if (replacement) return replacement;
+          const nextLevel = isLeveled
+            ? normalizeQuestionLevel(q.level) || 'Menengah'
+            : undefined;
+          if (q.is_leveled === isLeveled && q.level === nextLevel) {
+            return q;
+          }
+          return { ...q, is_leveled: isLeveled, level: nextLevel };
+        });
+
+        return {
+          ...prev,
+          question_groups: updatedGroups,
+          questions: nextQuestions,
+        };
+      },
+      {
+        module_name: 'Pertanyaan',
+        action_type: 'UPDATE',
+        summary: `Memperbarui massal ${updatedQuestions.length} pertanyaan di kelompok "${targetGroupName}" via Excel`,
+        after_data: {
+          diperbarui: updatedQuestions.length,
+          tidak_diubah: unchangedCount,
+          dilewati: skippedCount,
+          error: errorCount,
+        },
+        target_ref: targetGroupId,
+      }
+    );
+
+    if (!res.ok) return;
+
+    setImportModalOpen(false);
+    const notes: string[] = [];
+    if (unchangedCount > 0) notes.push(`${unchangedCount} tetap`);
+    if (skippedCount > 0) notes.push(`${skippedCount} dilewati`);
+    if (errorCount > 0) notes.push(`${errorCount} error`);
+    showToast(
+      'Update Soal Massal Berhasil',
+      `${updatedQuestions.length} soal di "${targetGroupName}" berhasil diperbarui${
+        notes.length > 0 ? ` (${notes.join(', ')})` : ''
+      }.`
     );
   };
 
@@ -630,9 +770,9 @@ export const QuestionsPage: React.FC = () => {
     setFormOpen(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formState) return;
+    if (!formState || isSavingQuestion) return;
     const plainTitle = stripHtmlToPlainText(formState.title);
     if (!plainTitle) {
       showToast('Validasi', 'Judul pertanyaan wajib diisi.', 'error');
@@ -726,79 +866,90 @@ export const QuestionsPage: React.FC = () => {
 
     const groupLeveled = formState.is_leveled;
 
-    mutateDb((prev) => {
-      const updatedGroups = prev.question_groups.map((qg) =>
-        qg.id === formState.question_group_id
-          ? { ...qg, is_leveled: groupLeveled }
-          : qg
-      );
+    setIsSavingQuestion(true);
+    try {
+      const res = await mutateDb((prev) => {
+        const updatedGroups = prev.question_groups.map((qg) =>
+          qg.id === formState.question_group_id && qg.is_leveled !== groupLeveled
+            ? { ...qg, is_leveled: groupLeveled }
+            : qg
+        );
 
-      const syncedQuestion: Question = {
-        ...formState,
-        sub_category_id: resolvedSubCategoryId,
-        title: sanitizeRichTextHtml(formState.title),
-        description: sanitizeRichTextHtml(formState.description),
-        is_leveled: groupLeveled,
-        level: groupLeveled
-          ? normalizeQuestionLevel(formState.level) || 'Menengah'
-          : undefined,
-        answer_source: answerSource,
-        custom_scoring_mode: answerSource === 'custom' ? customScoringMode : undefined,
-        custom_correct_score:
-          answerSource === 'custom' && customScoringMode === 'key'
-            ? correctScoreVal
+        const syncedQuestion: Question = {
+          ...formState,
+          sub_category_id: resolvedSubCategoryId,
+          title: sanitizeRichTextHtml(formState.title),
+          description: sanitizeRichTextHtml(formState.description),
+          is_leveled: groupLeveled,
+          level: groupLeveled
+            ? normalizeQuestionLevel(formState.level) || 'Menengah'
             : undefined,
-        custom_options: answerSource === 'custom' ? sanitizedCustomOptions : [],
-        essay_mode: formState.type === 'Essay' ? resolvedEssayMode : undefined,
-        essay_sub_questions:
-          formState.type === 'Essay' && resolvedEssayMode === 'case_study'
-            ? sanitizedSubQuestions
-            : [],
-        answer_option_ids:
-          formState.type === 'Essay' || answerSource === 'custom'
-            ? []
-            : formState.answer_option_ids,
-      };
+          answer_source: answerSource,
+          custom_scoring_mode: answerSource === 'custom' ? customScoringMode : undefined,
+          custom_correct_score:
+            answerSource === 'custom' && customScoringMode === 'key'
+              ? correctScoreVal
+              : undefined,
+          custom_options: answerSource === 'custom' ? sanitizedCustomOptions : [],
+          essay_mode: formState.type === 'Essay' ? resolvedEssayMode : undefined,
+          essay_sub_questions:
+            formState.type === 'Essay' && resolvedEssayMode === 'case_study'
+              ? sanitizedSubQuestions
+              : [],
+          answer_option_ids:
+            formState.type === 'Essay' || answerSource === 'custom'
+              ? []
+              : formState.answer_option_ids,
+        };
 
-      const baseQuestions = editingId
-        ? prev.questions.map((q) => (q.id === editingId ? syncedQuestion : q))
-        : [...prev.questions, syncedQuestion];
+        const baseQuestions = editingId
+          ? prev.questions.map((q) => (q.id === editingId ? syncedQuestion : q))
+          : [...prev.questions, syncedQuestion];
 
-      const updatedQuestions = baseQuestions.map((q) =>
-        q.question_group_id === formState.question_group_id
-          ? {
-              ...q,
-              is_leveled: groupLeveled,
-              level: groupLeveled
-                ? normalizeQuestionLevel(q.level) || 'Menengah'
-                : undefined,
-            }
-          : q
+        const updatedQuestions = baseQuestions.map((q) => {
+          if (q.question_group_id !== formState.question_group_id) return q;
+          if (q.id === syncedQuestion.id) return q;
+          const nextLevel = groupLeveled
+            ? normalizeQuestionLevel(q.level) || 'Menengah'
+            : undefined;
+          if (q.is_leveled === groupLeveled && q.level === nextLevel) {
+            return q;
+          }
+          return {
+            ...q,
+            is_leveled: groupLeveled,
+            level: nextLevel,
+          };
+        });
+
+        return {
+          ...prev,
+          question_groups: updatedGroups,
+          questions: updatedQuestions,
+          deleted_records:
+            editingId && pendingSubTrash.length > 0
+              ? [...pendingSubTrash, ...(prev.deleted_records || [])]
+              : prev.deleted_records || [],
+        };
+      });
+
+      if (!res.ok) return;
+
+      if (selectedGroupId !== null && formState.question_group_id !== selectedGroupId) {
+        enterFolder(formState.question_group_id);
+      }
+
+      setPendingSubTrash([]);
+      setFormOpen(false);
+      showToast(
+        formMode === 'duplicate'
+          ? 'Duplikat Pertanyaan Disimpan'
+          : 'Pertanyaan Disimpan',
+        'Aturan konsistensi level pada grup pertanyaan ikut diselaraskan.'
       );
-
-      return {
-        ...prev,
-        question_groups: updatedGroups,
-        questions: updatedQuestions,
-        deleted_records:
-          editingId && pendingSubTrash.length > 0
-            ? [...pendingSubTrash, ...(prev.deleted_records || [])]
-            : prev.deleted_records || [],
-      };
-    });
-
-    if (selectedGroupId !== null && formState.question_group_id !== selectedGroupId) {
-      enterFolder(formState.question_group_id);
+    } finally {
+      setIsSavingQuestion(false);
     }
-
-    setPendingSubTrash([]);
-    setFormOpen(false);
-    showToast(
-      formMode === 'duplicate'
-        ? 'Duplikat Pertanyaan Disimpan'
-        : 'Pertanyaan Disimpan',
-      'Aturan konsistensi level pada grup pertanyaan ikut diselaraskan.'
-    );
   };
 
   const handleConfirmDelete = () => {
@@ -1164,6 +1315,19 @@ export const QuestionsPage: React.FC = () => {
                     <Settings className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
                     <span className="hidden sm:inline">Pengaturan Kelompok</span>
                   </button>
+                  {currentUser?.role === 'SuperAdmin' &&
+                    selectedFolder.totalCount > 0 && (
+                      <button
+                        type="button"
+                        aria-label="Kosongkan Semua Pertanyaan"
+                        title="Kosongkan Semua Pertanyaan (Khusus SuperAdmin)"
+                        onClick={() => setEmptyGroupConfirmOpen(true)}
+                        className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer whitespace-nowrap"
+                      >
+                        <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                        <span className="hidden sm:inline">Kosongkan Semua</span>
+                      </button>
+                    )}
                 </>
               )}
             </div>
@@ -1867,9 +2031,10 @@ export const QuestionsPage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+              disabled={isSavingGroupSettings}
+              className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
             >
-              Simpan Pengaturan
+              {isSavingGroupSettings ? 'Menyimpan...' : 'Simpan Pengaturan'}
             </button>
           </div>
         </form>
@@ -2551,9 +2716,10 @@ export const QuestionsPage: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 cursor-pointer"
+                disabled={isSavingQuestion}
+                className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
               >
-                Simpan Pertanyaan
+                {isSavingQuestion ? 'Menyimpan...' : 'Simpan Pertanyaan'}
               </button>
             </div>
           </form>
@@ -2588,6 +2754,7 @@ export const QuestionsPage: React.FC = () => {
           )
         }
         onConfirmImport={handleConfirmImport}
+        onConfirmBulkReplace={handleConfirmBulkReplace}
       />
 
       <ConfirmDeleteModal
@@ -2612,6 +2779,66 @@ export const QuestionsPage: React.FC = () => {
             : 'Opsi jawaban ini akan dihapus dari draf soal dan tercatat ke Data Terhapus saat perubahan disimpan.'
         }
       />
+
+      <Modal
+        open={
+          emptyGroupConfirmOpen &&
+          Boolean(selectedFolder && !selectedFolder.isVirtual) &&
+          currentUser?.role === 'SuperAdmin'
+        }
+        onClose={() => {
+          if (!isEmptyingGroup) setEmptyGroupConfirmOpen(false);
+        }}
+        title="Kosongkan Semua Pertanyaan?"
+        subtitle={
+          selectedFolder
+            ? `Kelompok: ${selectedFolder.name}`
+            : ''
+        }
+        maxWidthClass="max-w-md"
+      >
+        {selectedFolder && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 p-3.5 text-amber-900 dark:text-amber-200 leading-relaxed space-y-1.5">
+              <p>
+                Seluruh{' '}
+                <strong className="tabular-nums">
+                  {selectedFolder.totalCount} soal
+                </strong>{' '}
+                di dalam kelompok{' '}
+                <strong>&ldquo;{selectedFolder.name}&rdquo;</strong> akan
+                dikosongkan (termasuk soal yang sudah pernah digunakan pada
+                penilaian).
+              </p>
+              <p>
+                Semua soal yang dihapus tetap aman tersimpan di{' '}
+                <strong>Riwayat Perubahan → Data Terhapus</strong> dan dapat
+                dipulihkan (Restore) atau dihapus permanen oleh SuperAdmin.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800 pt-3">
+              <button
+                type="button"
+                disabled={isEmptyingGroup}
+                onClick={() => setEmptyGroupConfirmOpen(false)}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isEmptyingGroup}
+                onClick={() => void handleConfirmEmptyGroup()}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+              >
+                {isEmptyingGroup
+                  ? 'Mengosongkan...'
+                  : `Kosongkan ${selectedFolder.totalCount} Soal`}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

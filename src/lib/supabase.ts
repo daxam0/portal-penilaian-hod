@@ -531,6 +531,37 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
     };
   }
 
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 50;
+
+  const fetchAllTableRows = async (
+    tbl: (typeof SUPABASE_TABLES)[number],
+    selectCols = '*',
+    orderCol?: string
+  ): Promise<{ data: Record<string, unknown>[]; error: { message: string; code?: string } | null }> => {
+    const collected: Record<string, unknown>[] = [];
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      let query = supabase!.from(tbl).select(selectCols);
+      if (orderCol) {
+        query = query.order(orderCol, { ascending: true });
+      }
+      const { data, error } = await query.range(from, to);
+      if (error) {
+        // Fallback once without order() if an older table schema lacks the expected sort column
+        if (orderCol && page === 0 && (error.message || '').toLowerCase().includes('column')) {
+          return fetchAllTableRows(tbl, selectCols, undefined);
+        }
+        return { data: [], error };
+      }
+      const chunk = (data || []) as unknown as Record<string, unknown>[];
+      collected.push(...chunk);
+      if (chunk.length < PAGE_SIZE) break;
+    }
+    return { data: collected, error: null };
+  };
+
   const results = await Promise.all(
     SUPABASE_TABLES.map((tbl) => {
       if (tbl === 'activity_logs') {
@@ -538,15 +569,14 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         return Promise.resolve({ data: [], error: null });
       }
       if (tbl === 'deleted_records') {
-        // Fetch only tiny index columns on boot; full JSONB payloads load on Trash tab
-        return supabase!
-          .from(tbl)
-          .select('id, entity_type, record_scope, entity_key');
+        // Fetch only tiny index columns on boot (paginated); full JSONB payloads load on Trash tab
+        return fetchAllTableRows(tbl, 'id, entity_type, record_scope, entity_key', 'id');
       }
       if (tbl === 'assessor_visibility_configs') {
         return supabase!.from(tbl).select('*').limit(1);
       }
-      return supabase!.from(tbl).select('*');
+      const orderCol = tbl === 'employees' ? 'nip' : 'id';
+      return fetchAllTableRows(tbl, '*', orderCol);
     })
   );
 
@@ -2135,12 +2165,19 @@ export async function syncDatabaseDiffToSupabase(
   }
 
   // 9. question_groups
+  let questionGroupsUpsertedPrev: typeof prev.question_groups = [];
+  let questionGroupsUpsertHadError = false;
   {
+    const errorsBeforeGroups = errors.length;
     const { upserts, deletedIds } = diffByKey(
       prev.question_groups,
       next.question_groups,
       (x) => x.id
     );
+    const prevGroupMap = new Map(prev.question_groups.map((g) => [g.id, g]));
+    const rollbackCandidates = upserts
+      .map((qg) => prevGroupMap.get(qg.id))
+      .filter((g): g is NonNullable<typeof g> => Boolean(g));
     await runUpsert(
       'question_groups',
       upserts.map((qg) => ({
@@ -2158,6 +2195,10 @@ export async function syncDatabaseDiffToSupabase(
       'id',
       ['sort_order', 'enable_sub_categories', 'sub_categories', 'deleted_at']
     );
+    questionGroupsUpsertHadError = errors.length > errorsBeforeGroups;
+    if (!questionGroupsUpsertHadError && rollbackCandidates.length > 0) {
+      questionGroupsUpsertedPrev = rollbackCandidates;
+    }
     const { softIds, hardIds } = resolveDeleteTargets(
       'question_group',
       deletedIds,
@@ -2169,17 +2210,26 @@ export async function syncDatabaseDiffToSupabase(
 
   // 10. questions
   {
+    const errorsBeforeQuestions = errors.length;
     const { upserts, deletedIds } = diffByKey(prev.questions, next.questions, (x) => x.id);
-    await runUpsert(
-      'questions',
-      upserts.map((q) => ({
-        id: q.id,
-        question_group_id: asUuidOrNull(q.question_group_id),
-        sub_category_id: (q.sub_category_id || '').trim() || null,
-        title: q.title,
-        description_html: q.description || '',
-        question_type: q.type,
-        use_leveling: q.is_leveled,
+    const invalidGroupRefs = upserts.filter(
+      (q) => q.question_group_id && !asUuidOrNull(q.question_group_id)
+    );
+    if (invalidGroupRefs.length > 0) {
+      errors.push(
+        `questions: ${invalidGroupRefs.length} soal memiliki ID Kelompok Pertanyaan yang tidak valid (bukan UUID), sehingga dibatalkan agar tidak hilang.`
+      );
+    } else {
+      await runUpsert(
+        'questions',
+        upserts.map((q) => ({
+          id: q.id,
+          question_group_id: asUuidOrNull(q.question_group_id),
+          sub_category_id: (q.sub_category_id || '').trim() || null,
+          title: q.title,
+          description_html: q.description || '',
+          question_type: q.type,
+          use_leveling: q.is_leveled,
         difficulty_level: q.is_leveled
           ? normalizeQuestionLevel(q.level) || 'Menengah'
           : null,
@@ -2219,6 +2269,30 @@ export async function syncDatabaseDiffToSupabase(
     );
     await runSoftDelete('questions', 'id', softIds);
     await runDelete('questions', 'id', hardIds);
+    }
+
+    // Compensating rollback: if questions failed after question_groups succeeded,
+    // revert the updated question_groups rows in Supabase to avoid split-state
+    const questionsFailed = errors.length > errorsBeforeQuestions;
+    if (questionsFailed && questionGroupsUpsertedPrev.length > 0) {
+      await runUpsert(
+        'question_groups',
+        questionGroupsUpsertedPrev.map((qg) => ({
+          id: qg.id,
+          name: qg.name,
+          notes: qg.notes || '',
+          is_leveled: qg.is_leveled,
+          enable_sub_categories: Boolean(qg.enable_sub_categories),
+          sub_categories: Array.isArray(qg.sub_categories) ? qg.sub_categories : [],
+          ...(typeof qg.sort_order === 'number' && Number.isFinite(qg.sort_order)
+            ? { sort_order: qg.sort_order }
+            : {}),
+          deleted_at: null,
+        })),
+        'id',
+        ['sort_order', 'enable_sub_categories', 'sub_categories', 'deleted_at']
+      );
+    }
   }
 
   // 11. assessment_groups

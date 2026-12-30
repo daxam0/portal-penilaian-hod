@@ -16,6 +16,7 @@ import { useToast } from '../context/ToastContext';
 import { formatAreaLabel, formatStoreLabel } from '../utils/formatters';
 import {
   permanentlyDeleteTrashRecord,
+  permanentlyDeleteTrashRecordsBatch,
   restoreTrashRecord,
 } from '../utils/trashVault';
 import type { ActivityLogEntry, DeletedRecordEntry } from '../types';
@@ -174,6 +175,30 @@ export const ActivityLogsPage: React.FC = () => {
   const [selectedTrash, setSelectedTrash] = useState<DeletedRecordEntry | null>(null);
   const [permanentDeleteTarget, setPermanentDeleteTarget] =
     useState<DeletedRecordEntry | null>(null);
+  const [selectedTrashIds, setSelectedTrashIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleteConfirmText, setBulkDeleteConfirmText] = useState('');
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
+  // Auto-prune selected IDs that are no longer in deleted_records
+  useEffect(() => {
+    setSelectedTrashIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validIds = new Set((db.deleted_records || []).map((d) => d.id));
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [db.deleted_records]);
 
   const sortedLogs = useMemo(
     () =>
@@ -496,12 +521,92 @@ export const ActivityLogsPage: React.FC = () => {
     if (selectedTrash?.id === target.id) {
       setSelectedTrash(null);
     }
+    setSelectedTrashIds((prev) => {
+      if (!prev.has(target.id)) return prev;
+      const next = new Set(prev);
+      next.delete(target.id);
+      return next;
+    });
     setPermanentDeleteTarget(null);
     showToast(
       'Dihapus Permanen',
       `"${target.item_label}" telah dihapus secara permanen dari database.`,
       'info'
     );
+  };
+
+  const pageTrashIds = trashTable.paginatedItems.map((item) => item.id);
+  const selectedOnPageCount = pageTrashIds.filter((id) =>
+    selectedTrashIds.has(id)
+  ).length;
+  const allOnPageSelected =
+    pageTrashIds.length > 0 && selectedOnPageCount === pageTrashIds.length;
+  const someOnPageSelected =
+    selectedOnPageCount > 0 && selectedOnPageCount < pageTrashIds.length;
+
+  const toggleSelectAllOnPage = () => {
+    setSelectedTrashIds((prev) => {
+      const next = new Set(prev);
+      if (allOnPageSelected) {
+        for (const id of pageTrashIds) {
+          next.delete(id);
+        }
+      } else {
+        for (const id of pageTrashIds) {
+          next.add(id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectTrashRow = (id: string) => {
+    setSelectedTrashIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleConfirmBulkPermanentDelete = async () => {
+    if (bulkDeleteConfirmText !== 'HAPUS' || selectedTrashIds.size === 0) return;
+    const entries = (db.deleted_records || []).filter((d) =>
+      selectedTrashIds.has(d.id)
+    );
+    if (entries.length === 0) {
+      setSelectedTrashIds(new Set());
+      setBulkDeleteOpen(false);
+      setBulkDeleteConfirmText('');
+      return;
+    }
+
+    setIsBulkDeleting(true);
+    try {
+      const preview = permanentlyDeleteTrashRecordsBatch(db, entries);
+      const res = await mutateDb(
+        (prev) => permanentlyDeleteTrashRecordsBatch(prev, entries).next,
+        preview.auditMeta
+      );
+      if (!res.ok) return;
+
+      if (selectedTrash && selectedTrashIds.has(selectedTrash.id)) {
+        setSelectedTrash(null);
+      }
+      setSelectedTrashIds(new Set());
+      setBulkDeleteOpen(false);
+      setBulkDeleteConfirmText('');
+      showToast(
+        'Dihapus Permanen Massal',
+        `${preview.count} data terhapus telah dihapus secara permanen dari database.`,
+        'info'
+      );
+    } finally {
+      setIsBulkDeleting(false);
+    }
   };
 
   const handleExportLogs = () => {
@@ -920,10 +1025,66 @@ export const ActivityLogsPage: React.FC = () => {
             onResetFilters={trashTable.resetFilters}
           />
 
+          {selectedTrashIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-y border-red-200 dark:border-red-900/70 bg-red-50/80 dark:bg-red-950/40 px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-red-800 dark:text-red-300">
+                <span className="font-semibold tabular-nums">
+                  {selectedTrashIds.size} item terpilih
+                </span>
+                {trashTable.filteredItems.length > selectedTrashIds.size && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedTrashIds(
+                        new Set(trashTable.filteredItems.map((i) => i.id))
+                      )
+                    }
+                    className="underline decoration-red-400 underline-offset-2 font-medium hover:text-red-900 dark:hover:text-red-200 cursor-pointer"
+                  >
+                    Pilih semua {trashTable.filteredItems.length} hasil filter
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTrashIds(new Set())}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  Batal Pilih
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkDeleteConfirmText('');
+                    setBulkDeleteOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer whitespace-nowrap tabular-nums"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Hapus Permanen ({selectedTrashIds.size})
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1060px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1100px] border-collapse text-left text-xs">
               <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                 <tr>
+                  <th className="w-11 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allOnPageSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someOnPageSelected;
+                      }}
+                      onChange={toggleSelectAllOnPage}
+                      disabled={pageTrashIds.length === 0}
+                      aria-label="Pilih semua data di halaman ini"
+                      className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-orange-600 cursor-pointer"
+                    />
+                  </th>
                   <SortableTh
                     label="Waktu Dihapus"
                     sortKey="deleted_at"
@@ -960,7 +1121,7 @@ export const ActivityLogsPage: React.FC = () => {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {trashTable.paginatedItems.length === 0 ? (
                   <EmptyTableRow
-                    colSpan={5}
+                    colSpan={6}
                     message="Tidak ada data terhapus yang cocok dengan filter saat ini."
                     onReset={() => {
                       setTrashDateFrom('');
@@ -969,8 +1130,26 @@ export const ActivityLogsPage: React.FC = () => {
                     }}
                   />
                 ) : (
-                  trashTable.paginatedItems.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
+                  trashTable.paginatedItems.map((item) => {
+                    const isChecked = selectedTrashIds.has(item.id);
+                    return (
+                    <tr
+                      key={item.id}
+                      className={`align-top ${
+                        isChecked
+                          ? 'bg-orange-50/50 dark:bg-orange-950/25 hover:bg-orange-50/75 dark:hover:bg-orange-950/40'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectTrashRow(item.id)}
+                          aria-label={`Pilih ${item.item_label}`}
+                          className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-orange-600 cursor-pointer"
+                        />
+                      </td>
                       <td className="px-4 py-3 whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
                         {new Date(item.deleted_at).toLocaleString('id-ID', {
                           dateStyle: 'medium',
@@ -1042,7 +1221,8 @@ export const ActivityLogsPage: React.FC = () => {
                         </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1254,6 +1434,67 @@ export const ActivityLogsPage: React.FC = () => {
         moduleName={permanentDeleteTarget?.module_name}
         relatedSummary={permanentDeleteTarget?.related_summary}
       />
+
+      <Modal
+        open={bulkDeleteOpen}
+        onClose={() => {
+          if (isBulkDeleting) return;
+          setBulkDeleteOpen(false);
+          setBulkDeleteConfirmText('');
+        }}
+        title={`Hapus Permanen ${selectedTrashIds.size} Data Terhapus?`}
+        subtitle="Tindakan ini tidak dapat dibatalkan dan data yang dipilih akan hilang selamanya dari database."
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/40 p-3.5 text-red-800 dark:text-red-300 leading-relaxed">
+            Sebanyak <strong className="tabular-nums">{selectedTrashIds.size} item</strong>{' '}
+            di penampung Data Terhapus akan dihapus secara permanen dan tidak bisa
+            di-Restore lagi.
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block font-semibold text-slate-700 dark:text-slate-300">
+              Ketik <span className="font-mono text-red-600 dark:text-red-400">HAPUS</span>{' '}
+              (huruf besar semua) untuk konfirmasi:
+            </label>
+            <input
+              type="text"
+              value={bulkDeleteConfirmText}
+              onChange={(e) => setBulkDeleteConfirmText(e.target.value)}
+              placeholder="HAPUS"
+              disabled={isBulkDeleting}
+              autoFocus
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-mono tracking-wider text-slate-900 dark:text-slate-100 focus:border-red-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800 pt-3">
+            <button
+              type="button"
+              disabled={isBulkDeleting}
+              onClick={() => {
+                setBulkDeleteOpen(false);
+                setBulkDeleteConfirmText('');
+              }}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleteConfirmText !== 'HAPUS' || isBulkDeleting}
+              onClick={() => void handleConfirmBulkPermanentDelete()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer tabular-nums"
+            >
+              {isBulkDeleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {isBulkDeleting
+                ? 'Menghapus...'
+                : `Hapus Permanen (${selectedTrashIds.size})`}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };
