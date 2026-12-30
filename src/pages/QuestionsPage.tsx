@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SearchableSelect } from '../components/SearchableSelect';
 import {
   ArrowDown,
@@ -123,6 +123,8 @@ export const QuestionsPage: React.FC = () => {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [emptyGroupConfirmOpen, setEmptyGroupConfirmOpen] = useState(false);
   const [isEmptyingGroup, setIsEmptyingGroup] = useState(false);
+  const folderHeaderRef = useRef<HTMLDivElement | null>(null);
+  const [compactFolderActions, setCompactFolderActions] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'question'; question: Question }
@@ -199,6 +201,40 @@ export const QuestionsPage: React.FC = () => {
         : null,
     [folderSections, selectedGroupId]
   );
+
+  const showEmptyGroupButton =
+    Boolean(selectedFolder && !selectedFolder.isVirtual) &&
+    currentUser?.role === 'SuperAdmin' &&
+    (selectedFolder?.totalCount || 0) > 0;
+
+  useEffect(() => {
+    const el = folderHeaderRef.current;
+    if (!selectedFolder || !el) return;
+
+    const baseWidth = selectedFolder.isVirtual
+      ? 520 // Kembali + Lihat dalam Tabel + Download Excel + icon + padding
+      : showEmptyGroupButton
+        ? 980 // Kembali + 5 labeled buttons + icon + padding
+        : 810; // Kembali + 4 labeled buttons + icon + padding
+    const titleReserve = Math.min(480, Math.max(260, selectedFolder.name.length * 8.5));
+    const minRequiredWidth = baseWidth + titleReserve;
+
+    const evaluate = (width: number) => {
+      setCompactFolderActions(width < minRequiredWidth);
+    };
+
+    evaluate(el.getBoundingClientRect().width);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (typeof width === 'number') {
+        evaluate(width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [selectedFolder, showEmptyGroupButton]);
 
   const globalFilterFields = useMemo<TableFilterField[]>(
     () => [
@@ -1144,17 +1180,24 @@ export const QuestionsPage: React.FC = () => {
       ) : selectedFolder ? (
         /* LEVEL 2: SUB-VIEW KHUSUS KELOMPOK PERTANYAAN */
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-4 py-3.5 sm:px-5 sm:py-4">
+          <div
+            ref={folderHeaderRef}
+            className="flex flex-col sm:flex-row sm:flex-nowrap sm:items-center justify-between gap-3 sm:gap-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 px-4 py-3.5 sm:px-5 sm:py-4"
+          >
             <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3.5">
               <button
                 type="button"
                 onClick={exitFolder}
                 aria-label="Kembali"
                 title="Kembali"
-                className="inline-flex h-9 w-9 sm:w-auto shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
+                className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap ${
+                  compactFolderActions ? 'w-9' : 'w-9 sm:w-auto sm:px-3'
+                }`}
               >
-                <ArrowLeft className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                <span className="hidden sm:inline">Kembali</span>
+                <ArrowLeft className="h-4 w-4 shrink-0" />
+                {!compactFolderActions && (
+                  <span className="hidden sm:inline">Kembali</span>
+                )}
               </button>
 
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-orange-200 dark:border-orange-800/70 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
@@ -1178,7 +1221,10 @@ export const QuestionsPage: React.FC = () => {
                     {selectedFolder.name}
                   </span>
                 </nav>
-                <h2 className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                <h2
+                  title={selectedFolder.name}
+                  className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100 truncate"
+                >
                   {selectedFolder.name}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
@@ -1207,7 +1253,7 @@ export const QuestionsPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex w-full sm:w-auto flex-wrap items-center justify-start sm:justify-end gap-2 sm:ml-auto">
+            <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() =>
@@ -1226,7 +1272,9 @@ export const QuestionsPage: React.FC = () => {
                     ? 'Tampilan Ringkas'
                     : 'Lihat dalam Tabel'
                 }
-                className={`inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border sm:px-3.5 text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  compactFolderActions ? 'w-9' : 'w-9 sm:w-auto sm:px-3.5'
+                } ${
                   folderViewMode === 'table'
                     ? 'border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300'
@@ -1234,13 +1282,17 @@ export const QuestionsPage: React.FC = () => {
               >
                 {folderViewMode === 'table' ? (
                   <>
-                    <LayoutList className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                    <span className="hidden sm:inline">Tampilan Ringkas</span>
+                    <LayoutList className="h-4 w-4 shrink-0" />
+                    {!compactFolderActions && (
+                      <span className="hidden sm:inline">Tampilan Ringkas</span>
+                    )}
                   </>
                 ) : (
                   <>
-                    <Table2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
-                    <span className="hidden sm:inline">Lihat dalam Tabel</span>
+                    <Table2 className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                    {!compactFolderActions && (
+                      <span className="hidden sm:inline">Lihat dalam Tabel</span>
+                    )}
                   </>
                 )}
               </button>
@@ -1288,10 +1340,14 @@ export const QuestionsPage: React.FC = () => {
                     `${orderedQuestions.length} soal diekspor ke ${fileName} (format sama dengan template Import Soal).`
                   );
                 }}
-                className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-emerald-300 dark:hover:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-emerald-300 dark:hover:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  compactFolderActions ? 'w-9' : 'w-9 sm:w-auto sm:px-3.5'
+                }`}
               >
-                <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
-                <span className="hidden sm:inline">Download Excel</span>
+                <Download className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                {!compactFolderActions && (
+                  <span className="hidden sm:inline">Download Excel</span>
+                )}
               </button>
               {!selectedFolder.isVirtual && (
                 <>
@@ -1300,20 +1356,28 @@ export const QuestionsPage: React.FC = () => {
                     aria-label="Import Soal"
                     title="Import Soal"
                     onClick={() => setImportModalOpen(true)}
-                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                    className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap ${
+                      compactFolderActions ? 'w-9' : 'w-9 sm:w-auto sm:px-3.5'
+                    }`}
                   >
-                    <Upload className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
-                    <span className="hidden sm:inline">Import Soal</span>
+                    <Upload className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                    {!compactFolderActions && (
+                      <span className="hidden sm:inline">Import Soal</span>
+                    )}
                   </button>
                   <button
                     type="button"
                     aria-label="Pengaturan Kelompok"
                     title="Pengaturan Kelompok"
                     onClick={openGroupSettings}
-                    className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap"
+                    className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:border-orange-200 dark:hover:border-orange-800 hover:bg-orange-50 dark:hover:bg-orange-950/40 hover:text-orange-700 dark:hover:text-orange-300 cursor-pointer whitespace-nowrap ${
+                      compactFolderActions ? 'w-9' : 'w-9 sm:w-auto sm:px-3.5'
+                    }`}
                   >
-                    <Settings className="h-4 w-4 sm:h-3.5 sm:w-3.5 text-slate-500 dark:text-slate-400" />
-                    <span className="hidden sm:inline">Pengaturan Kelompok</span>
+                    <Settings className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                    {!compactFolderActions && (
+                      <span className="hidden sm:inline">Pengaturan Kelompok</span>
+                    )}
                   </button>
                   {currentUser?.role === 'SuperAdmin' &&
                     selectedFolder.totalCount > 0 && (
@@ -1322,10 +1386,14 @@ export const QuestionsPage: React.FC = () => {
                         aria-label="Kosongkan Semua Pertanyaan"
                         title="Kosongkan Semua Pertanyaan (Khusus SuperAdmin)"
                         onClick={() => setEmptyGroupConfirmOpen(true)}
-                        className="inline-flex h-9 w-9 sm:w-auto items-center justify-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-white dark:bg-slate-900 sm:px-3.5 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer whitespace-nowrap"
+                        className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800/70 bg-white dark:bg-slate-900 text-xs font-semibold text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer whitespace-nowrap ${
+                          compactFolderActions ? 'w-9' : 'w-9 sm:w-auto sm:px-3.5'
+                        }`}
                       >
-                        <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                        <span className="hidden sm:inline">Kosongkan Semua</span>
+                        <Trash2 className="h-4 w-4 shrink-0" />
+                        {!compactFolderActions && (
+                          <span className="hidden sm:inline">Kosongkan Semua</span>
+                        )}
                       </button>
                     )}
                 </>
