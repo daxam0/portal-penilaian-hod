@@ -968,6 +968,14 @@ export const DashboardPage: React.FC = () => {
     return Boolean(row.psychometricProfile.show_profile_to_participant);
   };
 
+  const canSeeGroupPsychometricProfile = (
+    prof?: import('../types').PsychometricProfileResult | null
+  ) => {
+    if (!prof) return false;
+    if (currentUser.role === 'SuperAdmin' || currentUser.role === 'Admin') return true;
+    return Boolean(prof.show_profile_to_participant);
+  };
+
   const currentUserStore = db.stores.find((s) => s.id === currentUser.store_id);
   const currentUserStoreLabel = currentUserStore
     ? formatStoreLabel(currentUserStore)
@@ -2209,18 +2217,47 @@ export const DashboardPage: React.FC = () => {
                 <div className="space-y-2.5">
                   {detailRow.groupBreakdowns.map((gb, gbIdx) => {
                     const isQual = gb.rule_type === 'excluded_qualitative';
+                    const isGroupPsych =
+                      gb.effective_mode === 'Psikotest / Profiling Dimensi' &&
+                      Boolean(gb.psychometric_profile);
+                    const showGroupPsych =
+                      isGroupPsych &&
+                      canSeeGroupPsychometricProfile(gb.psychometric_profile);
+                    const modeBadgeLabel = isQual
+                      ? 'Kualitatif'
+                      : gb.effective_mode === 'Psikotest / Profiling Dimensi'
+                        ? 'Psikotest'
+                        : gb.effective_mode === 'Batas Aman'
+                          ? 'Batas Aman'
+                          : gb.effective_mode === 'Matriks Interval'
+                            ? 'Interval'
+                            : null;
+                    const modeBadgeClass = isQual
+                      ? 'bg-slate-200/80 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                      : gb.effective_mode === 'Psikotest / Profiling Dimensi'
+                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300';
                     const barPct =
                       gb.score !== null ? Math.max(0, Math.min(100, gb.score)) : 0;
                     return (
                       <div
                         key={gb.question_group_id}
-                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 space-y-1.5"
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 space-y-2"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                              A{gbIdx + 1}. {gb.group_name}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                                A{gbIdx + 1}. {gb.group_name}
+                              </p>
+                              {modeBadgeLabel && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${modeBadgeClass}`}
+                                >
+                                  {modeBadgeLabel}
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               {isQual
                                 ? `${gb.target_summary}${gb.excluded_essay_count > 0 ? ` · ${gb.excluded_essay_count} soal esai` : ''}`
@@ -2278,6 +2315,71 @@ export const DashboardPage: React.FC = () => {
                               }`}
                               style={{ width: `${barPct}%` }}
                             />
+                          </div>
+                        )}
+                        {showGroupPsych && gb.psychometric_profile && (
+                          <div className="mt-1 rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-white dark:bg-slate-900 p-2.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span className="font-semibold text-indigo-800 dark:text-indigo-300">
+                                Profil Dominan: {gb.psychometric_profile.dominant_title}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                                {gb.psychometric_profile.display_total_label}
+                              </span>
+                            </div>
+                            {gb.psychometric_profile.critical_warnings.length > 0 && (
+                              <div className="rounded border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-1.5 text-[10px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                                {gb.psychometric_profile.critical_warnings.map(
+                                  (w, wIdx) => (
+                                    <div key={wIdx}>• {w}</div>
+                                  )
+                                )}
+                              </div>
+                            )}
+                            {gb.psychometric_profile.dimensions.length > 0 && (
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                {gb.psychometric_profile.dimensions.map((dim) => (
+                                  <div
+                                    key={dim.sub_category_id}
+                                    className="rounded border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 px-2.5 py-1.5 space-y-1"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                        {dim.code ? `${dim.code} · ` : ''}
+                                        {dim.name}
+                                      </span>
+                                      <span className="font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-300 shrink-0">
+                                        {dim.average_score.toFixed(2)} ({dim.normalized_score}%)
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                                      <span
+                                        className={
+                                          dim.is_passing_dimension
+                                            ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                            : 'text-red-700 dark:text-red-400 font-medium'
+                                        }
+                                      >
+                                        {dim.standard_label}
+                                      </span>
+                                      {dim.is_critical && dim.critical_status && (
+                                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                          {dim.critical_status}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {gb.psychometric_profile.recommendation && (
+                              <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                                <strong className="text-slate-700 dark:text-slate-300">
+                                  Rekomendasi:
+                                </strong>{' '}
+                                {gb.psychometric_profile.recommendation}
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>

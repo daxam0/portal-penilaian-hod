@@ -360,9 +360,13 @@ export interface QuestionGroupStandardRule {
   id: string;
   question_group_id: string;
   rule_type: QuestionGroupStandardRuleType;
+  /** Optional independent mode per question group; undefined inherits parent standard.mode */
+  mode?: StandardMode;
   score_scale?: StandardScoreScale;
   passing_score?: number;
   intervals?: StandardInterval[];
+  /** Used when effective mode is 'Psikotest / Profiling Dimensi' */
+  psychometric_config?: PsychometricStandardConfig | null;
   note?: string;
 }
 
@@ -375,9 +379,11 @@ export interface QuestionGroupScoreBreakdown {
   answered_count: number;
   excluded_essay_count: number;
   rule_type: QuestionGroupStandardRuleType;
+  effective_mode?: StandardMode;
   standard_label: string;
   target_summary: string;
   is_passing: boolean | null; // null for qualitative / no numeric score
+  psychometric_profile?: PsychometricProfileResult | null;
 }
 
 export interface AssessmentStandard {

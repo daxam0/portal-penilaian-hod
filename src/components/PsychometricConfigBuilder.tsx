@@ -203,6 +203,8 @@ interface PsychometricConfigBuilderProps {
   onChangeIntervals: (next: StandardInterval[]) => void;
   onChangeConfig: (next: PsychometricStandardConfig) => void;
   onRequestDeleteInterval?: (inv: StandardInterval) => void;
+  /** When embedded inside a question group rule (A1..An), lock the dimension source to this group */
+  lockedQuestionGroupId?: string;
 }
 
 export const PsychometricConfigBuilder: React.FC<PsychometricConfigBuilderProps> = ({
@@ -212,12 +214,14 @@ export const PsychometricConfigBuilder: React.FC<PsychometricConfigBuilderProps>
   onChangeIntervals,
   onChangeConfig,
   onRequestDeleteInterval,
+  lockedQuestionGroupId,
 }) => {
   const [expandedOverrideIds, setExpandedOverrideIds] = useState<string[]>([]);
+  const effectiveGroupId = lockedQuestionGroupId || config.question_group_id;
 
   const selectedGroup = useMemo(
-    () => questionGroups.find((g) => g.id === config.question_group_id) || null,
-    [questionGroups, config.question_group_id]
+    () => questionGroups.find((g) => g.id === effectiveGroupId) || null,
+    [questionGroups, effectiveGroupId]
   );
 
   const subCategories = useMemo<QuestionSubCategory[]>(
@@ -407,26 +411,39 @@ export const PsychometricConfigBuilder: React.FC<PsychometricConfigBuilderProps>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Kelompok Pertanyaan Sumber Dimensi *
             </label>
-            <SearchableSelect
-              ariaLabel="Kelompok Pertanyaan Sumber Dimensi"
-              value={config.question_group_id}
-              onChange={(val) => handleGroupChange(val)}
-              options={[
-                { value: '', label: '-- Pilih Kelompok Pertanyaan --' },
-                ...subCatGroups.map((g) => ({
-                  value: g.id,
-                  label: `${g.name} (${g.sub_categories?.length || 0} Dimensi)`,
-                  sublabel: 'Aktif Sub-Kategori / Dimensi',
-                })),
-                ...otherGroups.map((g) => ({
-                  value: g.id,
-                  label: g.name,
-                  sublabel: 'Belum Aktif Sub-Kategori',
-                })),
-              ]}
-              searchPlaceholder="Cari kelompok pertanyaan..."
-              searchable={true}
-            />
+            {lockedQuestionGroupId ? (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs text-slate-800 dark:text-slate-200">
+                <div className="font-semibold">
+                  {selectedGroup?.name || 'Kelompok belum dipilih'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedGroup?.enable_sub_categories
+                    ? `${selectedGroup.sub_categories?.length || 0} Dimensi / Sub-Kategori aktif · Terkunci ke kelompok baris ini`
+                    : 'Belum mengaktifkan Sub-Kategori / Dimensi · Terkunci ke kelompok baris ini'}
+                </div>
+              </div>
+            ) : (
+              <SearchableSelect
+                ariaLabel="Kelompok Pertanyaan Sumber Dimensi"
+                value={config.question_group_id}
+                onChange={(val) => handleGroupChange(val)}
+                options={[
+                  { value: '', label: '-- Pilih Kelompok Pertanyaan --' },
+                  ...subCatGroups.map((g) => ({
+                    value: g.id,
+                    label: `${g.name} (${g.sub_categories?.length || 0} Dimensi)`,
+                    sublabel: 'Aktif Sub-Kategori / Dimensi',
+                  })),
+                  ...otherGroups.map((g) => ({
+                    value: g.id,
+                    label: g.name,
+                    sublabel: 'Belum Aktif Sub-Kategori',
+                  })),
+                ]}
+                searchPlaceholder="Cari kelompok pertanyaan..."
+                searchable={true}
+              />
+            )}
           </div>
 
           <div className="md:col-span-6">

@@ -22,6 +22,7 @@ import type {
   SchedulePeriodType,
   ScheduledAssessment,
   StandardInterval,
+  StandardMode,
   StandardScoreScale,
 } from '../types';
 import {
@@ -423,7 +424,8 @@ export function evaluatePsychometricProfile(
   db: AppDatabaseState,
   standard: AssessmentStandard,
   presenceScore: number | null,
-  presenceScoringMode: PresenceScoringMode = 'weighted_80_20'
+  presenceScoringMode: PresenceScoringMode = 'weighted_80_20',
+  filterQuestionGroupId?: string
 ): PsychometricProfileResult | null {
   const cfg = standard.psychometric_config;
   if (!cfg) return null;
@@ -439,6 +441,9 @@ export function evaluatePsychometricProfile(
     for (const ans of asg.answers) {
       const q = db.questions.find((item) => item.id === ans.question_id);
       if (!q) continue;
+      if (filterQuestionGroupId && q.question_group_id !== filterQuestionGroupId) {
+        continue;
+      }
 
       if (q.type === 'Essay') {
         if (cfg.exclude_essay_from_total) {
@@ -530,7 +535,8 @@ export function evaluatePsychometricProfile(
   let wasDowngradedByCritical = false;
 
   // Layer 2: Dimensions / Sub-Categories
-  const sourceGroup = db.question_groups.find((g) => g.id === cfg.question_group_id);
+  const sourceGroupId = filterQuestionGroupId || cfg.question_group_id;
+  const sourceGroup = db.question_groups.find((g) => g.id === sourceGroupId);
   const orderedSubCategories: QuestionSubCategory[] = [
     ...(sourceGroup?.sub_categories || []),
   ].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
@@ -1030,11 +1036,7 @@ export function computeQuestionGroupBreakdowns(
   standard: AssessmentStandard | undefined,
   assessment: Assessment
 ): QuestionGroupScoreBreakdown[] {
-  if (
-    !standard ||
-    standard.mode === 'Psikotest / Profiling Dimensi' ||
-    !standard.use_group_standards
-  ) {
+  if (!standard || !standard.use_group_standards) {
     return [];
   }
 
@@ -1160,15 +1162,20 @@ export function computeQuestionGroupBreakdowns(
           )
         : null;
 
+    const effectiveMode: StandardMode =
+      effectiveRuleType === 'custom' && rule?.mode ? rule.mode : standard.mode;
+
     const ruleScale =
-      effectiveRuleType === 'custom'
-        ? resolveEffectiveStandardScale(
-            standard,
-            rule?.score_scale,
-            standard.mode,
-            rule?.passing_score
-          )
-        : mainScale;
+      effectiveMode === 'Psikotest / Profiling Dimensi'
+        ? '0-100'
+        : effectiveRuleType === 'custom'
+          ? resolveEffectiveStandardScale(
+              standard,
+              rule?.score_scale,
+              effectiveMode,
+              rule?.passing_score
+            )
+          : mainScale;
 
     if (effectiveRuleType === 'excluded_qualitative') {
       breakdowns.push({
@@ -1180,11 +1187,65 @@ export function computeQuestionGroupBreakdowns(
         answered_count: answeredCount,
         excluded_essay_count: excludedEssayCount || (groupIsOnlyEssay ? groupQuestions.length : 0),
         rule_type: 'excluded_qualitative',
+        effective_mode: effectiveMode,
         standard_label: 'Kualitatif (Tanpa Standar)',
         target_summary: rule?.note?.trim() || 'Penilaian kualitatif',
         is_passing: null,
       });
       continue;
+    }
+
+    // Per-group Psychometric / Profiling Dimensi evaluation (strictly isolated to this group's questions)
+    if (effectiveMode === 'Psikotest / Profiling Dimensi') {
+      const groupPsychCfg =
+        effectiveRuleType === 'custom'
+          ? rule?.psychometric_config
+          : standard.psychometric_config;
+
+      if (groupPsychCfg) {
+        const syntheticStandard: AssessmentStandard = {
+          ...standard,
+          mode: 'Psikotest / Profiling Dimensi',
+          score_scale: '0-100',
+          intervals:
+            effectiveRuleType === 'custom' && rule?.intervals && rule.intervals.length > 0
+              ? rule.intervals
+              : standard.intervals || [],
+          psychometric_config: {
+            ...groupPsychCfg,
+            question_group_id: gid,
+          },
+        };
+        const psychRes = evaluatePsychometricProfile(
+          completedAssignments,
+          db,
+          syntheticStandard,
+          null,
+          'weighted_80_20',
+          gid
+        );
+        if (psychRes && answeredCount > 0) {
+          breakdowns.push({
+            question_group_id: gid,
+            group_name: groupName,
+            score: psychRes.normalized_total_score,
+            score_scale: '0-100',
+            score_in_scale: psychRes.normalized_total_score,
+            answered_count: answeredCount,
+            excluded_essay_count: psychRes.excluded_essay_count || excludedEssayCount,
+            rule_type: effectiveRuleType,
+            effective_mode: 'Psikotest / Profiling Dimensi',
+            standard_label: psychRes.final_readiness_label,
+            target_summary:
+              psychRes.total_score_mode === 'raw_sum'
+                ? `Psikotest · Skor Mentah (${psychRes.display_total_label})`
+                : 'Psikotest · Profiling Dimensi (0–100)',
+            is_passing: psychRes.is_passing,
+            psychometric_profile: psychRes,
+          });
+          continue;
+        }
+      }
     }
 
     if (avgScore100 === null) {
@@ -1197,6 +1258,7 @@ export function computeQuestionGroupBreakdowns(
         answered_count: answeredCount,
         excluded_essay_count: excludedEssayCount,
         rule_type: effectiveRuleType,
+        effective_mode: effectiveMode,
         standard_label: 'Belum Ada Skor',
         target_summary: '-',
         is_passing: null,
@@ -1204,18 +1266,25 @@ export function computeQuestionGroupBreakdowns(
       continue;
     }
 
+    const fallbackEvalMode: StandardMode =
+      effectiveMode === 'Psikotest / Profiling Dimensi'
+        ? 'Matriks Interval'
+        : effectiveMode;
+
     const evalRes =
       effectiveRuleType === 'custom'
         ? evaluateRuleByMode(
             avgScore100,
-            standard.mode,
+            fallbackEvalMode,
             ruleScale,
             rule?.passing_score,
             rule?.intervals
           )
         : evaluateRuleByMode(
             avgScore100,
-            standard.mode,
+            standard.mode === 'Psikotest / Profiling Dimensi'
+              ? 'Matriks Interval'
+              : standard.mode,
             mainScale,
             standard.passing_score,
             standard.intervals
@@ -1231,6 +1300,7 @@ export function computeQuestionGroupBreakdowns(
       answered_count: answeredCount,
       excluded_essay_count: excludedEssayCount,
       rule_type: effectiveRuleType,
+      effective_mode: effectiveMode,
       standard_label: evalRes.label,
       target_summary: evalRes.targetSummary,
       is_passing: evalRes.isPassing,
@@ -1440,9 +1510,12 @@ export function computeStandaloneRecap(
           scale: '0-100' as StandardScoreScale,
         }
       : evaluateStandard(effectiveFinalScore, standard);
-    const groupBreakdowns = psychometricProfile
-      ? []
-      : computeQuestionGroupBreakdowns(completedAssignments, db, standard, assessment);
+    const groupBreakdowns = computeQuestionGroupBreakdowns(
+      completedAssignments,
+      db,
+      standard,
+      assessment
+    );
     const evaluatedGroupCount = groupBreakdowns.filter((b) => b.is_passing !== null).length;
     const failingGroupCount = groupBreakdowns.filter((b) => b.is_passing === false).length;
 

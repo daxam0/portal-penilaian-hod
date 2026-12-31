@@ -20,6 +20,17 @@ function canIncludePsychometricInExport(
   return Boolean(row.psychometricProfile.show_profile_to_participant);
 }
 
+function canIncludeSpecificPsychometric(
+  prof: StandaloneScoreRow['psychometricProfile'] | null | undefined,
+  viewerRole?: UserRole
+): boolean {
+  if (!prof) return false;
+  if (!viewerRole || viewerRole === 'SuperAdmin' || viewerRole === 'Admin') {
+    return true;
+  }
+  return Boolean(prof.show_profile_to_participant);
+}
+
 export function exportStandaloneToExcel(
   rows: StandaloneScoreRow[],
   filename = 'Rekap_Penilaian_HOD.xlsx',
@@ -27,6 +38,11 @@ export function exportStandaloneToExcel(
 ) {
   const hasVisiblePsychometric = rows.some((r) =>
     canIncludePsychometricInExport(r, viewerRole)
+  );
+  const hasAnyVisibleGroupPsych = rows.some((r) =>
+    (r.groupBreakdowns || []).some((gb) =>
+      canIncludeSpecificPsychometric(gb.psychometric_profile, viewerRole)
+    )
   );
   const hasGroupBreakdowns = rows.some(
     (r) => Array.isArray(r.groupBreakdowns) && r.groupBreakdowns.length > 0
@@ -109,6 +125,10 @@ export function exportStandaloneToExcel(
               : gb.rule_type === 'excluded_qualitative'
                 ? 'Kualitatif'
                 : 'Belum Ada Skor';
+        const modeLabel =
+          gb.rule_type === 'excluded_qualitative'
+            ? 'Kualitatif / Esai'
+            : gb.effective_mode || '-';
         groupRows.push({
           NIP: r.employee.nip,
           Nama: r.employee.name,
@@ -119,6 +139,7 @@ export function exportStandaloneToExcel(
           'Status Utama (A)': r.standardLabel,
           'Kelompok Pertanyaan': gb.group_name,
           'Aturan Standar': ruleLabel,
+          'Mode Standar': modeLabel,
           'Jumlah Soal Dinilai': gb.answered_count,
           'Esai Kualitatif': gb.excluded_essay_count,
           'Skor (0-100)': gb.score ?? '-',
@@ -138,33 +159,64 @@ export function exportStandaloneToExcel(
     }
   }
 
-  if (hasVisiblePsychometric) {
+  if (hasVisiblePsychometric || hasAnyVisibleGroupPsych) {
     const dimRows: Record<string, string | number>[] = [];
     for (const r of rows) {
-      if (!canIncludePsychometricInExport(r, viewerRole) || !r.psychometricProfile) {
-        continue;
+      if (canIncludePsychometricInExport(r, viewerRole) && r.psychometricProfile) {
+        const prof = r.psychometricProfile;
+        for (const dim of prof.dimensions) {
+          dimRows.push({
+            NIP: r.employee.nip,
+            Nama: r.employee.name,
+            Jabatan: r.positionName,
+            Toko: r.storeName,
+            Penilaian: r.assessmentName,
+            Periode: r.periodLabel,
+            'Kelompok Pertanyaan': 'Standar Utama (A)',
+            'Readiness Akhir': prof.final_readiness_label,
+            'Kode Dimensi': dim.code,
+            'Nama Dimensi': dim.name,
+            'Jumlah Soal': dim.answered_count,
+            'Skor Mentah': dim.raw_sum,
+            'Skor Maks': dim.max_raw_sum,
+            'Rata-Rata': dim.average_score,
+            'Normalisasi (%)': dim.normalized_score,
+            'Standar Dimensi': dim.standard_label,
+            'Dimensi Kritis': dim.is_critical ? 'Ya' : 'Tidak',
+            'Status Kritis': dim.critical_status || '-',
+          });
+        }
       }
-      const prof = r.psychometricProfile;
-      for (const dim of prof.dimensions) {
-        dimRows.push({
-          NIP: r.employee.nip,
-          Nama: r.employee.name,
-          Jabatan: r.positionName,
-          Toko: r.storeName,
-          Penilaian: r.assessmentName,
-          Periode: r.periodLabel,
-          'Readiness Akhir': prof.final_readiness_label,
-          'Kode Dimensi': dim.code,
-          'Nama Dimensi': dim.name,
-          'Jumlah Soal': dim.answered_count,
-          'Skor Mentah': dim.raw_sum,
-          'Skor Maks': dim.max_raw_sum,
-          'Rata-Rata': dim.average_score,
-          'Normalisasi (%)': dim.normalized_score,
-          'Standar Dimensi': dim.standard_label,
-          'Dimensi Kritis': dim.is_critical ? 'Ya' : 'Tidak',
-          'Status Kritis': dim.critical_status || '-',
-        });
+      for (const gb of r.groupBreakdowns || []) {
+        if (
+          !gb.psychometric_profile ||
+          !canIncludeSpecificPsychometric(gb.psychometric_profile, viewerRole)
+        ) {
+          continue;
+        }
+        const gProf = gb.psychometric_profile;
+        for (const dim of gProf.dimensions) {
+          dimRows.push({
+            NIP: r.employee.nip,
+            Nama: r.employee.name,
+            Jabatan: r.positionName,
+            Toko: r.storeName,
+            Penilaian: r.assessmentName,
+            Periode: r.periodLabel,
+            'Kelompok Pertanyaan': gb.group_name,
+            'Readiness Akhir': gProf.final_readiness_label,
+            'Kode Dimensi': dim.code,
+            'Nama Dimensi': dim.name,
+            'Jumlah Soal': dim.answered_count,
+            'Skor Mentah': dim.raw_sum,
+            'Skor Maks': dim.max_raw_sum,
+            'Rata-Rata': dim.average_score,
+            'Normalisasi (%)': dim.normalized_score,
+            'Standar Dimensi': dim.standard_label,
+            'Dimensi Kritis': dim.is_critical ? 'Ya' : 'Tidak',
+            'Status Kritis': dim.critical_status || '-',
+          });
+        }
       }
     }
     if (dimRows.length > 0) {

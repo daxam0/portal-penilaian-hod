@@ -2373,14 +2373,10 @@ export async function syncDatabaseDiffToSupabase(
             st.mode === 'Psikotest / Profiling Dimensi'
               ? (st.psychometric_config ?? null)
               : null,
-          use_group_standards:
-            st.mode !== 'Psikotest / Profiling Dimensi'
-              ? Boolean(st.use_group_standards)
-              : false,
-          question_group_standards:
-            st.mode !== 'Psikotest / Profiling Dimensi' && st.use_group_standards
-              ? st.question_group_standards || []
-              : [],
+          use_group_standards: Boolean(st.use_group_standards),
+          question_group_standards: st.use_group_standards
+            ? st.question_group_standards || []
+            : [],
           deleted_at: null,
         };
       }),

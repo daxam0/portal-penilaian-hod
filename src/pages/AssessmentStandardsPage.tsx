@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Award,
+  ChevronDown,
   ChevronRight,
   Copy,
   Edit2,
@@ -167,6 +168,7 @@ export const AssessmentStandardsPage: React.FC = () => {
   const [groupFormNotes, setGroupFormNotes] = useState('');
   const [groupFormDefaultQgs, setGroupFormDefaultQgs] = useState<string[]>([]);
   const [syncGroupBlueprint, setSyncGroupBlueprint] = useState(true);
+  const [expandedGroupPsychIds, setExpandedGroupPsychIds] = useState<string[]>([]);
 
   const [deleteTarget, setDeleteTarget] = useState<{
     type: 'standard' | 'interval';
@@ -569,6 +571,9 @@ export const AssessmentStandardsPage: React.FC = () => {
       ...structuredClone(r),
       id: newUuid(),
       intervals: r.intervals ? cloneIntervalsWithNewIds(r.intervals) : undefined,
+      psychometric_config: r.psychometric_config
+        ? clonePsychometricConfigWithNewIds(r.psychometric_config)
+        : r.psychometric_config,
     }));
 
   const openCreate = (presetGroupId?: string) => {
@@ -956,65 +961,85 @@ export const AssessmentStandardsPage: React.FC = () => {
             }
           }
         }
+      }
 
-        if (item.use_group_standards) {
-          const seenGroups = new Set<string>();
-          for (let gIdx = 0; gIdx < item.question_group_standards.length; gIdx++) {
-            const gr = item.question_group_standards[gIdx];
-            if (!gr.question_group_id) {
-              showToast(
-                'Validasi Standar Kelompok',
-                `Standar #${idx + 1} · Baris kelompok #${gIdx + 1}: Kelompok Pertanyaan wajib dipilih.`,
-                'error'
-              );
-              return;
-            }
-            if (seenGroups.has(gr.question_group_id)) {
-              const gName =
-                db.question_groups.find((g) => g.id === gr.question_group_id)?.name ||
-                gr.question_group_id;
-              showToast(
-                'Validasi Standar Kelompok',
-                `Standar #${idx + 1}: Kelompok "${gName}" dipilih lebih dari satu kali.`,
-                'error'
-              );
-              return;
-            }
-            seenGroups.add(gr.question_group_id);
+      if (item.use_group_standards) {
+        const seenGroups = new Set<string>();
+        for (let gIdx = 0; gIdx < item.question_group_standards.length; gIdx++) {
+          const gr = item.question_group_standards[gIdx];
+          if (!gr.question_group_id) {
+            showToast(
+              'Validasi Standar Kelompok',
+              `Standar #${idx + 1} · Baris kelompok #${gIdx + 1}: Kelompok Pertanyaan wajib dipilih.`,
+              'error'
+            );
+            return;
+          }
+          if (seenGroups.has(gr.question_group_id)) {
+            const gName =
+              db.question_groups.find((g) => g.id === gr.question_group_id)?.name ||
+              gr.question_group_id;
+            showToast(
+              'Validasi Standar Kelompok',
+              `Standar #${idx + 1}: Kelompok "${gName}" dipilih lebih dari satu kali.`,
+              'error'
+            );
+            return;
+          }
+          seenGroups.add(gr.question_group_id);
 
-            if (gr.rule_type === 'custom') {
-              const gScale = gr.score_scale || item.score_scale;
-              const gMax = getScaleMax(gScale);
-              if (item.mode === 'Batas Aman') {
-                const ps = gr.passing_score ?? getDefaultPassingScore(gScale);
-                if (!Number.isFinite(ps) || ps < 0 || ps > gMax) {
+          if (gr.rule_type === 'custom') {
+            const effMode: StandardMode = gr.mode || item.mode;
+            const gScale = gr.score_scale || item.score_scale;
+            const gMax = getScaleMax(gScale);
+            if (effMode === 'Batas Aman') {
+              const ps = gr.passing_score ?? getDefaultPassingScore(gScale);
+              if (!Number.isFinite(ps) || ps < 0 || ps > gMax) {
+                showToast(
+                  'Validasi Standar Kelompok',
+                  `Standar #${idx + 1} · Baris #${gIdx + 1}: Nilai batas harus di rentang 0–${gMax} (skala ${getScaleLabel(gScale)}).`,
+                  'error'
+                );
+                return;
+              }
+            } else if (effMode === 'Matriks Interval') {
+              const gIntervals = gr.intervals || [];
+              if (gIntervals.length === 0) {
+                showToast(
+                  'Validasi Standar Kelompok',
+                  `Standar #${idx + 1} · Baris #${gIdx + 1}: Minimal 1 interval diperlukan untuk standar khusus.`,
+                  'error'
+                );
+                return;
+              }
+              for (const inv of gIntervals) {
+                if (inv.min_score < 0 || inv.max_score > gMax || inv.min_score > inv.max_score) {
                   showToast(
                     'Validasi Standar Kelompok',
-                    `Standar #${idx + 1} · Baris #${gIdx + 1}: Nilai batas harus di rentang 0–${gMax} (skala ${getScaleLabel(gScale)}).`,
+                    `Standar #${idx + 1} · Baris #${gIdx + 1}: Interval "${inv.label}" harus di rentang 0–${gMax}.`,
                     'error'
                   );
                   return;
                 }
-              } else if (item.mode === 'Matriks Interval') {
-                const gIntervals = gr.intervals || [];
-                if (gIntervals.length === 0) {
-                  showToast(
-                    'Validasi Standar Kelompok',
-                    `Standar #${idx + 1} · Baris #${gIdx + 1}: Minimal 1 interval diperlukan untuk standar khusus.`,
-                    'error'
-                  );
-                  return;
-                }
-                for (const inv of gIntervals) {
-                  if (inv.min_score < 0 || inv.max_score > gMax || inv.min_score > inv.max_score) {
-                    showToast(
-                      'Validasi Standar Kelompok',
-                      `Standar #${idx + 1} · Baris #${gIdx + 1}: Interval "${inv.label}" harus di rentang 0–${gMax}.`,
-                      'error'
-                    );
-                    return;
-                  }
-                }
+              }
+            } else if (effMode === 'Psikotest / Profiling Dimensi') {
+              const gpCfg = gr.psychometric_config;
+              const gpIntervals = gr.intervals || [];
+              if (gpIntervals.length === 0) {
+                showToast(
+                  'Validasi Standar Kelompok',
+                  `Standar #${idx + 1} · Baris #${gIdx + 1} (Psikotest): Minimal 1 interval kelayakan total diperlukan.`,
+                  'error'
+                );
+                return;
+              }
+              if (!gpCfg || (gpCfg.dimension_default_intervals || []).length === 0) {
+                showToast(
+                  'Validasi Standar Kelompok',
+                  `Standar #${idx + 1} · Baris #${gIdx + 1} (Psikotest): Minimal 1 interval standar per dimensi diperlukan.`,
+                  'error'
+                );
+                return;
               }
             }
           }
@@ -1038,20 +1063,31 @@ export const AssessmentStandardsPage: React.FC = () => {
         item.mode === 'Psikotest / Profiling Dimensi'
           ? item.psychometric_config
           : undefined,
-      use_group_standards:
-        item.mode !== 'Psikotest / Profiling Dimensi'
-          ? item.use_group_standards
-          : false,
-      question_group_standards:
-        item.mode !== 'Psikotest / Profiling Dimensi' && item.use_group_standards
-          ? item.question_group_standards
-          : [],
+      use_group_standards: item.use_group_standards,
+      question_group_standards: item.use_group_standards
+        ? item.question_group_standards.map((gr) => {
+            const effMode: StandardMode = gr.mode || item.mode;
+            return {
+              ...gr,
+              psychometric_config:
+                gr.rule_type === 'custom' && effMode === 'Psikotest / Profiling Dimensi'
+                  ? {
+                      ...(gr.psychometric_config ||
+                        createDefaultPsychometricConfig(
+                          db.question_groups,
+                          gr.question_group_id
+                        )),
+                      question_group_id: gr.question_group_id,
+                    }
+                  : gr.psychometric_config,
+            };
+          })
+        : [],
     }));
 
     const blueprintSource = syncGroupBlueprint
       ? recordsToSave.find(
           (r) =>
-            r.mode !== 'Psikotest / Profiling Dimensi' &&
             r.use_group_standards &&
             (r.question_group_standards?.length || 0) > 0
         )
@@ -1248,9 +1284,20 @@ export const AssessmentStandardsPage: React.FC = () => {
               {std.use_group_standards && (std.question_group_standards?.length || 0) > 0 && (() => {
                 const rules = std.question_group_standards || [];
                 const qualCount = rules.filter((r) => r.rule_type === 'excluded_qualitative').length;
+                const psychCount = rules.filter(
+                  (r) => r.rule_type === 'custom' && r.mode === 'Psikotest / Profiling Dimensi'
+                ).length;
                 return (
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {rules.length} kel. turunan{qualCount > 0 ? ` (${qualCount} kualitatif)` : ''}
+                    {rules.length} kel. turunan
+                    {psychCount > 0 ? ` (${psychCount} psikotest` : ''}
+                    {qualCount > 0
+                      ? psychCount > 0
+                        ? `, ${qualCount} kualitatif)`
+                        : ` (${qualCount} kualitatif)`
+                      : psychCount > 0
+                        ? ')'
+                        : ''}
                   </div>
                 );
               })()}
@@ -1280,6 +1327,26 @@ export const AssessmentStandardsPage: React.FC = () => {
                   .map((i) => `${i.min_score}–${i.max_score}: ${i.label}`)
                   .join(' · ')}
               </div>
+              {std.use_group_standards && (std.question_group_standards?.length || 0) > 0 && (() => {
+                const rules = std.question_group_standards || [];
+                const qualCount = rules.filter((r) => r.rule_type === 'excluded_qualitative').length;
+                const psychCount = rules.filter(
+                  (r) => r.rule_type === 'custom' && r.mode === 'Psikotest / Profiling Dimensi'
+                ).length;
+                return (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {rules.length} kel. turunan
+                    {psychCount > 0 ? ` (${psychCount} psikotest` : ''}
+                    {qualCount > 0
+                      ? psychCount > 0
+                        ? `, ${qualCount} kualitatif)`
+                        : ` (${qualCount} kualitatif)`
+                      : psychCount > 0
+                        ? ')'
+                        : ''}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <div className="space-y-0.5">
@@ -1291,9 +1358,20 @@ export const AssessmentStandardsPage: React.FC = () => {
               {std.use_group_standards && (std.question_group_standards?.length || 0) > 0 && (() => {
                 const rules = std.question_group_standards || [];
                 const qualCount = rules.filter((r) => r.rule_type === 'excluded_qualitative').length;
+                const psychCount = rules.filter(
+                  (r) => r.rule_type === 'custom' && r.mode === 'Psikotest / Profiling Dimensi'
+                ).length;
                 return (
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {rules.length} kel. turunan{qualCount > 0 ? ` (${qualCount} kualitatif)` : ''}
+                    {rules.length} kel. turunan
+                    {psychCount > 0 ? ` (${psychCount} psikotest` : ''}
+                    {qualCount > 0
+                      ? psychCount > 0
+                        ? `, ${qualCount} kualitatif)`
+                        : ` (${qualCount} kualitatif)`
+                      : psychCount > 0
+                        ? ')'
+                        : ''}
                   </div>
                 );
               })()}
@@ -2327,467 +2405,6 @@ export const AssessmentStandardsPage: React.FC = () => {
                         </div>
                       )}
 
-                      {item.mode !== 'Psikotest / Profiling Dimensi' && (
-                        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 p-3 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="inline-flex items-center gap-2 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={item.use_group_standards}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  if (
-                                    checked &&
-                                    item.question_group_standards.length === 0 &&
-                                    formState.assessment_group_id
-                                  ) {
-                                    const fromGroup = loadGroupStandardsFromAssessmentGroup(
-                                      formState.assessment_group_id,
-                                      item.score_scale
-                                    );
-                                    updateDraftItem(item.id, {
-                                      use_group_standards: true,
-                                      question_group_standards: fromGroup,
-                                    });
-                                  } else {
-                                    updateDraftItem(item.id, {
-                                      use_group_standards: checked,
-                                    });
-                                  }
-                                }}
-                                className="h-4 w-4 accent-orange-600 rounded"
-                              />
-                              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                                Aktifkan Standar per Kelompok Pertanyaan (A1, A2, A3)
-                              </span>
-                            </label>
-                            {item.use_group_standards && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {(db.assessment_groups.find(
-                                  (g) => g.id === formState.assessment_group_id
-                                )?.default_question_group_ids?.length || 0) > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const fromGroup = loadGroupStandardsFromAssessmentGroup(
-                                        formState.assessment_group_id,
-                                        item.score_scale
-                                      );
-                                      const existingIds = new Set(
-                                        item.question_group_standards.map(
-                                          (r) => r.question_group_id
-                                        )
-                                      );
-                                      const additions = fromGroup.filter(
-                                        (d) => !existingIds.has(d.question_group_id)
-                                      );
-                                      if (additions.length === 0) {
-                                        showToast(
-                                          'Sudah Sinkron',
-                                          'Semua kelompok soal acuan dari Kelompok Penilaian sudah masuk.',
-                                          'info'
-                                        );
-                                        return;
-                                      }
-                                      updateDraftItem(item.id, {
-                                        question_group_standards: [
-                                          ...item.question_group_standards,
-                                          ...additions,
-                                        ],
-                                      });
-                                      showToast(
-                                        'Kelompok Ditambahkan',
-                                        `${additions.length} kelompok soal acuan ditambahkan dari Kelompok Penilaian.`
-                                      );
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                                  >
-                                    <RefreshCw className="h-3 w-3" />
-                                    Ambil dari Kelompok
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const usedIds = new Set(
-                                      item.question_group_standards.map(
-                                        (r) => r.question_group_id
-                                      )
-                                    );
-                                    const nextQg = db.question_groups.find(
-                                      (g) => !usedIds.has(g.id)
-                                    );
-                                    updateDraftItem(item.id, {
-                                      question_group_standards: [
-                                        ...item.question_group_standards,
-                                        {
-                                          id: newUuid(),
-                                          question_group_id: nextQg?.id || '',
-                                          rule_type: 'custom',
-                                          score_scale: undefined,
-                                          passing_score: getDefaultPassingScore(
-                                            item.score_scale
-                                          ),
-                                          intervals: createDefaultIntervals(
-                                            item.score_scale
-                                          ),
-                                          note: '',
-                                        },
-                                      ],
-                                    });
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-md border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                  Tambah Kelompok
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Kelulusan akhir tetap mengikuti <strong>Standar Utama (A)</strong>.
-                            Pilih Kelompok Pertanyaan langsung di sini sebagai acuan Kelompok
-                            Penilaian dan indikator capaian (mode <strong>{item.mode}</strong>).
-                          </p>
-
-                          {item.use_group_standards && (
-                            <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={syncGroupBlueprint}
-                                onChange={(e) => setSyncGroupBlueprint(e.target.checked)}
-                                className="h-3.5 w-3.5 accent-orange-600 rounded"
-                              />
-                              <span>
-                                Perbarui daftar kelompok soal acuan di{' '}
-                                <strong>Kelompok Penilaian</strong> saat disimpan (otomatis
-                                mengisi blok soal Master Penilaian baru)
-                              </span>
-                            </label>
-                          )}
-
-                          {item.use_group_standards && (
-                            <div className="space-y-2.5">
-                              {item.question_group_standards.length === 0 ? (
-                                <p className="rounded-md border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                  Belum ada kelompok pertanyaan dipilih. Klik{' '}
-                                  <strong>+ Tambah Kelompok</strong> untuk memilih langsung.
-                                </p>
-                              ) : (
-                                item.question_group_standards.map((gr, gIdx) => {
-                                  const effectiveRuleScale =
-                                    gr.score_scale || item.score_scale;
-                                  const ruleScaleMax = getScaleMax(effectiveRuleScale);
-                                  const ruleIntervals =
-                                    gr.intervals && gr.intervals.length > 0
-                                      ? gr.intervals
-                                      : createDefaultIntervals(effectiveRuleScale);
-
-                                  const updateRule = (
-                                    patch: Partial<QuestionGroupStandardRule>
-                                  ) => {
-                                    const nextRules = [...item.question_group_standards];
-                                    nextRules[gIdx] = { ...gr, ...patch };
-                                    updateDraftItem(item.id, {
-                                      question_group_standards: nextRules,
-                                    });
-                                  };
-
-                                  return (
-                                    <div
-                                      key={gr.id}
-                                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-2"
-                                    >
-                                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
-                                        <div className="sm:col-span-5">
-                                          <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                            Kelompok Pertanyaan (A{gIdx + 1})
-                                          </label>
-                                          <SearchableSelect
-                                            ariaLabel={`Kelompok Pertanyaan A${gIdx + 1}`}
-                                            value={gr.question_group_id}
-                                            onChange={(val) =>
-                                              updateRule({ question_group_id: val })
-                                            }
-                                            options={db.question_groups.map((qg) => ({
-                                              value: qg.id,
-                                              label: qg.name,
-                                            }))}
-                                            searchPlaceholder="Cari kelompok pertanyaan..."
-                                          />
-                                        </div>
-                                        <div className="sm:col-span-4">
-                                          <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                            Aturan Standar
-                                          </label>
-                                          <select
-                                            value={gr.rule_type}
-                                            onChange={(e) => {
-                                              const nextType = e.target
-                                                .value as QuestionGroupStandardRuleType;
-                                              updateRule({
-                                                rule_type: nextType,
-                                                passing_score:
-                                                  gr.passing_score ??
-                                                  getDefaultPassingScore(
-                                                    effectiveRuleScale
-                                                  ),
-                                                intervals:
-                                                  gr.intervals && gr.intervals.length > 0
-                                                    ? gr.intervals
-                                                    : createDefaultIntervals(
-                                                        effectiveRuleScale
-                                                      ),
-                                              });
-                                            }}
-                                            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs"
-                                          >
-                                            <option value="custom">Standar Khusus</option>
-                                            <option value="inherit_main">
-                                              Ikuti Standar Utama
-                                            </option>
-                                            <option value="excluded_qualitative">
-                                              Kualitatif / Esai (Tanpa Standar)
-                                            </option>
-                                          </select>
-                                        </div>
-                                        <div className="sm:col-span-2">
-                                          {gr.rule_type === 'custom' && (
-                                            <>
-                                              <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
-                                                Skala
-                                              </label>
-                                              <select
-                                                value={gr.score_scale || ''}
-                                                onChange={(e) => {
-                                                  const raw = e.target.value;
-                                                  const nextScale = raw
-                                                    ? (raw as StandardScoreScale)
-                                                    : undefined;
-                                                  const targetScale =
-                                                    nextScale || item.score_scale;
-                                                  const currentPs =
-                                                    gr.passing_score ??
-                                                    getDefaultPassingScore(
-                                                      effectiveRuleScale
-                                                    );
-                                                  updateRule({
-                                                    score_scale: nextScale,
-                                                    passing_score:
-                                                      convertValueBetweenScales(
-                                                        currentPs,
-                                                        effectiveRuleScale,
-                                                        targetScale
-                                                      ),
-                                                    intervals: convertIntervalsScale(
-                                                      ruleIntervals,
-                                                      effectiveRuleScale,
-                                                      targetScale
-                                                    ),
-                                                  });
-                                                }}
-                                                className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-2 text-xs"
-                                              >
-                                                <option value="">
-                                                  Utama ({getScaleLabel(item.score_scale)})
-                                                </option>
-                                                <option value="0-100">0–100</option>
-                                                <option value="1-4">1–4</option>
-                                                <option value="1-5">1–5</option>
-                                              </select>
-                                            </>
-                                          )}
-                                        </div>
-                                        <div className="sm:col-span-1 flex justify-end pb-1">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              updateDraftItem(item.id, {
-                                                question_group_standards:
-                                                  item.question_group_standards.filter(
-                                                    (r) => r.id !== gr.id
-                                                  ),
-                                              })
-                                            }
-                                            title="Hapus kelompok ini"
-                                            className="rounded-md p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                                          >
-                                            <Trash2 className="h-3.5 w-3.5" />
-                                          </button>
-                                        </div>
-                                      </div>
-
-                                      {gr.rule_type === 'custom' &&
-                                        item.mode === 'Batas Aman' && (
-                                          <div className="flex flex-wrap items-center gap-3 pl-0.5">
-                                            <div className="flex items-center gap-2">
-                                              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                                                Batas Lulus ({getScaleLabel(effectiveRuleScale)}):
-                                              </span>
-                                              <input
-                                                type="number"
-                                                step="0.01"
-                                                min={0}
-                                                max={ruleScaleMax}
-                                                value={
-                                                  gr.passing_score ??
-                                                  getDefaultPassingScore(effectiveRuleScale)
-                                                }
-                                                onChange={(e) =>
-                                                  updateRule({
-                                                    passing_score: Number(e.target.value),
-                                                  })
-                                                }
-                                                className="w-24 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono tabular-nums"
-                                              />
-                                            </div>
-                                            {effectiveRuleScale !== '0-100' && (
-                                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                                                Setara{' '}
-                                                {toNormalized100(
-                                                  gr.passing_score ??
-                                                    getDefaultPassingScore(effectiveRuleScale),
-                                                  effectiveRuleScale
-                                                ).toFixed(1)}{' '}
-                                                / 100
-                                              </span>
-                                            )}
-                                          </div>
-                                        )}
-
-                                      {gr.rule_type === 'custom' &&
-                                        item.mode === 'Matriks Interval' && (
-                                          <div className="space-y-1.5 rounded border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2">
-                                            <div className="flex items-center justify-between">
-                                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                                                Interval ({getScaleLabel(effectiveRuleScale)})
-                                              </span>
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  updateRule({
-                                                    intervals: [
-                                                      ...ruleIntervals,
-                                                      {
-                                                        id: newUuid(),
-                                                        min_score: 0,
-                                                        max_score: ruleScaleMax,
-                                                        label: 'Predikat Baru',
-                                                        is_passing: true,
-                                                      },
-                                                    ],
-                                                  })
-                                                }
-                                                className="text-[10px] font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
-                                              >
-                                                + Interval
-                                              </button>
-                                            </div>
-                                            {ruleIntervals.map((inv, invIdx) => (
-                                              <div
-                                                key={inv.id}
-                                                className="grid grid-cols-12 gap-1.5 items-center text-[11px]"
-                                              >
-                                                <input
-                                                  type="number"
-                                                  step="0.01"
-                                                  min={0}
-                                                  max={ruleScaleMax}
-                                                  value={inv.min_score}
-                                                  onChange={(e) => {
-                                                    const nextInv = [...ruleIntervals];
-                                                    nextInv[invIdx] = {
-                                                      ...inv,
-                                                      min_score: Number(e.target.value),
-                                                    };
-                                                    updateRule({ intervals: nextInv });
-                                                  }}
-                                                  className="col-span-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 font-mono tabular-nums"
-                                                />
-                                                <input
-                                                  type="number"
-                                                  step="0.01"
-                                                  min={0}
-                                                  max={ruleScaleMax}
-                                                  value={inv.max_score}
-                                                  onChange={(e) => {
-                                                    const nextInv = [...ruleIntervals];
-                                                    nextInv[invIdx] = {
-                                                      ...inv,
-                                                      max_score: Number(e.target.value),
-                                                    };
-                                                    updateRule({ intervals: nextInv });
-                                                  }}
-                                                  className="col-span-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 font-mono tabular-nums"
-                                                />
-                                                <input
-                                                  type="text"
-                                                  value={inv.label}
-                                                  onChange={(e) => {
-                                                    const nextInv = [...ruleIntervals];
-                                                    nextInv[invIdx] = {
-                                                      ...inv,
-                                                      label: e.target.value,
-                                                    };
-                                                    updateRule({ intervals: nextInv });
-                                                  }}
-                                                  className="col-span-5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5"
-                                                />
-                                                <label className="col-span-2 flex items-center gap-1 cursor-pointer">
-                                                  <input
-                                                    type="checkbox"
-                                                    checked={inv.is_passing}
-                                                    onChange={(e) => {
-                                                      const nextInv = [...ruleIntervals];
-                                                      nextInv[invIdx] = {
-                                                        ...inv,
-                                                        is_passing: e.target.checked,
-                                                      };
-                                                      updateRule({ intervals: nextInv });
-                                                    }}
-                                                    className="accent-orange-600"
-                                                  />
-                                                  Lulus
-                                                </label>
-                                                <button
-                                                  type="button"
-                                                  onClick={() =>
-                                                    updateRule({
-                                                      intervals: ruleIntervals.filter(
-                                                        (x) => x.id !== inv.id
-                                                      ),
-                                                    })
-                                                  }
-                                                  className="col-span-1 text-red-500 cursor-pointer"
-                                                >
-                                                  <Trash2 className="h-3 w-3" />
-                                                </button>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        )}
-
-                                      {gr.rule_type === 'excluded_qualitative' && (
-                                        <input
-                                          type="text"
-                                          value={gr.note || ''}
-                                          onChange={(e) =>
-                                            updateRule({ note: e.target.value })
-                                          }
-                                          placeholder="Catatan kualitatif (opsional, mis. Dinilai manual oleh penilai)"
-                                          className="w-full rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px]"
-                                        />
-                                      )}
-                                    </div>
-                                  );
-                                })
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
                       {item.mode === 'Psikotest / Profiling Dimensi' && (
                         <PsychometricConfigBuilder
                           questionGroups={db.question_groups}
@@ -2812,6 +2429,658 @@ export const AssessmentStandardsPage: React.FC = () => {
                           }
                         />
                       )}
+
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 p-3 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.use_group_standards}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                if (
+                                  checked &&
+                                  item.question_group_standards.length === 0 &&
+                                  formState.assessment_group_id
+                                ) {
+                                  const fromGroup = loadGroupStandardsFromAssessmentGroup(
+                                    formState.assessment_group_id,
+                                    item.score_scale
+                                  );
+                                  updateDraftItem(item.id, {
+                                    use_group_standards: true,
+                                    question_group_standards: fromGroup,
+                                  });
+                                } else {
+                                  updateDraftItem(item.id, {
+                                    use_group_standards: checked,
+                                  });
+                                }
+                              }}
+                              className="h-4 w-4 accent-orange-600 rounded"
+                            />
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Aktifkan Standar per Kelompok Pertanyaan (A1, A2, A3)
+                            </span>
+                          </label>
+                          {item.use_group_standards && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(db.assessment_groups.find(
+                                (g) => g.id === formState.assessment_group_id
+                              )?.default_question_group_ids?.length || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const fromGroup = loadGroupStandardsFromAssessmentGroup(
+                                      formState.assessment_group_id,
+                                      item.score_scale
+                                    );
+                                    const existingIds = new Set(
+                                      item.question_group_standards.map(
+                                        (r) => r.question_group_id
+                                      )
+                                    );
+                                    const additions = fromGroup.filter(
+                                      (d) => !existingIds.has(d.question_group_id)
+                                    );
+                                    if (additions.length === 0) {
+                                      showToast(
+                                        'Sudah Sinkron',
+                                        'Semua kelompok soal acuan dari Kelompok Penilaian sudah masuk.',
+                                        'info'
+                                      );
+                                      return;
+                                    }
+                                    updateDraftItem(item.id, {
+                                      question_group_standards: [
+                                        ...item.question_group_standards,
+                                        ...additions,
+                                      ],
+                                    });
+                                    showToast(
+                                      'Kelompok Ditambahkan',
+                                      `${additions.length} kelompok soal acuan ditambahkan dari Kelompok Penilaian.`
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                  Ambil dari Kelompok
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const usedIds = new Set(
+                                    item.question_group_standards.map(
+                                      (r) => r.question_group_id
+                                    )
+                                  );
+                                  const nextQg = db.question_groups.find(
+                                    (g) => !usedIds.has(g.id)
+                                  );
+                                  updateDraftItem(item.id, {
+                                    question_group_standards: [
+                                      ...item.question_group_standards,
+                                      {
+                                        id: newUuid(),
+                                        question_group_id: nextQg?.id || '',
+                                        rule_type: 'custom',
+                                        mode: undefined,
+                                        score_scale: undefined,
+                                        passing_score: getDefaultPassingScore(
+                                          item.score_scale
+                                        ),
+                                        intervals: createDefaultIntervals(
+                                          item.score_scale
+                                        ),
+                                        note: '',
+                                      },
+                                    ],
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer"
+                              >
+                                <Plus className="h-3 w-3" />
+                                Tambah Kelompok
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Kelulusan akhir tetap mengikuti <strong>Standar Utama (A)</strong>.
+                          Pilih Kelompok Pertanyaan di sini sebagai acuan Kelompok Penilaian
+                          dan indikator capaian — tiap baris dapat memakai mode{' '}
+                          <strong>Batas Aman</strong>, <strong>Matriks Interval</strong>, atau{' '}
+                          <strong>Psikotest / Profiling Dimensi</strong> secara independen.
+                        </p>
+
+                        {item.use_group_standards && (
+                          <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={syncGroupBlueprint}
+                              onChange={(e) => setSyncGroupBlueprint(e.target.checked)}
+                              className="h-3.5 w-3.5 accent-orange-600 rounded"
+                            />
+                            <span>
+                              Perbarui daftar kelompok soal acuan di{' '}
+                              <strong>Kelompok Penilaian</strong> saat disimpan (otomatis
+                              mengisi blok soal Master Penilaian baru)
+                            </span>
+                          </label>
+                        )}
+
+                        {item.use_group_standards && (
+                          <div className="space-y-2.5">
+                            {item.question_group_standards.length === 0 ? (
+                              <p className="rounded-md border border-dashed border-slate-300 dark:border-slate-700 px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                Belum ada kelompok pertanyaan dipilih. Klik{' '}
+                                <strong>+ Tambah Kelompok</strong> untuk memilih langsung.
+                              </p>
+                            ) : (
+                              item.question_group_standards.map((gr, gIdx) => {
+                                const effectiveRuleMode: StandardMode =
+                                  gr.mode || item.mode;
+                                const isGroupPsych =
+                                  gr.rule_type === 'custom' &&
+                                  effectiveRuleMode === 'Psikotest / Profiling Dimensi';
+                                const effectiveRuleScale =
+                                  gr.score_scale || item.score_scale;
+                                const ruleScaleMax = getScaleMax(effectiveRuleScale);
+                                const ruleIntervals =
+                                  gr.intervals && gr.intervals.length > 0
+                                    ? gr.intervals
+                                    : isGroupPsych
+                                      ? createDefaultPsychometricIntervals('normalized_100')
+                                      : createDefaultIntervals(effectiveRuleScale);
+                                const isPsychExpanded = expandedGroupPsychIds.includes(
+                                  gr.id
+                                );
+                                const togglePsychExpanded = () => {
+                                  setExpandedGroupPsychIds((prev) =>
+                                    prev.includes(gr.id)
+                                      ? prev.filter((id) => id !== gr.id)
+                                      : [...prev, gr.id]
+                                  );
+                                };
+
+                                const updateRule = (
+                                  patch: Partial<QuestionGroupStandardRule>
+                                ) => {
+                                  const nextRules = [...item.question_group_standards];
+                                  nextRules[gIdx] = { ...gr, ...patch };
+                                  updateDraftItem(item.id, {
+                                    question_group_standards: nextRules,
+                                  });
+                                };
+
+                                const groupObj = db.question_groups.find(
+                                  (qg) => qg.id === gr.question_group_id
+                                );
+                                const groupDimCount = groupObj?.enable_sub_categories
+                                  ? groupObj.sub_categories?.length || 0
+                                  : 0;
+
+                                return (
+                                  <div
+                                    key={gr.id}
+                                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-2"
+                                  >
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
+                                      <div className="sm:col-span-4">
+                                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                          Kelompok Pertanyaan (A{gIdx + 1})
+                                        </label>
+                                        <SearchableSelect
+                                          ariaLabel={`Kelompok Pertanyaan A${gIdx + 1}`}
+                                          value={gr.question_group_id}
+                                          onChange={(val) =>
+                                            updateRule({
+                                              question_group_id: val,
+                                              psychometric_config: gr.psychometric_config
+                                                ? {
+                                                    ...gr.psychometric_config,
+                                                    question_group_id: val,
+                                                  }
+                                                : gr.psychometric_config,
+                                            })
+                                          }
+                                          options={db.question_groups.map((qg) => ({
+                                            value: qg.id,
+                                            label: qg.name,
+                                          }))}
+                                          searchPlaceholder="Cari kelompok pertanyaan..."
+                                        />
+                                      </div>
+                                      <div className="sm:col-span-3">
+                                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                          Aturan Standar
+                                        </label>
+                                        <select
+                                          value={gr.rule_type}
+                                          onChange={(e) => {
+                                            const nextType = e.target
+                                              .value as QuestionGroupStandardRuleType;
+                                            updateRule({
+                                              rule_type: nextType,
+                                              passing_score:
+                                                gr.passing_score ??
+                                                getDefaultPassingScore(
+                                                  effectiveRuleScale
+                                                ),
+                                              intervals:
+                                                gr.intervals && gr.intervals.length > 0
+                                                  ? gr.intervals
+                                                  : createDefaultIntervals(
+                                                      effectiveRuleScale
+                                                    ),
+                                            });
+                                          }}
+                                          className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-2 text-xs"
+                                        >
+                                          <option value="custom">Standar Khusus</option>
+                                          <option value="inherit_main">
+                                            Ikuti Standar Utama
+                                          </option>
+                                          <option value="excluded_qualitative">
+                                            Kualitatif / Esai (Tanpa Standar)
+                                          </option>
+                                        </select>
+                                      </div>
+                                      <div className="sm:col-span-3">
+                                        {gr.rule_type === 'custom' && (
+                                          <>
+                                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                              Mode Standar
+                                            </label>
+                                            <select
+                                              value={gr.mode || ''}
+                                              onChange={(e) => {
+                                                const raw = e.target.value;
+                                                const nextMode = raw
+                                                  ? (raw as StandardMode)
+                                                  : undefined;
+                                                const resolvedMode: StandardMode =
+                                                  nextMode || item.mode;
+                                                const patch: Partial<QuestionGroupStandardRule> = {
+                                                  mode: nextMode,
+                                                };
+                                                if (
+                                                  resolvedMode ===
+                                                  'Psikotest / Profiling Dimensi'
+                                                ) {
+                                                  if (!gr.psychometric_config) {
+                                                    patch.psychometric_config =
+                                                      createDefaultPsychometricConfig(
+                                                        db.question_groups,
+                                                        gr.question_group_id
+                                                      );
+                                                  } else if (
+                                                    gr.question_group_id &&
+                                                    gr.psychometric_config
+                                                      .question_group_id !==
+                                                      gr.question_group_id
+                                                  ) {
+                                                    patch.psychometric_config = {
+                                                      ...gr.psychometric_config,
+                                                      question_group_id:
+                                                        gr.question_group_id,
+                                                    };
+                                                  }
+                                                  if (
+                                                    !gr.intervals ||
+                                                    gr.intervals.length === 0
+                                                  ) {
+                                                    patch.intervals =
+                                                      createDefaultPsychometricIntervals(
+                                                        'normalized_100'
+                                                      );
+                                                  }
+                                                  setExpandedGroupPsychIds((prev) =>
+                                                    prev.includes(gr.id)
+                                                      ? prev
+                                                      : [...prev, gr.id]
+                                                  );
+                                                } else if (
+                                                  resolvedMode === 'Batas Aman'
+                                                ) {
+                                                  patch.passing_score =
+                                                    gr.passing_score ??
+                                                    getDefaultPassingScore(
+                                                      effectiveRuleScale
+                                                    );
+                                                } else if (
+                                                  resolvedMode === 'Matriks Interval' &&
+                                                  (!gr.intervals ||
+                                                    gr.intervals.length === 0)
+                                                ) {
+                                                  patch.intervals =
+                                                    createDefaultIntervals(
+                                                      effectiveRuleScale
+                                                    );
+                                                }
+                                                updateRule(patch);
+                                              }}
+                                              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-2 text-xs"
+                                            >
+                                              <option value="">
+                                                Utama (
+                                                {item.mode ===
+                                                'Psikotest / Profiling Dimensi'
+                                                  ? 'Psikotest'
+                                                  : item.mode}
+                                                )
+                                              </option>
+                                              <option value="Batas Aman">
+                                                Batas Aman
+                                              </option>
+                                              <option value="Matriks Interval">
+                                                Matriks Interval
+                                              </option>
+                                              <option value="Psikotest / Profiling Dimensi">
+                                                Psikotest / Profiling Dimensi
+                                              </option>
+                                            </select>
+                                          </>
+                                        )}
+                                      </div>
+                                      <div className="sm:col-span-1">
+                                        {gr.rule_type === 'custom' && !isGroupPsych && (
+                                          <>
+                                            <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
+                                              Skala
+                                            </label>
+                                            <select
+                                              value={gr.score_scale || ''}
+                                              onChange={(e) => {
+                                                const raw = e.target.value;
+                                                const nextScale = raw
+                                                  ? (raw as StandardScoreScale)
+                                                  : undefined;
+                                                const targetScale =
+                                                  nextScale || item.score_scale;
+                                                const currentPs =
+                                                  gr.passing_score ??
+                                                  getDefaultPassingScore(
+                                                    effectiveRuleScale
+                                                  );
+                                                updateRule({
+                                                  score_scale: nextScale,
+                                                  passing_score:
+                                                    convertValueBetweenScales(
+                                                      currentPs,
+                                                      effectiveRuleScale,
+                                                      targetScale
+                                                    ),
+                                                  intervals: convertIntervalsScale(
+                                                    ruleIntervals,
+                                                    effectiveRuleScale,
+                                                    targetScale
+                                                  ),
+                                                });
+                                              }}
+                                              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-1.5 py-2 text-[11px]"
+                                            >
+                                              <option value="">
+                                                {getScaleLabel(item.score_scale)}
+                                              </option>
+                                              <option value="0-100">0–100</option>
+                                              <option value="1-4">1–4</option>
+                                              <option value="1-5">1–5</option>
+                                            </select>
+                                          </>
+                                        )}
+                                      </div>
+                                      <div className="sm:col-span-1 flex justify-end pb-1">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateDraftItem(item.id, {
+                                              question_group_standards:
+                                                item.question_group_standards.filter(
+                                                  (r) => r.id !== gr.id
+                                                ),
+                                            })
+                                          }
+                                          title="Hapus kelompok ini"
+                                          className="rounded-md p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {gr.rule_type === 'custom' &&
+                                      effectiveRuleMode === 'Batas Aman' && (
+                                        <div className="flex flex-wrap items-center gap-3 pl-0.5">
+                                          <div className="flex items-center gap-2">
+                                            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                                              Batas Lulus ({getScaleLabel(effectiveRuleScale)}):
+                                            </span>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min={0}
+                                              max={ruleScaleMax}
+                                              value={
+                                                gr.passing_score ??
+                                                getDefaultPassingScore(effectiveRuleScale)
+                                              }
+                                              onChange={(e) =>
+                                                updateRule({
+                                                  passing_score: Number(e.target.value),
+                                                })
+                                              }
+                                              className="w-24 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-mono tabular-nums"
+                                            />
+                                          </div>
+                                          {effectiveRuleScale !== '0-100' && (
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                              Setara{' '}
+                                              {toNormalized100(
+                                                gr.passing_score ??
+                                                  getDefaultPassingScore(effectiveRuleScale),
+                                                effectiveRuleScale
+                                              ).toFixed(1)}{' '}
+                                              / 100
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+
+                                    {gr.rule_type === 'custom' &&
+                                      effectiveRuleMode === 'Matriks Interval' && (
+                                        <div className="space-y-1.5 rounded border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2">
+                                          <div className="flex items-center justify-between">
+                                            <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                              Interval ({getScaleLabel(effectiveRuleScale)})
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateRule({
+                                                  intervals: [
+                                                    ...ruleIntervals,
+                                                    {
+                                                      id: newUuid(),
+                                                      min_score: 0,
+                                                      max_score: ruleScaleMax,
+                                                      label: 'Predikat Baru',
+                                                      is_passing: true,
+                                                    },
+                                                  ],
+                                                })
+                                              }
+                                              className="text-[10px] font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                                            >
+                                              + Interval
+                                            </button>
+                                          </div>
+                                          {ruleIntervals.map((inv, invIdx) => (
+                                            <div
+                                              key={inv.id}
+                                              className="grid grid-cols-12 gap-1.5 items-center text-[11px]"
+                                            >
+                                              <input
+                                                type="number"
+                                                step="0.01"
+                                                min={0}
+                                                max={ruleScaleMax}
+                                                value={inv.min_score}
+                                                onChange={(e) => {
+                                                  const nextInv = [...ruleIntervals];
+                                                  nextInv[invIdx] = {
+                                                    ...inv,
+                                                    min_score: Number(e.target.value),
+                                                  };
+                                                  updateRule({ intervals: nextInv });
+                                                }}
+                                                className="col-span-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 font-mono tabular-nums"
+                                              />
+                                              <input
+                                                type="number"
+                                                step="0.01"
+                                                min={0}
+                                                max={ruleScaleMax}
+                                                value={inv.max_score}
+                                                onChange={(e) => {
+                                                  const nextInv = [...ruleIntervals];
+                                                  nextInv[invIdx] = {
+                                                    ...inv,
+                                                    max_score: Number(e.target.value),
+                                                  };
+                                                  updateRule({ intervals: nextInv });
+                                                }}
+                                                className="col-span-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 font-mono tabular-nums"
+                                              />
+                                              <input
+                                                type="text"
+                                                value={inv.label}
+                                                onChange={(e) => {
+                                                  const nextInv = [...ruleIntervals];
+                                                  nextInv[invIdx] = {
+                                                    ...inv,
+                                                    label: e.target.value,
+                                                  };
+                                                  updateRule({ intervals: nextInv });
+                                                }}
+                                                className="col-span-5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5"
+                                              />
+                                              <label className="col-span-2 flex items-center gap-1 cursor-pointer">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={inv.is_passing}
+                                                  onChange={(e) => {
+                                                    const nextInv = [...ruleIntervals];
+                                                    nextInv[invIdx] = {
+                                                      ...inv,
+                                                      is_passing: e.target.checked,
+                                                    };
+                                                    updateRule({ intervals: nextInv });
+                                                  }}
+                                                  className="accent-orange-600"
+                                                />
+                                                Lulus
+                                              </label>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  updateRule({
+                                                    intervals: ruleIntervals.filter(
+                                                      (x) => x.id !== inv.id
+                                                    ),
+                                                  })
+                                                }
+                                                className="col-span-1 text-red-500 cursor-pointer"
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                              </button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+
+                                    {isGroupPsych && (
+                                      <div className="space-y-2 rounded-lg border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-2">
+                                        <button
+                                          type="button"
+                                          onClick={togglePsychExpanded}
+                                          className="flex w-full items-center justify-between gap-2 text-left text-[11px] font-semibold text-indigo-800 dark:text-indigo-300 cursor-pointer"
+                                        >
+                                          <span className="inline-flex items-center gap-1.5">
+                                            {isPsychExpanded ? (
+                                              <ChevronDown className="h-3.5 w-3.5" />
+                                            ) : (
+                                              <ChevronRight className="h-3.5 w-3.5" />
+                                            )}
+                                            Konfigurasi Psikotest / Profiling Dimensi (
+                                            {groupObj?.name || 'Kelompok belum dipilih'}
+                                            {groupDimCount > 0
+                                              ? ` · ${groupDimCount} Dimensi`
+                                              : ''}
+                                            )
+                                          </span>
+                                          <span className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400">
+                                            {isPsychExpanded
+                                              ? 'Tutup'
+                                              : 'Buka Pengaturan'}
+                                          </span>
+                                        </button>
+                                        {isPsychExpanded && (
+                                          <PsychometricConfigBuilder
+                                            questionGroups={db.question_groups}
+                                            lockedQuestionGroupId={gr.question_group_id}
+                                            intervals={
+                                              gr.intervals && gr.intervals.length > 0
+                                                ? gr.intervals
+                                                : createDefaultPsychometricIntervals(
+                                                    'normalized_100'
+                                                  )
+                                            }
+                                            config={
+                                              gr.psychometric_config ||
+                                              createDefaultPsychometricConfig(
+                                                db.question_groups,
+                                                gr.question_group_id
+                                              )
+                                            }
+                                            onChangeIntervals={(nextIntervals) =>
+                                              updateRule({ intervals: nextIntervals })
+                                            }
+                                            onChangeConfig={(nextCfg) =>
+                                              updateRule({
+                                                psychometric_config: {
+                                                  ...nextCfg,
+                                                  question_group_id:
+                                                    gr.question_group_id,
+                                                },
+                                              })
+                                            }
+                                          />
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {gr.rule_type === 'excluded_qualitative' && (
+                                      <input
+                                        type="text"
+                                        value={gr.note || ''}
+                                        onChange={(e) =>
+                                          updateRule({ note: e.target.value })
+                                        }
+                                        placeholder="Catatan kualitatif (opsional, mis. Dinilai manual oleh penilai)"
+                                        className="w-full rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px]"
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
