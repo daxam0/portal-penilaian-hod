@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Trash2,
@@ -18,6 +19,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { FollowUpConfigSection } from '../components/FollowUpConfigSection';
+import { DefaultQuestionGroupsEditor } from '../components/DefaultQuestionGroupsEditor';
 import {
   formatPositionLabel,
   formatStoreLabel,
@@ -43,6 +45,7 @@ import {
 } from '../utils/quarterlyRoleResolver';
 import type {
   Assessment,
+  AssessmentQuestionBlock,
   AssessmentSchedulingMode,
   DeletedRecordEntry,
   EmploymentStatus,
@@ -174,6 +177,8 @@ export const AssessmentsPage: React.FC = () => {
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [groupFormName, setGroupFormName] = useState('');
   const [groupFormNotes, setGroupFormNotes] = useState('');
+  const [groupFormDefaultQgs, setGroupFormDefaultQgs] = useState<string[]>([]);
+  const [blocksCustomizedManually, setBlocksCustomizedManually] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'assessment'; item: Assessment }
@@ -459,10 +464,45 @@ export const AssessmentsPage: React.FC = () => {
     setSelectedGroupId(null);
   };
 
+  const buildBlocksFromGroupBlueprint = (
+    assessmentGroupId: string
+  ): AssessmentQuestionBlock[] => {
+    const ag = db.assessment_groups.find((g) => g.id === assessmentGroupId);
+    const validQgSet = new Set(db.question_groups.map((qg) => qg.id));
+    const blueprintIds = Array.from(
+      new Set(
+        (ag?.default_question_group_ids || [])
+          .map((id) => id.trim())
+          .filter((id) => id && validQgSet.has(id))
+      )
+    );
+    const firstPos = db.positions[0]?.id || '';
+    return blueprintIds.map((qgId) => ({
+      id: newUuid(),
+      question_group_id: qgId,
+      position_ids: firstPos ? [firstPos] : [],
+      position_id: firstPos,
+      question_count: 1,
+      is_random: true,
+      selected_question_ids: [],
+      easy_count: 0,
+      medium_count: 0,
+      hard_count: 0,
+      sub_category_counts: {},
+      sub_category_level_counts: {},
+    }));
+  };
+
   const openGroupSettings = () => {
     if (!selectedFolder || selectedFolder.isVirtual) return;
+    const currentAg = db.assessment_groups.find((ag) => ag.id === selectedFolder.id);
     setGroupFormName(selectedFolder.name);
     setGroupFormNotes(selectedFolder.notes);
+    setGroupFormDefaultQgs(
+      Array.isArray(currentAg?.default_question_group_ids)
+        ? [...currentAg.default_question_group_ids]
+        : []
+    );
     setGroupSettingsOpen(true);
   };
 
@@ -480,6 +520,9 @@ export const AssessmentsPage: React.FC = () => {
       return;
     }
 
+    const cleanedDefaultIds = Array.from(
+      new Set(groupFormDefaultQgs.map((id) => id.trim()).filter(Boolean))
+    );
     const targetGroupId = selectedFolder.id;
     mutateDb((prev) => ({
       ...prev,
@@ -489,6 +532,7 @@ export const AssessmentsPage: React.FC = () => {
               ...ag,
               name: trimmedName,
               notes: trimmedNotes,
+              default_question_group_ids: cleanedDefaultIds,
             }
           : ag
       ),
@@ -512,7 +556,9 @@ export const AssessmentsPage: React.FC = () => {
       '';
     const firstQg = db.question_groups[0]?.id || '';
     const firstPos = db.positions[0]?.id || '';
+    const blueprintBlocks = firstAg ? buildBlocksFromGroupBlueprint(firstAg) : [];
     setEditingId(null);
+    setBlocksCustomizedManually(false);
     setFormState({
       id: newUuid(),
       assessment_group_id: firstAg,
@@ -524,22 +570,25 @@ export const AssessmentsPage: React.FC = () => {
       is_active: true,
       allow_manual_add: false,
       allow_cross_placement_assessor: false,
-      question_blocks: [
-        {
-          id: newUuid(),
-          question_group_id: firstQg,
-          position_ids: firstPos ? [firstPos] : [],
-          position_id: firstPos,
-          question_count: 2,
-          is_random: true,
-          selected_question_ids: [],
-          easy_count: 0,
-          medium_count: 0,
-          hard_count: 0,
-          sub_category_counts: {},
-          sub_category_level_counts: {},
-        },
-      ],
+      question_blocks:
+        blueprintBlocks.length > 0
+          ? blueprintBlocks
+          : [
+              {
+                id: newUuid(),
+                question_group_id: firstQg,
+                position_ids: firstPos ? [firstPos] : [],
+                position_id: firstPos,
+                question_count: 2,
+                is_random: true,
+                selected_question_ids: [],
+                easy_count: 0,
+                medium_count: 0,
+                hard_count: 0,
+                sub_category_counts: {},
+                sub_category_level_counts: {},
+              },
+            ],
       assessor_rules: [],
       stage_options: [],
       randomize_question_order: false,
@@ -569,6 +618,7 @@ export const AssessmentsPage: React.FC = () => {
 
   const openEdit = (asm: Assessment) => {
     setEditingId(asm.id);
+    setBlocksCustomizedManually(true);
     setPendingSubTrash([]);
     setBlockCapNotices({});
     const cloned = structuredClone(asm);
@@ -1805,8 +1855,8 @@ export const AssessmentsPage: React.FC = () => {
         open={groupSettingsOpen}
         onClose={() => setGroupSettingsOpen(false)}
         title="Pengaturan Kelompok Penilaian"
-        subtitle="Perubahan nama dan catatan akan otomatis tersinkron dengan daftar master Kelompok Penilaian."
-        maxWidthClass="max-w-md"
+        subtitle="Perubahan nama, catatan, dan kelompok soal acuan otomatis tersinkron ke Kelompok Penilaian."
+        maxWidthClass="max-w-xl"
       >
         <form onSubmit={handleSaveGroupSettings} className="space-y-4">
           <div>
@@ -1834,6 +1884,12 @@ export const AssessmentsPage: React.FC = () => {
               required
             />
           </div>
+
+          <DefaultQuestionGroupsEditor
+            value={groupFormDefaultQgs}
+            questionGroups={db.question_groups}
+            onChange={setGroupFormDefaultQgs}
+          />
 
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -1874,12 +1930,28 @@ export const AssessmentsPage: React.FC = () => {
                   <SearchableSelect
                     ariaLabel="Kelompok Penilaian"
                     value={formState.assessment_group_id}
-                    onChange={(val) =>
+                    onChange={(val) => {
+                      if (!editingId && !blocksCustomizedManually) {
+                        const blueprintBlocks = buildBlocksFromGroupBlueprint(val);
+                        if (blueprintBlocks.length > 0) {
+                          setFormState({
+                            ...formState,
+                            assessment_group_id: val,
+                            question_blocks: blueprintBlocks,
+                          });
+                          showToast(
+                            'Blok Soal Terisi Otomatis',
+                            `${blueprintBlocks.length} blok soal dimuat dari acuan Kelompok Penilaian.`,
+                            'info'
+                          );
+                          return;
+                        }
+                      }
                       setFormState({
                         ...formState,
                         assessment_group_id: val,
-                      })
-                    }
+                      });
+                    }}
                     options={db.assessment_groups.map((ag) => ({
                       value: ag.id,
                       label: ag.name,
@@ -2455,38 +2527,80 @@ export const AssessmentsPage: React.FC = () => {
 
             {/* Card 2: Kelompok Pertanyaan Penilaian (Multi-blok) */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   2. Kelompok Pertanyaan Penilaian
                 </h3>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormState({
-                      ...formState,
-                      question_blocks: [
-                        ...formState.question_blocks,
-                        {
-                          id: newUuid(),
-                          question_group_id: db.question_groups[0]?.id || '',
-                          position_ids: db.positions[0]?.id ? [db.positions[0].id] : [],
-                          position_id: db.positions[0]?.id || '',
-                          question_count: 1,
-                          is_random: true,
-                          selected_question_ids: [],
-                          easy_count: 0,
-                          medium_count: 0,
-                          hard_count: 0,
-                          sub_category_counts: {},
-                          sub_category_level_counts: {},
-                        },
-                      ],
-                    })
-                  }
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                >
-                  + Tambah Blok Soal
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(db.assessment_groups.find(
+                    (g) => g.id === formState.assessment_group_id
+                  )?.default_question_group_ids?.length || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blueprintBlocks = buildBlocksFromGroupBlueprint(
+                          formState.assessment_group_id
+                        );
+                        const existingQgIds = new Set(
+                          formState.question_blocks.map((b) => b.question_group_id)
+                        );
+                        const additions = blueprintBlocks.filter(
+                          (b) => !existingQgIds.has(b.question_group_id)
+                        );
+                        if (additions.length === 0) {
+                          showToast(
+                            'Sudah Sinkron',
+                            'Semua kelompok soal acuan dari Kelompok Penilaian sudah ada di blok soal.',
+                            'info'
+                          );
+                          return;
+                        }
+                        setBlocksCustomizedManually(true);
+                        setFormState({
+                          ...formState,
+                          question_blocks: [...formState.question_blocks, ...additions],
+                        });
+                        showToast(
+                          'Blok Soal Ditambahkan',
+                          `${additions.length} blok soal baru ditambahkan dari acuan Kelompok Penilaian.`
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-orange-200 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 px-3 py-1 text-xs font-semibold text-orange-700 dark:text-orange-400 hover:bg-orange-100 dark:hover:bg-orange-900/50 cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Muat dari Kelompok
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlocksCustomizedManually(true);
+                      setFormState({
+                        ...formState,
+                        question_blocks: [
+                          ...formState.question_blocks,
+                          {
+                            id: newUuid(),
+                            question_group_id: db.question_groups[0]?.id || '',
+                            position_ids: db.positions[0]?.id ? [db.positions[0].id] : [],
+                            position_id: db.positions[0]?.id || '',
+                            question_count: 1,
+                            is_random: true,
+                            selected_question_ids: [],
+                            easy_count: 0,
+                            medium_count: 0,
+                            hard_count: 0,
+                            sub_category_counts: {},
+                            sub_category_level_counts: {},
+                          },
+                        ],
+                      });
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    + Tambah Blok Soal
+                  </button>
+                </div>
               </div>
 
               {formState.question_blocks.map((block, idx) => {
@@ -2517,6 +2631,7 @@ export const AssessmentsPage: React.FC = () => {
                           ariaLabel="Kelompok Pertanyaan"
                           value={block.question_group_id}
                           onChange={(val) => {
+                            setBlocksCustomizedManually(true);
                             const next = [...formState.question_blocks];
                             next[idx] = {
                               ...block,
@@ -3822,20 +3937,44 @@ export const AssessmentsPage: React.FC = () => {
                                 </span>
                               )}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDeleteTarget({
-                                  kind: 'rule',
-                                  id: rule.id,
-                                  label: `Aturan Penilai #${idx + 1} (${rule.assessor_employment_status || 'Baru'})`,
-                                })
-                              }
-                              className="rounded-lg p-1 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
-                              title="Hapus aturan penilai"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            <div className="inline-flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const clonedRule = {
+                                    ...structuredClone(rule),
+                                    id: newUuid(),
+                                  };
+                                  const next = [...formState.assessor_rules];
+                                  next.splice(idx + 1, 0, clonedRule);
+                                  setFormState({ ...formState, assessor_rules: next });
+                                  showToast(
+                                    'Aturan Penilai Diduplikasi',
+                                    `Aturan Penilai #${idx + 1} disalin menjadi Aturan Penilai #${idx + 2}.`,
+                                    'info'
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
+                                title={`Duplikasi Aturan Penilai #${idx + 1}`}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                                <span className="hidden sm:inline">Duplikasi</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'rule',
+                                    id: rule.id,
+                                    label: `Aturan Penilai #${idx + 1} (${rule.assessor_employment_status || 'Baru'})`,
+                                  })
+                                }
+                                className="rounded-lg p-1 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
+                                title="Hapus aturan penilai"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">

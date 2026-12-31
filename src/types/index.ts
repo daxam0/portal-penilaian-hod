@@ -254,6 +254,7 @@ export interface AssessmentGroup {
   name: string;
   notes: string;
   sort_order?: number;
+  default_question_group_ids?: string[];
 }
 
 export type StandardMode =
@@ -348,6 +349,37 @@ export interface PsychometricProfileResult {
   excluded_essay_count: number;
 }
 
+export type StandardScoreScale = '0-100' | '1-4' | '1-5';
+
+export type QuestionGroupStandardRuleType =
+  | 'custom'
+  | 'inherit_main'
+  | 'excluded_qualitative';
+
+export interface QuestionGroupStandardRule {
+  id: string;
+  question_group_id: string;
+  rule_type: QuestionGroupStandardRuleType;
+  score_scale?: StandardScoreScale;
+  passing_score?: number;
+  intervals?: StandardInterval[];
+  note?: string;
+}
+
+export interface QuestionGroupScoreBreakdown {
+  question_group_id: string;
+  group_name: string;
+  score: number | null; // 0-100 normalized
+  score_scale: StandardScoreScale;
+  score_in_scale: number | null;
+  answered_count: number;
+  excluded_essay_count: number;
+  rule_type: QuestionGroupStandardRuleType;
+  standard_label: string;
+  target_summary: string;
+  is_passing: boolean | null; // null for qualitative / no numeric score
+}
+
 export interface AssessmentStandard {
   id: string;
   assessment_group_id: string;
@@ -356,9 +388,12 @@ export interface AssessmentStandard {
   year: number | null;
   is_all_years?: boolean;
   mode: StandardMode;
+  score_scale?: StandardScoreScale;
   passing_score?: number;
   intervals: StandardInterval[];
   psychometric_config?: PsychometricStandardConfig | null;
+  use_group_standards?: boolean;
+  question_group_standards?: QuestionGroupStandardRule[];
 }
 
 export interface QuestionLevelCounts {

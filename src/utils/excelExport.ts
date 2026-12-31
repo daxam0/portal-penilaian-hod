@@ -1,5 +1,10 @@
 import * as XLSX from 'xlsx';
-import type { GroupAssessmentMatrixRow, StandaloneScoreRow } from './scoringEngine';
+import {
+  formatScoreInScale,
+  getScaleLabel,
+  type GroupAssessmentMatrixRow,
+  type StandaloneScoreRow,
+} from './scoringEngine';
 import type { AppDatabaseState, ScheduledAssessment, UserRole } from '../types';
 import { formatStoreLabel } from './formatters';
 import { getScheduleMassStoreIds } from './massPlacement';
@@ -23,10 +28,18 @@ export function exportStandaloneToExcel(
   const hasVisiblePsychometric = rows.some((r) =>
     canIncludePsychometricInExport(r, viewerRole)
   );
+  const hasGroupBreakdowns = rows.some(
+    (r) => Array.isArray(r.groupBreakdowns) && r.groupBreakdowns.length > 0
+  );
 
   const sheetData = rows.map((r) => {
     const showPsych = canIncludePsychometricInExport(r, viewerRole);
     const prof = showPsych ? r.psychometricProfile : null;
+    const scale = r.standardScale || '0-100';
+    const failingGroups = (r.groupBreakdowns || []).filter(
+      (b) => b.is_passing === false
+    );
+    const evaluatedCount = r.evaluatedGroupCount || 0;
 
     const base: Record<string, string | number> = {
       Rank: r.rank,
@@ -44,10 +57,18 @@ export function exportStandaloneToExcel(
       'Skor Kuesioner': r.questionnaireScore,
       'Nilai Presensi': r.presenceScore ?? '-',
       'Skor Akhir': r.finalScore,
+      'Skor Akhir (Skala Standar)':
+        scale !== '0-100' ? formatScoreInScale(r.finalScore, scale) : '-',
       'Skor Mentah (Psikotest)': r.psychometricProfile
         ? `${r.psychometricProfile.raw_total_score} / ${r.psychometricProfile.raw_max_score}`
         : '-',
       'Status Kelulusan': r.standardLabel,
+      'Ringkasan Kel. Kurang':
+        evaluatedCount === 0
+          ? '-'
+          : failingGroups.length > 0
+            ? `${failingGroups.length}/${evaluatedCount} kurang: ${failingGroups.map((b) => b.group_name).join(', ')}`
+            : `Semua ${evaluatedCount} memenuhi`,
       'Status Share': r.isShared ? 'Sudah Dibagikan' : 'Belum Dibagikan',
     };
 
@@ -68,6 +89,54 @@ export function exportStandaloneToExcel(
   const ws = XLSX.utils.json_to_sheet(sheetData);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Rekap Standalone');
+
+  if (hasGroupBreakdowns) {
+    const groupRows: Record<string, string | number>[] = [];
+    for (const r of rows) {
+      if (!r.groupBreakdowns || r.groupBreakdowns.length === 0) continue;
+      for (const gb of r.groupBreakdowns) {
+        const ruleLabel =
+          gb.rule_type === 'custom'
+            ? 'Standar Khusus'
+            : gb.rule_type === 'excluded_qualitative'
+              ? 'Kualitatif / Esai'
+              : 'Ikuti Standar Utama';
+        const statusIndicator =
+          gb.is_passing === true
+            ? 'Memenuhi'
+            : gb.is_passing === false
+              ? 'Kurang'
+              : gb.rule_type === 'excluded_qualitative'
+                ? 'Kualitatif'
+                : 'Belum Ada Skor';
+        groupRows.push({
+          NIP: r.employee.nip,
+          Nama: r.employee.name,
+          Jabatan: r.positionName,
+          Toko: r.storeName,
+          Penilaian: r.assessmentName,
+          Periode: r.periodLabel,
+          'Status Utama (A)': r.standardLabel,
+          'Kelompok Pertanyaan': gb.group_name,
+          'Aturan Standar': ruleLabel,
+          'Jumlah Soal Dinilai': gb.answered_count,
+          'Esai Kualitatif': gb.excluded_essay_count,
+          'Skor (0-100)': gb.score ?? '-',
+          'Skala Standar': getScaleLabel(gb.score_scale),
+          'Skor (Skala)':
+            gb.score !== null && gb.score_scale !== '0-100'
+              ? formatScoreInScale(gb.score, gb.score_scale)
+              : gb.score ?? '-',
+          'Target / Standar': gb.target_summary,
+          'Status Indikator': statusIndicator,
+        });
+      }
+    }
+    if (groupRows.length > 0) {
+      const wsGroups = XLSX.utils.json_to_sheet(groupRows);
+      XLSX.utils.book_append_sheet(wb, wsGroups, 'Rincian Kelompok Pertanyaan');
+    }
+  }
 
   if (hasVisiblePsychometric) {
     const dimRows: Record<string, string | number>[] = [];

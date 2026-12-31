@@ -1,5 +1,6 @@
 import type {
   AppDatabaseState,
+  Assessment,
   AssessmentAssignment,
   AssessmentStandard,
   CycleYearOutput,
@@ -13,12 +14,15 @@ import type {
   PsychometricProfileResult,
   PsychometricTotalScoreMode,
   Question,
+  QuestionGroupScoreBreakdown,
+  QuestionGroupStandardRule,
   QuestionLevel,
   QuestionSubCategory,
   SanctionType,
   SchedulePeriodType,
   ScheduledAssessment,
   StandardInterval,
+  StandardScoreScale,
 } from '../types';
 import {
   formatAreaLabel,
@@ -170,6 +174,11 @@ export interface StandaloneScoreRow {
   psychometricProfile?: PsychometricProfileResult | null;
   isPassing: boolean;
   standardLabel: string;
+  standardScale?: StandardScoreScale;
+  finalScoreInStandardScale?: number | null;
+  groupBreakdowns?: QuestionGroupScoreBreakdown[];
+  failingGroupCount?: number;
+  evaluatedGroupCount?: number;
   assessorCount: number;
   completedCount: number;
   pendingEssayCount: number;
@@ -847,40 +856,388 @@ export function evaluatePsychometricProfile(
   };
 }
 
+export function getScaleMax(scale: StandardScoreScale): number {
+  if (scale === '1-4') return 4;
+  if (scale === '1-5') return 5;
+  return 100;
+}
+
+export function getScaleLabel(scale: StandardScoreScale): string {
+  if (scale === '1-4') return '1–4';
+  if (scale === '1-5') return '1–5';
+  return '0–100';
+}
+
+export function resolveEffectiveStandardScale(
+  standard?: Pick<AssessmentStandard, 'score_scale' | 'mode' | 'passing_score'> | null,
+  explicitScale?: StandardScoreScale,
+  modeOverride?: AssessmentStandard['mode'],
+  sampleThreshold?: number
+): StandardScoreScale {
+  if (
+    explicitScale === '0-100' ||
+    explicitScale === '1-4' ||
+    explicitScale === '1-5'
+  ) {
+    return explicitScale;
+  }
+  if (
+    standard?.score_scale === '0-100' ||
+    standard?.score_scale === '1-4' ||
+    standard?.score_scale === '1-5'
+  ) {
+    return standard.score_scale;
+  }
+  const effectiveMode = modeOverride ?? standard?.mode;
+  const threshold = sampleThreshold ?? standard?.passing_score;
+  // Legacy backward compatibility: old Batas Aman values <= 5 without score_scale were treated as 1-4
+  if (effectiveMode === 'Batas Aman' && typeof threshold === 'number' && threshold <= 5) {
+    return '1-4';
+  }
+  return '0-100';
+}
+
+export function toNormalized100(value: number, scale: StandardScoreScale): number {
+  if (!Number.isFinite(value)) return 0;
+  const max = getScaleMax(scale);
+  if (max <= 0) return 0;
+  return Number(((value / max) * 100).toFixed(2));
+}
+
+export function fromNormalized100(
+  score100: number,
+  scale: StandardScoreScale
+): number {
+  if (!Number.isFinite(score100)) return 0;
+  const max = getScaleMax(scale);
+  return Number(((score100 / 100) * max).toFixed(2));
+}
+
+export function convertValueBetweenScales(
+  value: number,
+  fromScale: StandardScoreScale,
+  toScale: StandardScoreScale
+): number {
+  if (!Number.isFinite(value)) return 0;
+  if (fromScale === toScale) return Number(value.toFixed(2));
+  const score100 = toNormalized100(value, fromScale);
+  return fromNormalized100(score100, toScale);
+}
+
+export function formatScoreInScale(
+  score100: number,
+  scale: StandardScoreScale
+): string {
+  const max = getScaleMax(scale);
+  if (scale === '0-100') return `${Number(score100.toFixed(2))}`;
+  const converted = fromNormalized100(score100, scale);
+  return `${converted.toFixed(2)} / ${max}`;
+}
+
+function evaluateRuleByMode(
+  score100: number,
+  mode: AssessmentStandard['mode'],
+  scale: StandardScoreScale,
+  passingScore: number | undefined,
+  intervals: StandardInterval[] | undefined
+): { isPassing: boolean; label: string; targetSummary: string } {
+  const max = getScaleMax(scale);
+  const eps = 0.01;
+
+  if (mode === 'Batas Aman') {
+    const fallbackThreshold = scale === '0-100' ? 75 : scale === '1-5' ? 3.75 : 3;
+    const rawThreshold =
+      typeof passingScore === 'number' && Number.isFinite(passingScore)
+        ? passingScore
+        : fallbackThreshold;
+    const normalizedThreshold = toNormalized100(rawThreshold, scale);
+    const isPassing = score100 + eps >= normalizedThreshold;
+    const targetSummary =
+      scale === '0-100'
+        ? `≥ ${normalizedThreshold.toFixed(1)}`
+        : `≥ ${rawThreshold.toFixed(2)} / ${max} (${normalizedThreshold.toFixed(1)})`;
+    return {
+      isPassing,
+      label: isPassing
+        ? `Lulus (Batas Aman ${targetSummary})`
+        : `Tidak Lulus (< ${
+            scale === '0-100'
+              ? normalizedThreshold.toFixed(1)
+              : `${rawThreshold.toFixed(2)} / ${max}`
+          })`,
+      targetSummary,
+    };
+  }
+
+  const list = intervals || [];
+  const matched = list.find((inv) => {
+    const min100 = toNormalized100(inv.min_score, scale);
+    const max100 = toNormalized100(inv.max_score, scale);
+    return score100 + eps >= min100 && score100 - eps <= max100;
+  });
+
+  const passingInterval = list
+    .filter((inv) => inv.is_passing)
+    .sort((a, b) => a.min_score - b.min_score)[0];
+  const targetSummary = passingInterval
+    ? scale === '0-100'
+      ? `Lulus: ≥ ${passingInterval.min_score}`
+      : `Lulus: ≥ ${Number(passingInterval.min_score).toFixed(2)} / ${max} (${toNormalized100(passingInterval.min_score, scale).toFixed(1)})`
+    : scale === '0-100'
+      ? '≥ 70'
+      : `≥ ${fromNormalized100(70, scale).toFixed(2)} / ${max} (70.0)`;
+
+  if (matched) {
+    return { isPassing: matched.is_passing, label: matched.label, targetSummary };
+  }
+  return {
+    isPassing: score100 >= 70,
+    label: score100 >= 70 ? 'Memenuhi Standar' : 'Perlu Pembinaan',
+    targetSummary,
+  };
+}
+
 export function evaluateStandard(
   score: number,
   standard: AssessmentStandard | undefined
-): { isPassing: boolean; label: string } {
+): { isPassing: boolean; label: string; scale: StandardScoreScale } {
   if (!standard) {
     return {
       isPassing: score >= 70,
       label: score >= 70 ? 'Memenuhi Standar Umum' : 'Di Bawah Standar Umum',
+      scale: '0-100',
     };
   }
 
-  if (standard.mode === 'Batas Aman') {
-    const threshold = standard.passing_score ?? 75;
-    // Support threshold stored as 1-4 scale (e.g. 3.5 -> 87.5) or 0-100 scale
-    const normalizedThreshold = threshold <= 5 ? (threshold / 4) * 100 : threshold;
-    const isPassing = score >= normalizedThreshold;
-    return {
-      isPassing,
-      label: isPassing
-        ? `Lulus (Batas Aman >= ${normalizedThreshold.toFixed(1)})`
-        : `Tidak Lulus (< ${normalizedThreshold.toFixed(1)})`,
-    };
-  }
-
-  const matched = standard.intervals.find(
-    (inv) => score >= inv.min_score && score <= inv.max_score
+  const scale = resolveEffectiveStandardScale(standard);
+  const res = evaluateRuleByMode(
+    score,
+    standard.mode,
+    scale,
+    standard.passing_score,
+    standard.intervals
   );
-  if (matched) {
-    return { isPassing: matched.is_passing, label: matched.label };
-  }
   return {
-    isPassing: score >= 70,
-    label: score >= 70 ? 'Memenuhi Standar' : 'Perlu Pembinaan',
+    isPassing: res.isPassing,
+    label: res.label,
+    scale,
   };
+}
+
+export function computeQuestionGroupBreakdowns(
+  completedAssignments: AssessmentAssignment[],
+  db: AppDatabaseState,
+  standard: AssessmentStandard | undefined,
+  assessment: Assessment
+): QuestionGroupScoreBreakdown[] {
+  if (
+    !standard ||
+    standard.mode === 'Psikotest / Profiling Dimensi' ||
+    !standard.use_group_standards
+  ) {
+    return [];
+  }
+
+  const mainScale = resolveEffectiveStandardScale(standard);
+  const configuredRules = standard.question_group_standards || [];
+  const ruleMap = new Map<string, QuestionGroupStandardRule>();
+  const orderedGroupIds: string[] = [];
+  const addGroupId = (gid: string) => {
+    const trimmed = (gid || '').trim();
+    if (trimmed && !orderedGroupIds.includes(trimmed)) {
+      orderedGroupIds.push(trimmed);
+    }
+  };
+
+  for (const r of configuredRules) {
+    if (!r.question_group_id) continue;
+    ruleMap.set(r.question_group_id, r);
+    addGroupId(r.question_group_id);
+  }
+  for (const blk of assessment.question_blocks || []) {
+    addGroupId(blk.question_group_id);
+  }
+
+  const questionMap = new Map<string, Question>();
+  for (const q of db.questions) {
+    questionMap.set(q.id, q);
+  }
+
+  // Per group: average normalized 0-100 score per completed assignment, then average across assignments
+  const assignmentGroupStats = new Map<
+    string,
+    { scoreSums: number[]; answeredCounts: number[]; excludedEssayCounts: number[]; allEssay: boolean }
+  >();
+
+  const ensureStat = (gid: string) => {
+    let s = assignmentGroupStats.get(gid);
+    if (!s) {
+      s = { scoreSums: [], answeredCounts: [], excludedEssayCounts: [], allEssay: true };
+      assignmentGroupStats.set(gid, s);
+    }
+    return s;
+  };
+
+  for (const asg of completedAssignments) {
+    const perGroup = new Map<
+      string,
+      { total: number; count: number; excludedEssay: number; sawNonEssay: boolean }
+    >();
+
+    for (const ans of asg.answers || []) {
+      const q = questionMap.get(ans.question_id);
+      if (!q || !q.question_group_id) continue;
+      addGroupId(q.question_group_id);
+
+      let entry = perGroup.get(q.question_group_id);
+      if (!entry) {
+        entry = { total: 0, count: 0, excludedEssay: 0, sawNonEssay: false };
+        perGroup.set(q.question_group_id, entry);
+      }
+
+      if (q.type === 'Essay') {
+        if (ans.is_essay_graded && typeof ans.numeric_score === 'number') {
+          entry.total += normalizeQuestionScore(q, ans.numeric_score, db.answer_options);
+          entry.count += 1;
+          entry.sawNonEssay = true;
+        } else {
+          entry.excludedEssay += 1;
+        }
+      } else {
+        entry.sawNonEssay = true;
+        if (typeof ans.numeric_score === 'number') {
+          entry.total += normalizeQuestionScore(q, ans.numeric_score, db.answer_options);
+          entry.count += 1;
+        }
+      }
+    }
+
+    for (const [gid, entry] of perGroup.entries()) {
+      const st = ensureStat(gid);
+      if (entry.sawNonEssay) st.allEssay = false;
+      st.answeredCounts.push(entry.count);
+      st.excludedEssayCounts.push(entry.excludedEssay);
+      if (entry.count > 0) {
+        st.scoreSums.push(entry.total / entry.count);
+      }
+    }
+  }
+
+  const breakdowns: QuestionGroupScoreBreakdown[] = [];
+
+  for (const gid of orderedGroupIds) {
+    const qg = db.question_groups.find((g) => g.id === gid);
+    const groupName = qg?.name || gid;
+    const rule = ruleMap.get(gid);
+    const stat = assignmentGroupStats.get(gid);
+
+    const groupQuestions = db.questions.filter((q) => q.question_group_id === gid);
+    const groupIsOnlyEssay =
+      groupQuestions.length > 0 && groupQuestions.every((q) => q.type === 'Essay');
+
+    const effectiveRuleType =
+      rule?.rule_type || (groupIsOnlyEssay ? 'excluded_qualitative' : 'inherit_main');
+
+    const answeredCount = stat
+      ? Math.round(
+          stat.answeredCounts.reduce((a, b) => a + b, 0) /
+            Math.max(1, stat.answeredCounts.length)
+        )
+      : 0;
+    const excludedEssayCount = stat
+      ? Math.round(
+          stat.excludedEssayCounts.reduce((a, b) => a + b, 0) /
+            Math.max(1, stat.excludedEssayCounts.length)
+        )
+      : 0;
+
+    const avgScore100 =
+      stat && stat.scoreSums.length > 0
+        ? Number(
+            (
+              stat.scoreSums.reduce((a, b) => a + b, 0) / stat.scoreSums.length
+            ).toFixed(2)
+          )
+        : null;
+
+    const ruleScale =
+      effectiveRuleType === 'custom'
+        ? resolveEffectiveStandardScale(
+            standard,
+            rule?.score_scale,
+            standard.mode,
+            rule?.passing_score
+          )
+        : mainScale;
+
+    if (effectiveRuleType === 'excluded_qualitative') {
+      breakdowns.push({
+        question_group_id: gid,
+        group_name: groupName,
+        score: null,
+        score_scale: ruleScale,
+        score_in_scale: null,
+        answered_count: answeredCount,
+        excluded_essay_count: excludedEssayCount || (groupIsOnlyEssay ? groupQuestions.length : 0),
+        rule_type: 'excluded_qualitative',
+        standard_label: 'Kualitatif (Tanpa Standar)',
+        target_summary: rule?.note?.trim() || 'Penilaian kualitatif',
+        is_passing: null,
+      });
+      continue;
+    }
+
+    if (avgScore100 === null) {
+      breakdowns.push({
+        question_group_id: gid,
+        group_name: groupName,
+        score: null,
+        score_scale: ruleScale,
+        score_in_scale: null,
+        answered_count: answeredCount,
+        excluded_essay_count: excludedEssayCount,
+        rule_type: effectiveRuleType,
+        standard_label: 'Belum Ada Skor',
+        target_summary: '-',
+        is_passing: null,
+      });
+      continue;
+    }
+
+    const evalRes =
+      effectiveRuleType === 'custom'
+        ? evaluateRuleByMode(
+            avgScore100,
+            standard.mode,
+            ruleScale,
+            rule?.passing_score,
+            rule?.intervals
+          )
+        : evaluateRuleByMode(
+            avgScore100,
+            standard.mode,
+            mainScale,
+            standard.passing_score,
+            standard.intervals
+          );
+
+    breakdowns.push({
+      question_group_id: gid,
+      group_name: groupName,
+      score: avgScore100,
+      score_scale: ruleScale,
+      score_in_scale:
+        ruleScale === '0-100' ? avgScore100 : fromNormalized100(avgScore100, ruleScale),
+      answered_count: answeredCount,
+      excluded_essay_count: excludedEssayCount,
+      rule_type: effectiveRuleType,
+      standard_label: evalRes.label,
+      target_summary: evalRes.targetSummary,
+      is_passing: evalRes.isPassing,
+    });
+  }
+
+  return breakdowns;
 }
 
 export function getVisibleStoreIdsForUser(
@@ -1073,12 +1430,21 @@ export function computeStandaloneRecap(
     const effectiveFinalScore = psychometricProfile
       ? psychometricProfile.normalized_total_score
       : finalScore;
+    const effectiveStandardScale: StandardScoreScale = psychometricProfile
+      ? '0-100'
+      : resolveEffectiveStandardScale(standard);
     const evalResult = psychometricProfile
       ? {
           isPassing: psychometricProfile.is_passing,
           label: psychometricProfile.final_readiness_label,
+          scale: '0-100' as StandardScoreScale,
         }
       : evaluateStandard(effectiveFinalScore, standard);
+    const groupBreakdowns = psychometricProfile
+      ? []
+      : computeQuestionGroupBreakdowns(completedAssignments, db, standard, assessment);
+    const evaluatedGroupCount = groupBreakdowns.filter((b) => b.is_passing !== null).length;
+    const failingGroupCount = groupBreakdowns.filter((b) => b.is_passing === false).length;
 
     const store = db.stores.find((s) => s.id === frozenStoreId);
     const resolvedAreaId = store
@@ -1119,6 +1485,14 @@ export function computeStandaloneRecap(
       psychometricProfile,
       isPassing: evalResult.isPassing,
       standardLabel: evalResult.label,
+      standardScale: effectiveStandardScale,
+      finalScoreInStandardScale:
+        effectiveStandardScale === '0-100'
+          ? effectiveFinalScore
+          : fromNormalized100(effectiveFinalScore, effectiveStandardScale),
+      groupBreakdowns,
+      failingGroupCount,
+      evaluatedGroupCount,
       assessorCount: assignments.length,
       completedCount,
       pendingEssayCount,

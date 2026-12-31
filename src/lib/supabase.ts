@@ -37,6 +37,7 @@ import type {
   QuestionAnswerSource,
   QuestionCustomOption,
   QuestionGroup,
+  QuestionGroupStandardRule,
   QuestionLevelCounts,
   QuestionSubCategory,
   QuestionType,
@@ -44,6 +45,7 @@ import type {
   RefreshRoadmapMonth,
   SanctionType,
   ScheduledAssessment,
+  StandardScoreScale,
   Store,
   StorePresenceEntry,
   TrashEntityType,
@@ -859,6 +861,11 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
           r.sort_order !== null && r.sort_order !== undefined && r.sort_order !== ''
             ? Number(r.sort_order)
             : undefined,
+        default_question_group_ids: Array.isArray(r.default_question_group_ids)
+          ? (r.default_question_group_ids as unknown[])
+              .map((v) => String(v ?? '').trim())
+              .filter(Boolean)
+          : [],
       }))
   );
 
@@ -879,6 +886,11 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         rawMode === 'Matriks Interval' || rawMode === 'Psikotest / Profiling Dimensi'
           ? rawMode
           : 'Batas Aman';
+      const rawScale = String(r.score_scale ?? '').trim();
+      const score_scale: StandardScoreScale | undefined =
+        rawScale === '0-100' || rawScale === '1-4' || rawScale === '1-5'
+          ? rawScale
+          : undefined;
       return {
         id: String(r.id ?? ''),
         assessment_group_id: String(r.assessment_group_id ?? ''),
@@ -887,6 +899,7 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
         year: isAllYears ? null : parsedYear,
         is_all_years: isAllYears,
         mode,
+        score_scale,
         passing_score: r.passing_score != null ? Number(r.passing_score) : undefined,
         intervals: Array.isArray(r.matrix_intervals)
           ? (r.matrix_intervals as AssessmentStandard['intervals'])
@@ -895,6 +908,10 @@ export async function fetchDatabaseFromSupabase(): Promise<SupabaseFetchResult> 
           r.psychometric_config && typeof r.psychometric_config === 'object'
             ? (r.psychometric_config as PsychometricStandardConfig)
             : null,
+        use_group_standards: r.use_group_standards === true,
+        question_group_standards: Array.isArray(r.question_group_standards)
+          ? (r.question_group_standards as QuestionGroupStandardRule[])
+          : [],
       };
     });
 
@@ -2311,10 +2328,13 @@ export async function syncDatabaseDiffToSupabase(
         ...(typeof ag.sort_order === 'number' && Number.isFinite(ag.sort_order)
           ? { sort_order: ag.sort_order }
           : {}),
+        default_question_group_ids: Array.isArray(ag.default_question_group_ids)
+          ? ag.default_question_group_ids.filter(Boolean)
+          : [],
         deleted_at: null,
       })),
       'id',
-      ['sort_order', 'deleted_at']
+      ['sort_order', 'default_question_group_ids', 'deleted_at']
     );
     const { softIds, hardIds } = resolveDeleteTargets(
       'assessment_group',
@@ -2346,17 +2366,34 @@ export async function syncDatabaseDiffToSupabase(
           period_year: isAllYears ? null : st.year,
           is_all_years: isAllYears,
           standard_mode: st.mode,
+          score_scale: st.score_scale ?? null,
           passing_score: st.passing_score ?? null,
           matrix_intervals: st.intervals || [],
           psychometric_config:
             st.mode === 'Psikotest / Profiling Dimensi'
               ? (st.psychometric_config ?? null)
               : null,
+          use_group_standards:
+            st.mode !== 'Psikotest / Profiling Dimensi'
+              ? Boolean(st.use_group_standards)
+              : false,
+          question_group_standards:
+            st.mode !== 'Psikotest / Profiling Dimensi' && st.use_group_standards
+              ? st.question_group_standards || []
+              : [],
           deleted_at: null,
         };
       }),
       'id',
-      ['is_all_years', 'employment_status', 'psychometric_config', 'deleted_at']
+      [
+        'is_all_years',
+        'employment_status',
+        'psychometric_config',
+        'score_scale',
+        'use_group_standards',
+        'question_group_standards',
+        'deleted_at',
+      ]
     );
     const { softIds, hardIds } = resolveDeleteTargets(
       'assessment_standard',

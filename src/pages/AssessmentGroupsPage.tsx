@@ -10,6 +10,7 @@ import {
   sortOrderedGroups,
 } from '../utils/groupOrdering';
 import type { AssessmentGroup } from '../types';
+import { DefaultQuestionGroupsEditor } from '../components/DefaultQuestionGroupsEditor';
 import {
   Card,
   ConfirmDeleteModal,
@@ -45,6 +46,7 @@ export const AssessmentGroupsPage: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [notes, setNotes] = useState('');
+  const [defaultQuestionGroupIds, setDefaultQuestionGroupIds] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<AssessmentGroup | null>(null);
 
   const filterFn = useCallback((ag: AssessmentGroup, searchLower: string) => {
@@ -98,6 +100,7 @@ export const AssessmentGroupsPage: React.FC = () => {
     setEditingId(null);
     setName('');
     setNotes('');
+    setDefaultQuestionGroupIds([]);
     setFormOpen(true);
   };
 
@@ -105,6 +108,11 @@ export const AssessmentGroupsPage: React.FC = () => {
     setEditingId(ag.id);
     setName(ag.name);
     setNotes(ag.notes);
+    setDefaultQuestionGroupIds(
+      Array.isArray(ag.default_question_group_ids)
+        ? [...ag.default_question_group_ids]
+        : []
+    );
     setFormOpen(true);
   };
 
@@ -115,12 +123,23 @@ export const AssessmentGroupsPage: React.FC = () => {
       return;
     }
 
+    const cleanedDefaultIds = Array.from(
+      new Set(defaultQuestionGroupIds.map((id) => id.trim()).filter(Boolean))
+    );
+
     mutateDb((prev) => {
       if (editingId) {
         return {
           ...prev,
           assessment_groups: prev.assessment_groups.map((ag) =>
-            ag.id === editingId ? { ...ag, name: name.trim(), notes: notes.trim() } : ag
+            ag.id === editingId
+              ? {
+                  ...ag,
+                  name: name.trim(),
+                  notes: notes.trim(),
+                  default_question_group_ids: cleanedDefaultIds,
+                }
+              : ag
           ),
         };
       }
@@ -133,6 +152,7 @@ export const AssessmentGroupsPage: React.FC = () => {
             name: name.trim(),
             notes: notes.trim(),
             sort_order: getNextGroupSortOrder(prev.assessment_groups),
+            default_question_group_ids: cleanedDefaultIds,
           },
         ],
       };
@@ -220,7 +240,12 @@ export const AssessmentGroupsPage: React.FC = () => {
                     return (
                       <tr key={ag.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 align-top">
                         <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100 break-words">
-                          {ag.name}
+                          <div>{ag.name}</div>
+                          {(ag.default_question_group_ids?.length || 0) > 0 && (
+                            <p className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              {ag.default_question_group_ids!.length} kel. soal acuan
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-slate-600 dark:text-slate-400 break-words">
                           {ag.notes}
@@ -284,7 +309,7 @@ export const AssessmentGroupsPage: React.FC = () => {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         title={editingId ? 'Ubah Kelompok Penilaian' : 'Tambah Kelompok Penilaian'}
-        maxWidthClass="max-w-md"
+        maxWidthClass="max-w-xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
@@ -311,6 +336,11 @@ export const AssessmentGroupsPage: React.FC = () => {
               required
             />
           </div>
+          <DefaultQuestionGroupsEditor
+            value={defaultQuestionGroupIds}
+            questionGroups={db.question_groups}
+            onChange={setDefaultQuestionGroupIds}
+          />
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"

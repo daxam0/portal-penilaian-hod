@@ -51,6 +51,8 @@ import {
   canUserViewAssessorNames,
   computeGroupAssessmentMatrix,
   computeStandaloneRecap,
+  formatScoreInScale,
+  getScaleLabel,
   getVisibleStoreIdsForUser,
   type StandaloneScoreRow,
 } from '../utils/scoringEngine';
@@ -1263,6 +1265,13 @@ export const DashboardPage: React.FC = () => {
                                   ({row.finalScore}%)
                                 </span>
                               </div>
+                            ) : row.standardScale && row.standardScale !== '0-100' ? (
+                              <div>
+                                <span>{row.finalScore}</span>
+                                <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                  {formatScoreInScale(row.finalScore, row.standardScale)}
+                                </span>
+                              </div>
                             ) : (
                               row.finalScore
                             )}
@@ -1272,6 +1281,19 @@ export const DashboardPage: React.FC = () => {
                               tone={row.isPassing ? 'success' : 'danger'}
                               label={row.standardLabel}
                             />
+                            {(row.evaluatedGroupCount || 0) > 0 && (
+                              <p
+                                className={`mt-0.5 text-[11px] font-medium ${
+                                  (row.failingGroupCount || 0) > 0
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-emerald-700 dark:text-emerald-400'
+                                }`}
+                              >
+                                {(row.failingGroupCount || 0) > 0
+                                  ? `${row.failingGroupCount}/${row.evaluatedGroupCount} kel. kurang`
+                                  : `${row.evaluatedGroupCount} kel. memenuhi`}
+                              </p>
+                            )}
                             {canSeePsychometricProfile(row) && row.psychometricProfile && (
                               <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                                 Profil Dominan:{' '}
@@ -1738,6 +1760,13 @@ export const DashboardPage: React.FC = () => {
                                     ({row.finalScore}%)
                                   </span>
                                 </div>
+                              ) : row.standardScale && row.standardScale !== '0-100' ? (
+                                <div>
+                                  <span>{row.finalScore}</span>
+                                  <span className="block text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                    {formatScoreInScale(row.finalScore, row.standardScale)}
+                                  </span>
+                                </div>
                               ) : (
                                 row.finalScore
                               )}
@@ -1747,6 +1776,19 @@ export const DashboardPage: React.FC = () => {
                                 tone={row.isPassing ? 'success' : 'danger'}
                                 label={row.standardLabel}
                               />
+                              {(row.evaluatedGroupCount || 0) > 0 && (
+                                <p
+                                  className={`mt-0.5 text-[11px] font-medium ${
+                                    (row.failingGroupCount || 0) > 0
+                                      ? 'text-amber-700 dark:text-amber-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {(row.failingGroupCount || 0) > 0
+                                    ? `${row.failingGroupCount}/${row.evaluatedGroupCount} kel. kurang`
+                                    : `${row.evaluatedGroupCount} kel. memenuhi`}
+                                </p>
+                              )}
                               {canSeePsychometricProfile(row) && row.psychometricProfile && (
                                 <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                                   Dominan:{' '}
@@ -2120,9 +2162,130 @@ export const DashboardPage: React.FC = () => {
                 <p className="text-slate-500 dark:text-slate-400">Skor Akhir (Skala 0–100)</p>
                 <p className="mt-1 font-mono text-base font-bold text-orange-600 dark:text-orange-400 tabular-nums">
                   {detailRow.finalScore}
+                  {detailRow.standardScale && detailRow.standardScale !== '0-100' && (
+                    <span className="ml-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                      ({formatScoreInScale(detailRow.finalScore, detailRow.standardScale)})
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
+
+            {detailRow.groupBreakdowns && detailRow.groupBreakdowns.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800/70 pb-2.5">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
+                      Capaian per Kelompok Pertanyaan (A1–A{detailRow.groupBreakdowns.length})
+                    </h4>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Kelulusan akhir tetap mengacu pada <strong>Standar Utama (A)</strong>:{' '}
+                      <span
+                        className={
+                          detailRow.isPassing
+                            ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                            : 'font-semibold text-red-700 dark:text-red-400'
+                        }
+                      >
+                        {detailRow.standardLabel}
+                      </span>
+                    </p>
+                  </div>
+                  {(detailRow.evaluatedGroupCount || 0) > 0 && (
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        (detailRow.failingGroupCount || 0) > 0
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {(detailRow.failingGroupCount || 0) > 0
+                        ? `${detailRow.failingGroupCount} dari ${detailRow.evaluatedGroupCount} kelompok kurang`
+                        : `Semua ${detailRow.evaluatedGroupCount} kelompok memenuhi`}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2.5">
+                  {detailRow.groupBreakdowns.map((gb, gbIdx) => {
+                    const isQual = gb.rule_type === 'excluded_qualitative';
+                    const barPct =
+                      gb.score !== null ? Math.max(0, Math.min(100, gb.score)) : 0;
+                    return (
+                      <div
+                        key={gb.question_group_id}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              A{gbIdx + 1}. {gb.group_name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {isQual
+                                ? `${gb.target_summary}${gb.excluded_essay_count > 0 ? ` · ${gb.excluded_essay_count} soal esai` : ''}`
+                                : `${gb.answered_count} soal dinilai${
+                                    gb.excluded_essay_count > 0
+                                      ? ` · ${gb.excluded_essay_count} esai kualitatif`
+                                      : ''
+                                  } · Target: ${gb.target_summary}${
+                                    gb.rule_type === 'inherit_main'
+                                      ? ' (Ikuti Std. Utama)'
+                                      : ''
+                                  }`}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            {gb.score !== null ? (
+                              <div className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                                {gb.score}
+                                {gb.score_scale !== '0-100' && (
+                                  <span className="ml-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                    ({formatScoreInScale(gb.score, gb.score_scale)})
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                {isQual ? 'Kualitatif' : '-'}
+                              </span>
+                            )}
+                            <p
+                              className={`text-[11px] font-semibold ${
+                                gb.is_passing === true
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : gb.is_passing === false
+                                    ? 'text-red-700 dark:text-red-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {gb.standard_label}
+                              {gb.score_scale !== '0-100' && !isQual && (
+                                <span className="ml-1 font-normal text-slate-500 dark:text-slate-400">
+                                  · {getScaleLabel(gb.score_scale)}
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                        </div>
+                        {gb.score !== null && (
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                gb.is_passing
+                                  ? 'bg-emerald-500 dark:bg-emerald-400'
+                                  : 'bg-red-500 dark:bg-red-400'
+                              }`}
+                              style={{ width: `${barPct}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {canSeePsychometricProfile(detailRow) && detailRow.psychometricProfile && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
