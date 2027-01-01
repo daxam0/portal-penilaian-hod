@@ -2628,13 +2628,14 @@ export const AssessmentStandardsPage: React.FC = () => {
                                     key={gr.id}
                                     className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 space-y-2"
                                   >
-                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-end">
-                                      <div className="sm:col-span-4">
+                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.15fr)_84px_32px] items-end">
+                                      <div className="min-w-0">
                                         <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
                                           Kelompok Pertanyaan (A{gIdx + 1})
                                         </label>
                                         <SearchableSelect
                                           ariaLabel={`Kelompok Pertanyaan A${gIdx + 1}`}
+                                          minPopoverWidth={360}
                                           value={gr.question_group_id}
                                           onChange={(val) =>
                                             updateRule({
@@ -2654,7 +2655,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                           searchPlaceholder="Cari kelompok pertanyaan..."
                                         />
                                       </div>
-                                      <div className="sm:col-span-3">
+                                      <div className="min-w-0">
                                         <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
                                           Aturan Standar
                                         </label>
@@ -2689,7 +2690,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                           </option>
                                         </select>
                                       </div>
-                                      <div className="sm:col-span-3">
+                                      <div className="min-w-0">
                                         {gr.rule_type === 'custom' && (
                                           <>
                                             <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
@@ -2786,21 +2787,21 @@ export const AssessmentStandardsPage: React.FC = () => {
                                           </>
                                         )}
                                       </div>
-                                      <div className="sm:col-span-1">
+                                      <div className="min-w-0">
                                         {gr.rule_type === 'custom' && !isGroupPsych && (
                                           <>
                                             <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">
                                               Skala
                                             </label>
                                             <select
-                                              value={gr.score_scale || ''}
+                                              value={gr.score_scale || item.score_scale}
                                               onChange={(e) => {
-                                                const raw = e.target.value;
-                                                const nextScale = raw
-                                                  ? (raw as StandardScoreScale)
-                                                  : undefined;
-                                                const targetScale =
-                                                  nextScale || item.score_scale;
+                                                const targetScale = e.target
+                                                  .value as StandardScoreScale;
+                                                const nextScale =
+                                                  targetScale === item.score_scale
+                                                    ? undefined
+                                                    : targetScale;
                                                 const currentPs =
                                                   gr.passing_score ??
                                                   getDefaultPassingScore(
@@ -2821,11 +2822,8 @@ export const AssessmentStandardsPage: React.FC = () => {
                                                   ),
                                                 });
                                               }}
-                                              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-1.5 py-2 text-[11px]"
+                                              className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-2 text-xs tabular-nums"
                                             >
-                                              <option value="">
-                                                {getScaleLabel(item.score_scale)}
-                                              </option>
                                               <option value="0-100">0–100</option>
                                               <option value="1-4">1–4</option>
                                               <option value="1-5">1–5</option>
@@ -2833,7 +2831,7 @@ export const AssessmentStandardsPage: React.FC = () => {
                                           </>
                                         )}
                                       </div>
-                                      <div className="sm:col-span-1 flex justify-end pb-1">
+                                      <div className="flex justify-end pb-1">
                                         <button
                                           type="button"
                                           onClick={() =>

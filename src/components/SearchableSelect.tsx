@@ -52,6 +52,12 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   const showSearch = searchable ?? options.length > 10;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [hoverTip, setHoverTip] = useState<{
+    text: string;
+    top: number;
+    left: number;
+    above: boolean;
+  } | null>(null);
   const [coords, setCoords] = useState<{
     top?: number;
     bottom?: number;
@@ -179,14 +185,43 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
       : selectedOption.label
     : placeholder;
 
+  const handleShowTip = (
+    e: React.MouseEvent<HTMLElement>,
+    text: string,
+    onlyIfTruncated = false
+  ) => {
+    if (!text) return;
+    if (onlyIfTruncated) {
+      const labelEl = e.currentTarget.querySelector('[data-tip-text="true"]') as HTMLElement | null;
+      const target = labelEl || e.currentTarget;
+      if (target.scrollWidth <= target.clientWidth + 1) return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const maxW = Math.min(420, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - maxW - 12));
+    const above = rect.top > 56;
+    const top = above ? rect.top - 6 : rect.bottom + 6;
+    setHoverTip({ text, top, left, above });
+  };
+
+  useEffect(() => {
+    if (!open) setHoverTip(null);
+  }, [open]);
+
   return (
     <>
       <button
         ref={triggerRef}
         type="button"
         disabled={disabled}
+        title={selectedOption ? triggerDisplay : undefined}
+        onMouseEnter={(e) => {
+          if (selectedOption && !open) handleShowTip(e, triggerDisplay, true);
+        }}
+        onMouseLeave={() => setHoverTip(null)}
         onClick={() => {
           if (disabled) return;
+          setHoverTip(null);
           setQuery('');
           setOpen((o) => !o);
         }}
@@ -208,6 +243,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         } ${buttonClassName}`}
       >
         <span
+          data-tip-text="true"
           className={`truncate ${
             !selectedOption ? 'text-slate-400 dark:text-slate-500' : ''
           }`}
@@ -272,6 +308,15 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
               ) : (
                 filteredOptions.map((opt) => {
                   const isSelected = opt.value === value;
+                  const fullOptText = [
+                    opt.label,
+                    opt.secondaryLabel || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  const fullOptTitle = opt.sublabel
+                    ? `${fullOptText} (${opt.sublabel})`
+                    : fullOptText;
                   return (
                     <button
                       key={`${opt.value}-${opt.label}`}
@@ -279,8 +324,12 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                       role="option"
                       disabled={opt.disabled}
                       aria-selected={isSelected}
+                      title={fullOptTitle}
+                      onMouseEnter={(e) => handleShowTip(e, fullOptTitle, true)}
+                      onMouseLeave={() => setHoverTip(null)}
                       onClick={() => {
                         if (opt.disabled) return;
+                        setHoverTip(null);
                         handleSelect(opt.value);
                       }}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
@@ -292,7 +341,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                       }`}
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="truncate">
+                        <p data-tip-text="true" className="truncate">
                           {opt.label}
                           {opt.secondaryLabel ? (
                             <span className="ml-1 font-normal opacity-75">
@@ -312,6 +361,23 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                 })
               )}
             </div>
+          </div>,
+          document.body
+        )}
+
+      {hoverTip &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              position: 'fixed',
+              top: `${hoverTip.top}px`,
+              left: `${hoverTip.left}px`,
+              transform: hoverTip.above ? 'translateY(-100%)' : 'none',
+            }}
+            className="pointer-events-none z-[120] max-w-[420px] rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg dark:border-slate-600 dark:bg-slate-800"
+          >
+            {hoverTip.text}
           </div>,
           document.body
         )}
@@ -611,6 +677,15 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
               ) : (
                 filteredOptions.map((opt) => {
                   const isSelected = selectedSet.has(opt.value);
+                  const fullOptText = [
+                    opt.label,
+                    opt.secondaryLabel || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  const fullOptTitle = opt.sublabel
+                    ? `${fullOptText} (${opt.sublabel})`
+                    : fullOptText;
                   return (
                     <button
                       key={`${opt.value}-${opt.label}`}
@@ -618,6 +693,7 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
                       role="option"
                       disabled={opt.disabled}
                       aria-selected={isSelected}
+                      title={fullOptTitle}
                       onClick={() => {
                         if (opt.disabled) return;
                         handleToggle(opt.value);
